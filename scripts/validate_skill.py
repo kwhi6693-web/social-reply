@@ -31,6 +31,10 @@ PATTERNS = {
 }
 
 
+# Caches that running the test suite leaves behind; they are git-ignored and never shipped.
+LOCAL_CACHE_DIRS = {"__pycache__", ".pytest_cache"}
+
+
 def finding(path, rule, line=1):
     label = str(path)
     if label not in ALLOWED and label != ".":
@@ -54,7 +58,7 @@ def validate_package(root):
         base = Path(directory)
         for name in list(dirs):
             child = base / name
-            if name == ".git":
+            if name == ".git" or name in LOCAL_CACHE_DIRS:
                 dirs.remove(name)
                 continue
             if child.is_symlink():
