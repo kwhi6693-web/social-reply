@@ -136,14 +136,17 @@ class Acceptance(unittest.TestCase):
 
     def test_fake_schema_cannot_restore(self):
         p=Path(self.temp.name)/'fake.sqlite3'
-        with sqlite3.connect(p) as db:db.execute('PRAGMA user_version=2')
+        with contextlib.closing(sqlite3.connect(p)) as db, db:
+            db.execute('PRAGMA user_version=2')
         with self.assertRaises(Error):restore(p,Path(self.temp.name)/'bad')
 
     def test_unknown_schema_not_restamped(self):
         p=Path(self.temp.name)/'future';p.mkdir()
-        with sqlite3.connect(p/'social-reply.sqlite3') as db:db.execute('PRAGMA user_version=99')
+        with contextlib.closing(sqlite3.connect(p/'social-reply.sqlite3')) as db, db:
+            db.execute('PRAGMA user_version=99')
         with self.assertRaises(Error):Store(p,create=True)
-        with sqlite3.connect(p/'social-reply.sqlite3') as db:self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],99)
+        with contextlib.closing(sqlite3.connect(p/'social-reply.sqlite3')) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],99)
 
     def test_null_versions_cannot_bypass_protection(self):
         with self.assertRaises(Error):self.store.configure('global',{'tone':'自然'},None)
@@ -280,7 +283,7 @@ class Acceptance(unittest.TestCase):
 
     def test_schema_cascade_tampering_is_rejected(self):
         export=Path(self.temp.name)/'tampered.sqlite3';self.store.export(export)
-        with sqlite3.connect(export) as db:
+        with contextlib.closing(sqlite3.connect(export)) as db, db:
             db.execute('PRAGMA writable_schema=ON')
             sql=db.execute("SELECT sql FROM sqlite_master WHERE name='sources'").fetchone()[0]
             db.execute("UPDATE sqlite_master SET sql=? WHERE name='sources'",(sql.replace('ON DELETE CASCADE','ON DELETE SET NULL'),))

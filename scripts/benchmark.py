@@ -1,5 +1,6 @@
 """Reproducible A/10x/100x local context benchmark, never model latency."""
 import argparse
+from contextlib import closing
 import json
 import math
 import platform
@@ -22,21 +23,21 @@ def percentile(values,q):
     return sorted(values)[max(0,math.ceil(q*len(values))-1)]
 
 def dataset(root,scale):
-    store=Store(root,create=True);Knowledge(store).initialize();m=Memory(store)
-    m.person('SELF',[]);m.person('PERSON_A',['示例'])
-    sid=m.source('PERSON_A','chat','明确喜欢散步')['source_id']
-    m.claim('PERSON_A','喜欢散步',[sid],'statement','high','preference',store.revision('person:PERSON_A'))
-    stamp=now()
-    # Bulk fixture creation is outside the timed path. Only irrelevant data grows.
-    with store.write('fixture') as db:
-        for i in range(20*scale):
-            pid='OTHER_'+str(i);db.execute('INSERT INTO people VALUES(?,?)',(pid,'[]'))
-            for j in range(5):
-                value='无关资料'+str(i)+'_'+str(j)
-                db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?)',('F'+str(i)+'_'+str(j),pid,'document',value,sha(value),sha(value),1,stamp))
-            rule={'id':'UNRELATED_'+str(i),'topic':'review','content':'无关复盘参考'+str(i),'conditions':'仅复盘','limits':'示例','source_refs':['builtin:V01']}
-            db.execute('INSERT INTO core_rules VALUES(?,?,?,?)',(1,rule['id'],'review',canonical(rule)))
-    store.close()
+    with closing(Store(root,create=True)) as store:
+        Knowledge(store).initialize();m=Memory(store)
+        m.person('SELF',[]);m.person('PERSON_A',['示例'])
+        sid=m.source('PERSON_A','chat','明确喜欢散步')['source_id']
+        m.claim('PERSON_A','喜欢散步',[sid],'statement','high','preference',store.revision('person:PERSON_A'))
+        stamp=now()
+        # Bulk fixture creation is outside the timed path. Only irrelevant data grows.
+        with store.write('fixture') as db:
+            for i in range(20*scale):
+                pid='OTHER_'+str(i);db.execute('INSERT INTO people VALUES(?,?)',(pid,'[]'))
+                for j in range(5):
+                    value='无关资料'+str(i)+'_'+str(j)
+                    db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?)',('F'+str(i)+'_'+str(j),pid,'document',value,sha(value),sha(value),1,stamp))
+                rule={'id':'UNRELATED_'+str(i),'topic':'review','content':'无关复盘参考'+str(i),'conditions':'仅复盘','limits':'示例','source_refs':['builtin:V01']}
+                db.execute('INSERT INTO core_rules VALUES(?,?,?,?)',(1,rule['id'],'review',canonical(rule)))
 
 def execute(root):
     request=canonical({'identifier':'PERSON_A','topic':'daily'})
@@ -57,7 +58,8 @@ def run(samples):
             root=Path(tmp)/str(scale);dataset(root,scale)
             cold=[];warm=[];cold_reads=[];warm_reads=[];context_bytes=[];cold_prepare=[];warm_prepare=[];cold_open=[];warm_open=[]
             for _ in range(samples):
-                with sqlite3.connect(root/'social-reply.sqlite3') as db:db.execute('DELETE FROM cache')
+                with closing(sqlite3.connect(root / 'social-reply.sqlite3')) as db, db:
+                    db.execute('DELETE FROM cache')
                 elapsed,result=execute(root);cold.append(elapsed);cold_reads.append(result['diagnostics']['sql_reads'])
                 cold_prepare.append(result['diagnostics']['context_prepare_ms'])
                 cold_open.append(result['diagnostics']['data_open_ms'])

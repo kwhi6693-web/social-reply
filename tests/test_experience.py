@@ -3,16 +3,18 @@
 All data is synthetic; subprocess checks exercise the installed CLI and real SQLite.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from sr.integrity import Store
+from sr.integrity import StorageBinding, Store
 from sr.memory import Memory
 from sr.knowledge import Knowledge
 from sr.runtime import Runtime
@@ -38,7 +40,7 @@ class Experience(unittest.TestCase):
         args = [sys.executable, '-B', str(ROOT / 'scripts' / 'social_reply.py'), '--binding', str(binding or self.binding)]
         if data:
             args += ['--data', str(self.data)]
-        process = subprocess.run(args + [command], input=json.dumps(request or {}), text=True, capture_output=True)
+        process = subprocess.run(args + [command], input=json.dumps(request or {}), encoding='utf-8', capture_output=True)
         self.assertTrue(process.stdout.strip(), process.stderr)
         return process.returncode, json.loads(process.stdout)
 
@@ -259,6 +261,71 @@ class Experience(unittest.TestCase):
         self.assertEqual(result['path'], 'STANDARD')
         self.assertFalse(result['profile_loaded'])
         self.assertEqual(len(self.memory.profile('PERSON_A')['claims']), 48)
+
+
+class WindowsStorageBindingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home = self.root / 'home'
+        self.local = self.root / 'local-app-data'
+        self.legacy = self.home / '.local' / 'state' / 'social-reply' / 'binding.json'
+        self.current = self.local / 'social-reply' / 'binding.json'
+        self.data = self.root / 'private'
+        patches = (
+            patch.object(sys, 'platform', 'win32'),
+            patch.object(Path, 'home', return_value=self.home),
+            patch.dict(os.environ, LOCALAPPDATA=str(self.local), XDG_STATE_HOME=str(self.root / 'xdg')),
+        )
+        for override in patches:
+            override.start()
+            self.addCleanup(override.stop)
+
+    def write_binding(self, path, revision):
+        value = {'format': 1, 'revision': revision, 'data_directory': str(self.data)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding='utf-8')
+        return value
+
+    def test_new_location_takes_priority(self):
+        self.write_binding(self.legacy, 8)
+        current = self.write_binding(self.current, 2)
+        self.assertEqual(StorageBinding().read(), current)
+
+    def test_legacy_location_is_read_when_new_binding_is_missing(self):
+        legacy = self.write_binding(self.legacy, 8)
+        binding = StorageBinding()
+        self.assertEqual(binding.read(), legacy)
+        self.assertEqual(binding.path, self.current)
+        self.assertFalse(self.current.exists())
+
+    def test_write_migrates_legacy_binding_and_preserves_revision(self):
+        Store(self.data, create=True).close()
+        self.write_binding(self.legacy, 8)
+        previous = self.legacy.read_bytes()
+        result = StorageBinding().bind(self.data, expected=8, confirmed=True)
+        self.assertEqual(result['revision'], 9)
+        self.assertEqual(StorageBinding().read()['revision'], 9)
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(self.legacy.with_name('binding.json.migrated').read_bytes(), previous)
+        self.current.unlink()
+        self.assertEqual(StorageBinding().read(), {'revision': 0})
+
+    def test_empty_local_app_data_uses_home(self):
+        with patch.dict(os.environ, LOCALAPPDATA=''):
+            expected = self.home / 'AppData' / 'Local' / 'social-reply' / 'binding.json'
+            self.assertEqual(StorageBinding().path, expected)
+
+    def test_explicit_binding_does_not_use_or_migrate_defaults(self):
+        Store(self.data, create=True).close()
+        self.write_binding(self.legacy, 8)
+        self.write_binding(self.current, 2)
+        explicit = StorageBinding(self.root / 'custom' / 'binding.json')
+        self.assertEqual(explicit.read(), {'revision': 0})
+        self.assertEqual(explicit.bind(self.data, expected=0, confirmed=True)['revision'], 1)
+        self.assertEqual(StorageBinding().read()['revision'], 2)
+        self.assertTrue(self.legacy.is_file())
 
 
 if __name__ == '__main__':

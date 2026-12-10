@@ -7,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 import tempfile
 import unicodedata
 import uuid
@@ -64,16 +65,26 @@ def private_path(value):
 class StorageBinding:
     """A private, explicitly approved locator; never scans for user databases."""
     def __init__(self, path=None):
-        base = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state')
-        self.path = private_path(path if path is not None else base / 'social-reply' / 'binding.json')
+        self.legacy_path = None
+        if path is None:
+            if sys.platform == 'win32':
+                base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+                self.legacy_path = Path.home() / '.local' / 'state' / 'social-reply' / 'binding.json'
+            else:
+                base = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state')
+            path = base / 'social-reply' / 'binding.json'
+        self.path = private_path(path)
 
     def read(self):
-        if not self.path.exists():
+        path = self.path
+        if not path.exists() and self.legacy_path is not None:
+            path = private_path(self.legacy_path)
+        if not path.exists():
             return {'revision': 0}
-        if not self.path.is_file() or self.path.stat().st_size > 8192:
+        if not path.is_file() or path.stat().st_size > 8192:
             raise Error('private storage binding invalid; supply an authorized directory explicitly')
         try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
+            value = json.loads(path.read_text(encoding='utf-8'))
             if (not isinstance(value, dict) or set(value) != {'format', 'revision', 'data_directory'}
                     or value['format'] != 1 or type(value['revision']) is not int or value['revision'] < 1
                     or not isinstance(value['data_directory'], str) or not Path(value['data_directory']).is_absolute()):
@@ -128,6 +139,9 @@ class StorageBinding:
             os.replace(temporary, self.path)
             if self.read() != value:
                 raise Error('binding write could not be verified')
+            if self.legacy_path is not None and self.legacy_path != self.path and self.legacy_path.exists():
+                legacy = private_path(self.legacy_path)
+                legacy.rename(legacy.with_name('binding.json.migrated'))
             return {'bound': True, 'revision': value['revision'], 'cross_host_durability': False}
         finally:
             if temporary and Path(temporary).exists():
@@ -142,15 +156,16 @@ def backup_bundle(store, destination):
     try:
         snapshot = root / 'snapshot.sqlite3'
         store.export(snapshot)
-        with sqlite3.connect(snapshot.as_uri()+'?mode=ro', uri=True) as db:
+        with contextlib.closing(sqlite3.connect(snapshot.as_uri()+'?mode=ro', uri=True)) as db:
             validate_schema(db, full=True)
         manifest = {'format': 1, 'schema': SCHEMA, 'snapshot': snapshot.name, 'created_at': now(),
                     'sha256': file_sha(snapshot), 'bytes': snapshot.stat().st_size, 'encrypted': False}
-        with (root / 'recovery.json').open('x', encoding='utf-8') as stream:
-            os.chmod(stream.fileno(), 0o600)
+        manifest_path = root / 'recovery.json'
+        with manifest_path.open('x', encoding='utf-8') as stream:
             stream.write(canonical(manifest))
             stream.flush()
             os.fsync(stream.fileno())
+        os.chmod(manifest_path, 0o600)
         return {'exported': True, 'verified': True, 'sha256': manifest['sha256'], 'bytes': manifest['bytes'],
                 'encrypted': False, 'durability': 'local snapshot only; external persistence requires a verified host receipt'}
     except Exception:
@@ -248,7 +263,7 @@ class Store:
         except sqlite3.DatabaseError as exc:
             if hasattr(self,'db'):self.db.close()
             raise Error('storage is corrupt or inaccessible; restore an explicit export') from exc
-        except Error:
+        except (Error, OSError):
             if hasattr(self,'db'):self.db.close()
             raise
 
@@ -372,7 +387,7 @@ class Store:
         handle, temporary = tempfile.mkstemp(prefix='.sr-export-', dir=target.parent)
         os.close(handle)
         try:
-            with sqlite3.connect(temporary) as copy:
+            with contextlib.closing(sqlite3.connect(temporary)) as copy:
                 self.db.backup(copy)
                 if copy.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise Error('export integrity failure')

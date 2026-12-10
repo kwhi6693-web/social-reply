@@ -199,7 +199,9 @@ class ReleaseTests(unittest.TestCase):
         try:
             link.symlink_to(target / 'SKILL.md')
         except OSError:
-            self.skipTest('Symlink creation is unavailable on this platform')
+            if sys.platform == 'win32':
+                self.skipTest('Symlink creation is unavailable on this Windows runner')
+            raise
         self.assertIn('symlink', {x['rule'] for x in self.module.validate_package(target)})
 
     def test_binary_payload_is_rejected(self):
