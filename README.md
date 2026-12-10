@@ -44,11 +44,11 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 ## 🧪 Validation and compatibility
 
-Current public version: **v2.0.2**. The stable release designation does not expand the validation scope below. Existing evidence includes 116 local tests, 52 offline tool-entry calls, and 58 fully recorded tool-entry calls in anonymous acceptance work on a real ChatGPT Work host. These are different kinds of evidence, not an equivalent number of model-reply tests. Naming and documentation changes do not alter runtime behavior; unaffected results are reused.
+Current public version: **v2.0.2**. The stable release designation does not expand the validation scope below. Existing evidence includes the full local unit test suite (see CI for the current count), 52 offline tool-entry calls, and 58 fully recorded tool-entry calls in anonymous acceptance work on a real ChatGPT Work host. These are different kinds of evidence, not an equivalent number of model-reply tests. Naming and documentation changes do not alter runtime behavior; unaffected results are reused.
 
 On an already installed host, bounded reply samples, anonymous profile reads and memory correction, custom rules, core theory, and extension switches have been exercised. Automatic selection has limited sample evidence; it does not establish that every message triggers the Skill or loads a particular version.
 
-**Still unverified:** first ZIP installation in an independent clean host, complete version binding for automatic body loading, actual model token usage and first-effective-reply/full-generation latency, long-term cross-device persistence, and other operating systems. The CI badge shows the repository's real workflow status; a workflow file alone does not prove that CI ran successfully.
+**Still unverified:** first ZIP installation in an independent clean host, complete version binding for automatic body loading, actual model token usage and first-effective-reply/full-generation latency, long-term cross-device persistence, and real host installation and interaction on each operating system. The local Python tools pass CI on Linux, macOS, and Windows. The CI badge shows the repository's real workflow status; a workflow file alone does not prove that CI ran successfully.
 
 Text replies require a model host supporting Agent Skills; screenshots require vision. Private data tools require Python 3.10+ and authorized file access. Tools manage data; the host model generates replies. Local preparation speed is not model generation speed.
 
@@ -56,7 +56,7 @@ Text replies require a model host supporting Agent Skills; screenshots require v
 
 After installation, send chat text or a screenshot and ask, “Help me reply.” There is no mandatory profile setup or style questionnaire.
 
-Anonymous examples do not require a relationship stage. The first execution must load the complete SKILL.md body; later turns may reuse it. If the host does not select the Skill, explicitly ask, “Use $social-reply to help me reply.” Seeing its description alone does not prove the full rules are active. Maintainers should verify loading evidence separately; ordinary users should not need to supply file paths with each reply.
+Anonymous examples do not require a relationship stage. The first execution must load the complete SKILL.md body; later turns may reuse it. If the host does not select the Skill, explicitly ask, “Use the social-reply skill to help me reply.” Seeing its description alone does not prove the full rules are active. Maintainers should verify loading evidence separately; ordinary users should not need to supply file paths with each reply.
 
 - “Less formal; that does not sound like me”: get one replacement, for this turn only.
 - “Do not use emoji with this person from now on”: update only that person's private settings.
@@ -68,15 +68,17 @@ Anonymous examples do not require a relationship stage. The first execution must
 
 Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.0.2). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
 
-The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
+It works with agents that support the Agent Skills open standard (see [agentskills.io](https://agentskills.io) for the standard and client list; not every listed agent has been tested, see “Validation and compatibility” above). To install, import the ZIP with your agent’s install or upload skill feature, or place the social-reply folder from the release in its skills directory, then reload. The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
 
 The public installer is for installation. Private migration packages, complete project archives, and database backups contain private data and are only for personal retention and recovery; do not upload them as public installers. Installation does not require the 32 original videos or a private migration package. The invocation name is social-reply.
 
 ```text
-Use $social-reply to reply to this conversation. Give just one suitable reply.
-Use $social-reply. For this turn: natural, no emoji, at most thirty characters.
-Use $social-reply to review the facts and unknowns in this invitation.
+Use the social-reply skill to reply to this conversation. Give just one suitable reply.
+Use the social-reply skill. For this turn: natural, no emoji, at most thirty characters.
+Use the social-reply skill to review the facts and unknowns in this invitation.
 ```
+
+Codex / ChatGPT also accept $social-reply; with other agents, name the skill or describe the request in natural language.
 
 Private identities, tone preferences, relationship goals, and boundaries are not distributed in the public package. Set them yourself or inherit them through a private migration.
 
@@ -85,12 +87,14 @@ Private identities, tone preferences, relationship goals, and boundaries are not
 These interfaces are for hosts and maintainers; ordinary users can use natural language. Commands accept JSON on stdin and return JSON on stdout. They do not execute code embedded in input. PRIVATE_DIR represents an authorized private directory outside the Skill installation.
 
 ```bash
-python -B scripts/social_reply.py --data PRIVATE_DIR init
-python -B scripts/social_reply.py --data PRIVATE_DIR person-add
-python -B scripts/social_reply.py --data PRIVATE_DIR context
+python3 -B scripts/social_reply.py --data PRIVATE_DIR init
+python3 -B scripts/social_reply.py --data PRIVATE_DIR person-add
+python3 -B scripts/social_reply.py --data PRIVATE_DIR context
 ```
 
-After authorizing storage, use storage-bind to bind an existing private directory. Later commands such as context can then omit --data. The default locator lives in the current user's state directory; --binding selects another private locator. Explicit --data always takes precedence. A binding does not contain the database and does not guarantee access after switching devices or clearing the workspace.
+Script paths are relative to the skill directory; run them by full path without changing the current directory. If python3 is unavailable, use python (or py on Windows).
+
+After authorizing storage, use storage-bind to bind an existing private directory. Later commands such as context can then omit --data. The default locator lives in the current user's state directory (%LOCALAPPDATA% on Windows); --binding selects another private locator. Explicit --data always takes precedence. A binding does not contain the database and does not guarantee access after switching devices or clearing the workspace.
 
 person-add input:
 
@@ -158,9 +162,9 @@ For routine backups, use storage-backup and keep the manifest with its snapshot.
 ## 🔧 Maintenance
 
 ```bash
-python -B scripts/validate_skill.py
-python -B -m unittest discover -s tests -v
-python -B scripts/benchmark.py
+python3 -B scripts/validate_skill.py
+python3 -B -m unittest discover -s tests -v
+python3 -B scripts/benchmark.py
 ```
 
 The benchmark measures local context preparation: SQL reads, logical data files, bytes, and token counts when available. If host first-token timing, billed tokens, or complete model generation latency cannot be observed, mark them unverified rather than substituting local milliseconds.
