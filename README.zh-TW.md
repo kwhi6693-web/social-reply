@@ -44,11 +44,11 @@
 
 ## 🧪 驗收與相容性
 
-目前公開版本為 **v2.0.2**。正式發行標籤不改變下列驗證範圍。已有本地116項測試記錄、52次離線工具入口呼叫記錄，以及真實 ChatGPT Work 匿名驗收的58次完整記錄工具入口呼叫；這些是不同種類的證據，不等於相同數量的真實模型回覆測試。名稱和本頁展示調整未改變執行邏輯，復用未受影響的結果。
+目前公開版本為 **v2.0.2**。正式發行標籤不改變下列驗證範圍。已有完整本地單元測試（數量以 CI 為準）、52次離線工具入口呼叫記錄，以及真實 ChatGPT Work 匿名驗收的58次完整記錄工具入口呼叫；這些是不同種類的證據，不等於相同數量的真實模型回覆測試。名稱和本頁展示調整未改變執行邏輯，復用未受影響的結果。
 
 現有已安裝宿主中，限定回覆樣本、匿名畫像讀取與記憶糾正、自訂規則、基礎理論和延展開關已有實際驗證。自動選用技能有有限樣本依據，不能據此保證所有訊息都會自動觸發，或證明每次均載入指定版本。
 
-**仍未驗證：** 獨立乾淨宿主首次ZIP安裝、自動載入正文的完整版本綁定、實際模型Token與首次有效回覆及完整生成延遲、長期跨設備持續性及其他作業系統。CI徽標展示目標倉庫的真實執行狀態；設定檔案存在不等於雲端CI已通過。
+**仍未驗證：** 獨立乾淨宿主首次ZIP安裝、自動載入正文的完整版本綁定、實際模型Token與首次有效回覆及完整生成延遲、長期跨設備持續性，以及各作業系統上的真實宿主安裝與互動。目前原始碼的本地 Python 工具已通過 Linux、macOS、Windows 的 CI 測試；v2.0.2 發行包尚不含這些跨系統修復，將隨下一個版本發佈。CI徽標展示目標倉庫的真實執行狀態；設定檔案存在不等於雲端CI已通過。
 
 普通文本回覆需要支援Agent Skills的模型宿主；截圖需要視覺能力。私有資料工具需要Python 3.10+及授權檔案訪問。工具負責資料管理，回覆由宿主模型生成；本地準備速度不等於模型生成速度。
 
@@ -68,13 +68,15 @@
 
 從[正式版發佈頁](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.0.2)下載安裝 ZIP 和匹配的 SHA-256 校驗檔案，核對後使用宿主支援的安裝流程。不要把 GitHub 自動生成的原始碼 ZIP 當作已核驗安裝包。
 
-把發行包中的social-reply目錄安裝到支援Agent Skills的宿主技能目錄並重新載入。宿主AI負責理解與生成；普通文本回覆不要求Python，截圖需要視覺能力。本地持久化工具需要Python 3.10+，僅使用標準庫，以及授權檔案權限。
+面向支援 Agent Skills 開放標準的 agent 設計（標準與支援清單見 [agentskills.io](https://agentskills.io)；清單中的 agent 並非都已逐一實測，已測範圍見上方「驗收與相容性」）。普通回覆只需宿主載入技能；本地資料工具還要求宿主允許執行 Python 3.10+ 並存取你授權的目錄。安裝方式：用 agent 的「安裝 / 上傳技能」功能匯入 ZIP，或把發行包中的 social-reply 資料夾放進它的技能目錄，然後重新載入。宿主AI負責理解與生成；普通文本回覆不要求Python，截圖需要視覺能力。本地持久化工具需要Python 3.10+，僅使用標準庫，以及授權檔案權限。
 
 公開安裝包用於安裝；私人遷移包、完整專案資料歸檔和資料庫備份均含私人資料，只用於個人保管與恢復，不作為公開安裝包上傳。安裝不需要32段原始影片或私人遷移包。已安裝宿主可直接使用；技能名稱為social-reply。
 
-    使用 $social-reply 回覆這段聊天，只給一條最合適的回覆。
-    使用 $social-reply。本輪自訂：簡潔自然，不加表情，最多三十字。
-    使用 $social-reply 分析這次邀約中的事實和未知。
+    使用 social-reply 技能回覆這段聊天，只給一條最合適的回覆。
+    使用 social-reply 技能。本輪自訂：簡潔自然，不加表情，最多三十字。
+    使用 social-reply 技能分析這次邀約中的事實和未知。
+
+Codex / ChatGPT 也可以寫 $social-reply；其他 agent 直接說技能名，或用自然語言描述需求。
 
 私人身份、語氣、關係目標和禁區不隨公開包分發；由使用者自行設定或通過私有遷移繼承。
 
@@ -82,11 +84,13 @@
 
 以下為宿主和維護者入口，普通使用者用自然語言即可。所有命令接受JSON stdin並返回JSON stdout，不執行輸入中的程式碼。PRIVATE_DIR為使用者授權的私有目錄，必須在技能目錄外。
 
-    python -B scripts/social_reply.py --data PRIVATE_DIR init
-    python -B scripts/social_reply.py --data PRIVATE_DIR person-add
-    python -B scripts/social_reply.py --data PRIVATE_DIR context
+    python3 -B scripts/social_reply.py --data PRIVATE_DIR init
+    python3 -B scripts/social_reply.py --data PRIVATE_DIR person-add
+    python3 -B scripts/social_reply.py --data PRIVATE_DIR context
 
-首次授權儲存後，可用storage-bind綁定已存在的私有目錄，此後context等命令無需反覆提供--data。預設定位檔案在當前使用者狀態目錄，可用--binding指定另一個私有定位檔案；--data始終優先。綁定不包含資料庫本身，也不保證換設備或清理工作區後仍能訪問。
+腳本路徑以技能目錄為基準，用完整路徑執行即可，不必切換目前目錄；沒有 python3 時改用 python，Windows 可用 py。
+
+首次授權儲存後，可用storage-bind綁定已存在的私有目錄，此後context等命令無需反覆提供--data。預設定位檔案在當前使用者狀態目錄（Windows 為 %LOCALAPPDATA%），可用--binding指定另一個私有定位檔案；對需要開啟資料庫的命令，顯式--data優先，storage-bind和storage-status直接讀取定位檔案。綁定不包含資料庫本身，也不保證換設備或清理工作區後仍能訪問。
 
 person-add輸入：
 
@@ -149,9 +153,9 @@ context還可傳as_of（YYYY-MM-DD），宜使用用戶端當天日期；預設U
 
 ## 🔧 維護
 
-    python -B scripts/validate_skill.py
-    python -B -m unittest discover -s tests -v
-    python -B scripts/benchmark.py
+    python3 -B scripts/validate_skill.py
+    python3 -B -m unittest discover -s tests -v
+    python3 -B scripts/benchmark.py
 
 Benchmark測量本地上下文準備：SQL讀取、邏輯資料檔案、位元組數和可用的token計數。宿主首token、計費token與完整模型生成延遲若不可觀察，標未驗證，不用本地毫秒數替代。
 

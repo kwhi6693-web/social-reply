@@ -1,4 +1,5 @@
-"""SKILL.md tells the host which values the CLI accepts; keep that text equal to the code."""
+"""Check the documented topics and commands against the CLI."""
+import ast
 import re
 import sys
 import unittest
@@ -10,8 +11,35 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 from sr.knowledge import TOPICS  # noqa: E402
 
+COMMAND_INVOCATION = (
+    r'\b(?:python3?|py)(?:[ \t]+-B)?[ \t]+scripts/social_reply\.py[ \t]+'
+    r'''(?:(?:--data|--binding)(?:[ \t]+|=)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^ \t\r\n]+)[ \t]+)*'''
+    r'([^ \t\r\n`]+)'
+)
+README_COMMAND_TABLE = re.compile(
+    r'^[ \t]*\|[ \t]*(?:Command|命令)[ \t]*\|[^\n]*\n'
+    r'[ \t]*\|[ \t]*:?-+:?[ \t]*\|[^\n]*\n'
+    r'((?:[ \t]*\|[^\n]+(?:\n|$))+)',
+    re.MULTILINE,
+)
+
 
 class DocCodeSyncTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cli = ast.parse((ROOT / 'scripts' / 'social_reply.py').read_text(encoding='utf-8'))
+        # Only == branches in main() and dispatch() are recognized. Update this
+        # test if the CLI changes to a command mapping or match.
+        cls.commands = {
+            node.comparators[0].value
+            for node in ast.walk(cli)
+            if isinstance(node, ast.Compare)
+            and ast.unparse(node.left) in {'args.command', 'command'}
+            and isinstance(node.ops[0], ast.Eq)
+            and isinstance(node.comparators[0], ast.Constant)
+            and isinstance(node.comparators[0].value, str)
+        }
+
     def test_skill_topic_list_matches_runtime_topics(self):
         text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
         match = re.search(r'context的topic只能是([a-z、或]+)；', text)
@@ -21,9 +49,42 @@ class DocCodeSyncTests(unittest.TestCase):
 
     def test_skill_cli_subcommands_exist(self):
         text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
-        cli = (ROOT / 'scripts' / 'social_reply.py').read_text(encoding='utf-8')
-        for command in set(re.findall(r'python scripts/social_reply\.py ([a-z][a-z-]+)', text)):
-            self.assertRegex(cli, rf"['\"]{re.escape(command)}['\"]", f'SKILL.md mentions unknown command {command}')
+        commands = set(re.findall(COMMAND_INVOCATION, text))
+        self.assertTrue(commands, 'SKILL.md must name at least one CLI invocation')
+        self.assertEqual(commands - self.commands, set(), 'SKILL.md mentions unknown commands')
+
+    def test_readme_cli_subcommands_match(self):
+        for name in ('README.md', 'README.zh-CN.md', 'README.zh-TW.md'):
+            with self.subTest(readme=name):
+                self.assert_readme_commands_match((ROOT / name).read_text(encoding='utf-8'))
+
+    def assert_readme_commands_match(self, text):
+        table = README_COMMAND_TABLE.search(text)
+        self.assertIsNotNone(table, 'README must have a command table')
+        table_commands = {
+            part.strip().strip('`')
+            for row in table.group(1).splitlines()
+            for part in row.split('|')[1].split('/')
+        }
+        self.assertEqual(table_commands - self.commands, set(), 'Unknown commands in the table')
+        examples = set(re.findall(r'^[ \t]*(?:\$[ \t]+)?`?' + COMMAND_INVOCATION, text, re.MULTILINE))
+        self.assertEqual(examples - self.commands, set(), 'Unknown commands in the examples')
+        self.assertEqual(self.commands - (table_commands | examples), set(), 'Undocumented CLI commands')
+
+    def test_readme_rejects_misspelled_command_examples(self):
+        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+        for command in ('person-ad', 'init!'):
+            with self.subTest(command=command):
+                invalid = text + f'\npy -B scripts/social_reply.py --data PRIVATE_DIR {command}\n'
+                with self.assertRaisesRegex(AssertionError, 'Unknown commands in the examples'):
+                    self.assert_readme_commands_match(invalid)
+
+    def test_readme_accepts_windows_launcher_for_init(self):
+        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+        windows = text.replace('python3 -B scripts/social_reply.py --data PRIVATE_DIR init',
+                               'py -B scripts/social_reply.py --data PRIVATE_DIR init')
+        self.assertNotEqual(text, windows)
+        self.assert_readme_commands_match(windows)
 
 
 if __name__ == '__main__':

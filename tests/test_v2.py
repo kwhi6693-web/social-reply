@@ -6,8 +6,11 @@ import contextlib
 import sqlite3
 import zipfile
 import stat
+import struct
 import subprocess
+import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from sr.integrity import Store, Error, Conflict, safe_extract, canonical, sha
@@ -18,7 +21,7 @@ from social_reply import migrate, restore, dispatch
 
 class Acceptance(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve())
         self.store = Store(Path(self.temp.name)/'private', create=True)
         self.memory = Memory(self.store)
         self.memory.person('SELF', [])
@@ -136,14 +139,17 @@ class Acceptance(unittest.TestCase):
 
     def test_fake_schema_cannot_restore(self):
         p=Path(self.temp.name)/'fake.sqlite3'
-        with sqlite3.connect(p) as db:db.execute('PRAGMA user_version=2')
+        with contextlib.closing(sqlite3.connect(p)) as db, db:
+            db.execute('PRAGMA user_version=2')
         with self.assertRaises(Error):restore(p,Path(self.temp.name)/'bad')
 
     def test_unknown_schema_not_restamped(self):
         p=Path(self.temp.name)/'future';p.mkdir()
-        with sqlite3.connect(p/'social-reply.sqlite3') as db:db.execute('PRAGMA user_version=99')
+        with contextlib.closing(sqlite3.connect(p/'social-reply.sqlite3')) as db, db:
+            db.execute('PRAGMA user_version=99')
         with self.assertRaises(Error):Store(p,create=True)
-        with sqlite3.connect(p/'social-reply.sqlite3') as db:self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],99)
+        with contextlib.closing(sqlite3.connect(p/'social-reply.sqlite3')) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],99)
 
     def test_null_versions_cannot_bypass_protection(self):
         with self.assertRaises(Error):self.store.configure('global',{'tone':'自然'},None)
@@ -259,10 +265,64 @@ class Acceptance(unittest.TestCase):
 
     def test_safe_extract_rejects_traversal_and_symlink(self):
         for name,mode in [('../escape',0),('link',stat.S_IFLNK<<16),('CON.txt',0),('folder\\bad',0)]:
-            p=Path(self.temp.name)/'bad.zip';info=zipfile.ZipInfo(name);info.external_attr=mode
-            with zipfile.ZipFile(p,'w') as z:z.writestr(info,'synthetic')
-            with self.assertRaises(Error):safe_extract(p,Path(self.temp.name)/'rejected')
-            self.assertFalse((Path(self.temp.name)/'rejected').exists())
+            with self.subTest(name=name):
+                archive = Path(self.temp.name) / 'bad.zip'
+                member = zipfile.ZipInfo()
+                # Keep the raw ZIP name, including backslashes that ZipInfo normalizes on Windows.
+                member.filename = name
+                member.create_system = 3
+                member.external_attr = mode
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr(member, 'synthetic')
+                with self.assertRaises(Error):
+                    safe_extract(archive, Path(self.temp.name) / 'rejected')
+                self.assertFalse((Path(self.temp.name) / 'rejected').exists())
+
+    def test_safe_extract_rejects_unsafe_parsed_member_path(self):
+        # Model the ZIP reader's parsed names without producing a malicious archive.
+        entry = zipfile.ZipInfo('safe.txt')
+        entry.filename = '../escape'
+        root = Path(self.temp.name)
+        before = set(root.iterdir())
+        with patch.object(zipfile, 'ZipFile') as reader:
+            archive = reader.return_value.__enter__.return_value
+            archive.infolist.return_value = [entry]
+            archive.open.side_effect = AssertionError('unsafe archive member must not be opened')
+            with self.assertRaisesRegex(Error, 'unsafe archive member'):
+                safe_extract(root / 'archive.zip', root / 'rejected')
+            archive.open.assert_not_called()
+        self.assertEqual(set(root.iterdir()), before)
+
+    def test_safe_extract_rejects_unicode_path_extra_escape(self):
+        # Real ZIP bytes: the header name is safe, the Unicode Path extra field (0x7075) is not.
+        root = Path(self.temp.name)
+        archive = root / 'unicode-path.zip'
+        payload = struct.pack('<BI', 1, zlib.crc32(b'safe.txt')) + b'../escape.txt'
+        member = zipfile.ZipInfo('safe.txt')
+        member.extra = struct.pack('<HH', 0x7075, len(payload)) + payload
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            bundle.writestr(member, 'synthetic')
+        with zipfile.ZipFile(archive) as bundle:
+            if bundle.infolist()[0].filename == 'safe.txt':
+                self.skipTest('this Python does not apply the Unicode Path extra field')
+        box = root / 'box'
+        box.mkdir()
+        with self.assertRaisesRegex(Error, 'unsafe archive member'):
+            safe_extract(archive, box / 'rejected')
+        self.assertEqual(list(box.iterdir()), [])
+
+    def test_safe_extract_rejects_duplicate_parsed_member_paths(self):
+        entries = [zipfile.ZipInfo('first.txt'), zipfile.ZipInfo('second.txt')]
+        for entry in entries:
+            entry.filename = 'same.txt'
+        root = Path(self.temp.name)
+        with patch.object(zipfile, 'ZipFile') as reader:
+            archive = reader.return_value.__enter__.return_value
+            archive.infolist.return_value = entries
+            with self.assertRaisesRegex(Error, 'duplicate archive destination'):
+                safe_extract(root / 'archive.zip', root / 'rejected')
+            archive.open.assert_not_called()
+        self.assertFalse((root / 'rejected').exists())
 
     def test_safe_extract_rejects_bomb_and_collision(self):
         p=Path(self.temp.name)/'bomb.zip'
@@ -280,7 +340,7 @@ class Acceptance(unittest.TestCase):
 
     def test_schema_cascade_tampering_is_rejected(self):
         export=Path(self.temp.name)/'tampered.sqlite3';self.store.export(export)
-        with sqlite3.connect(export) as db:
+        with contextlib.closing(sqlite3.connect(export)) as db, db:
             db.execute('PRAGMA writable_schema=ON')
             sql=db.execute("SELECT sql FROM sqlite_master WHERE name='sources'").fetchone()[0]
             db.execute("UPDATE sqlite_master SET sql=? WHERE name='sources'",(sql.replace('ON DELETE CASCADE','ON DELETE SET NULL'),))

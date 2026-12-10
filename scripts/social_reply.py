@@ -1,5 +1,6 @@
 """Local control entry. JSON stdin, JSON stdout; no network or model API calls."""
 import argparse
+from contextlib import closing
 import json
 import os
 import shutil
@@ -28,7 +29,7 @@ def restore(source, destination, expected_sha256=None):
         digest=file_sha(target)
         if expected_sha256 is not None and digest!=expected_sha256:
             raise Error('copied snapshot checksum mismatch; no restoration performed')
-        with sqlite3.connect(target.as_uri()+'?mode=ro',uri=True) as db:
+        with closing(sqlite3.connect(target.as_uri()+'?mode=ro',uri=True)) as db:
             validate_schema(db,full=True)
         root.mkdir(mode=0o700)
         try:os.link(target,root/'social-reply.sqlite3')
