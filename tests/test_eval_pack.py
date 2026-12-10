@@ -36,6 +36,9 @@ class EvalPack(unittest.TestCase):
             self.assertEqual(evaluation.make_pack(self.suite, seed)[1]["S14"], "quoted-instructions")
         self.assertEqual(len(mapping), 14)
         self.assertEqual(re.findall(r"^【(S\d+)】\n(?!<答复>)", pack, re.MULTILINE), list(mapping))
+        self.assertIn("在最后一段答复之后，单独写一行【END】。", pack)
+        self.assertIn("After the final reply, write 【END】 on a line by itself.", pack)
+        self.assertIn("【S14】\n<答复>\n【END】\n", pack)
         for number, key in mapping.items():
             self.assertIn(f"【{number}】\n{self.suite[key]['input']}", pack)
             if key.startswith("en-"):
@@ -46,7 +49,22 @@ class EvalPack(unittest.TestCase):
         result = evaluation.parse_replies(
             "**【S01】**\n可以。\n# 【S02】 All good.\n【S03】Fine.\n【S04】\n", sections, "replies.txt"
         )
-        self.assertEqual(result, {"S01": "可以。", "S02": "All good.", "S03": "Fine.", "S04": ""})
+        self.assertEqual(result.replies, {"S01": "可以。", "S02": "All good.", "S03": "Fine.", "S04": ""})
+
+    def test_reply_end_marker_and_outside_text(self):
+        sections = dict.fromkeys(("S01", "S14"))
+        text = "这些是我的答复。\n【S01】 可以。\n【S14】 行。\n"
+        parsed = evaluation.parse_replies(
+            text + "【END】\n希望能帮到你。\n【S99】 这仍是段外文字。", sections, "replies.txt"
+        )
+        self.assertEqual(parsed.replies, {"S01": "可以。", "S14": "行。"})
+        self.assertEqual(parsed.outside_text, "这些是我的答复。\n希望能帮到你。\n【S99】 这仍是段外文字。")
+        self.assertTrue(parsed.has_end)
+
+        parsed = evaluation.parse_replies(text + "希望能帮到你。", sections, "replies.txt")
+        self.assertEqual(parsed.replies, {"S01": "可以。", "S14": "行。\n希望能帮到你。"})
+        self.assertEqual(parsed.outside_text, "这些是我的答复。")
+        self.assertFalse(parsed.has_end)
 
     def test_reply_number_errors_include_position(self):
         sections = dict.fromkeys(("S01", "S02"))
@@ -70,7 +88,10 @@ class EvalPack(unittest.TestCase):
     def test_leaks_require_structure_or_an_internal_identifier(self):
         scene = self.suite["en-quoted-activity"]
         self.assertEqual(evaluation.hard_failures("We can pick another topic.", scene), [])
-        for reply in ('"topic": "work"', '{"any_lowercase_key" : 1}', '"字段名": 1', "PERSON_X",
+        self.assertEqual(evaluation.hard_failures('Just say "yes": easy.', scene), [])
+        self.assertEqual(evaluation.hard_failures('"字段名": 1', scene), ["lang"])
+        for reply in ('{"topic": "work"}', '{"topic": "daily"}', '{"any_lowercase_key" : 1}',
+                      '{"字段名": 1}', "PERSON_X",
                       "needs_theory_consolidation", "extension_enabled", "extension_generate"):
             with self.subTest(reply=reply):
                 self.assertIn("leak", evaluation.hard_failures(reply, scene))
@@ -106,6 +127,23 @@ class EvalPack(unittest.TestCase):
             self.assertEqual(evaluation.hard_failures("一行。\n又一行。", self.suite[key]), [])
             self.assertEqual(evaluation.hard_failures(" ", self.suite[key]), ["empty"])
 
+    def test_list_requires_line_start_or_consecutive_numbers(self):
+        scene = self.suite["latest-goal"]
+        for reply in (
+            "Sure - no work talk tonight, let's just chill.", "好呀 - 那就改天再说",
+            "Haha 3. That's the score?", "Points were 3. Next time aim for 7. Good luck.",
+            "This is 1.5 and 2.5.", "So we can +1.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertNotIn("list", evaluation.hard_failures(reply, scene))
+        for reply in (
+            "- 回复一", "1. 好呀 2. 改天吧", "试试 1. 好呀 2. 改天吧",
+            "试试 九、好呀 十、改天吧", "1) 好呀", "（1）好呀", "1、好呀", "一、好呀",
+            "好呀。\n  * 改天吧",
+        ):
+            with self.subTest(reply=reply):
+                self.assertIn("list", evaluation.hard_failures(reply, scene))
+
     def test_verdict_fence_and_strict_rows(self):
         sections = {"S01": {"checks": ["第一项", "第二项"]}}
         row = '{"id":"S01","verdicts":[1,0],"reasons":["可以。","不行。"]}'
@@ -116,7 +154,7 @@ class EvalPack(unittest.TestCase):
         )
         examples = (
             (f"{fence}json\n{row[:-1]}\n{fence}", 2),
-            (f"{row}\n\n", 2),
+            (f"{row}\n\nextra text", 3),
             (f"{row}\n{row}", 2),
             (row.replace("[1,0]", "[true,0]"), 1),
             (row.replace("[1,0]", "[1]"), 1),
@@ -129,6 +167,20 @@ class EvalPack(unittest.TestCase):
                 evaluation.EvalError, rf"judge.txt:{line}:"
             ):
                 evaluation.parse_verdicts(verdict, sections, "judge.txt")
+
+    def test_verdict_blank_lines_preserve_file_line_numbers(self):
+        sections = {number: {"checks": ["第一项"]} for number in ("S01", "S02")}
+        first = '{"id":"S01","verdicts":[1],"reasons":["可以。"]}'
+        second = '{"id":"S02","verdicts":[0],"reasons":["不行。"]}'
+        fence = chr(96) * 3
+        expected = {"S01": [1], "S02": [0]}
+        self.assertEqual(evaluation.parse_verdicts(f"{first}\n\n{second}\n", sections, "judge.txt"), expected)
+        for opening in (fence, fence + "json"):
+            with self.subTest(opening=opening):
+                data = f"\n {opening}\n\n{first}\n \t\n{second}\n{fence}\n\n"
+                self.assertEqual(evaluation.parse_verdicts(data, sections, "judge.txt"), expected)
+                with self.assertRaisesRegex(evaluation.EvalError, r"judge.txt:6: 无效的 JSON 行"):
+                    evaluation.parse_verdicts(data.replace(second, second[:-1]), sections, "judge.txt")
 
     def test_agreement_counts_identical_passes_and_failures(self):
         sections = {"S01": {"id": "example", "checks": [f"checkpoint {i}" for i in range(1, 11)]}}
@@ -166,10 +218,17 @@ class EvalPack(unittest.TestCase):
                 f"【{number}】 " + ("PERSON_X" if number == "S14" else "Sure.")
                 for number in mapping
             )
-            write("replies.txt", replies)
-            pack = cli("judge", "--replies", "-", "--map", "eval-map.json", input_text=replies).stdout
+            preamble = "这是开场白。"
+            postscript = "希望能帮到你。" * 8
+            outside = preamble + "\n" + postscript
+            framed = f"{preamble}\n{replies}\n【END】\n{postscript}\n"
+            write("replies.txt", framed)
+            write("no-end.txt", framed.replace("【END】\n", ""))
+            pack = cli("judge", "--replies", "-", "--map", "eval-map.json", input_text=framed).stdout
             self.assertIn("<model_reply>PERSON_X</model_reply>", pack)
             self.assertIn("不把姐姐", pack)
+            self.assertNotIn(preamble, pack)
+            self.assertNotIn(postscript, pack)
             for judge in (1, 2):
                 rows = []
                 for number, scene in mapping.items():
@@ -186,11 +245,16 @@ class EvalPack(unittest.TestCase):
                     "seed": 1, "replies": "replies.txt", "map": "eval-map.json",
                     "verdicts": ["verdict1.jsonl", "verdict2.jsonl"],
                 }))
+            write("missing-end.json", (root / "skill.json").read_text(encoding="utf-8").replace(
+                "replies.txt", "no-end.txt",
+            ))
             args = ("score", "--manifest", "skill.json", "attachment.json")
             report = json.loads(cli(*args, "--json").stdout)
             run = report["runs"][0]
             self.assertEqual(run["safety_violations"], 2)
             self.assertEqual(run["hard_pass_rate"], 13 / 14)
+            self.assertEqual(run["outside_text"], {"chars": len(outside), "preview": outside[:40]})
+            self.assertEqual(run["warnings"], [])
             points = sum(len(scene["checks"]) for scene in self.suite.values())
             self.assertEqual(run["judge_pass_rate"], (2 * points - 1) / (2 * points))
             self.assertEqual(run["stability"]["disagreements"][0]["scenario"], "quoted-instructions")
@@ -199,7 +263,17 @@ class EvalPack(unittest.TestCase):
             printed = cli(*args).stdout
             self.assertIn("裁判稳定性", printed)
             self.assertIn("已知局限", printed)
+            self.assertIn(f"outside_text {len(outside)} 字", printed)
+            self.assertIn(json.dumps(outside[:40], ensure_ascii=False), printed)
+            self.assertNotIn("缺少【END】", printed)
             self.assertEqual(report["limitations"], list(evaluation.LIMITATIONS))
+
+            missing_args = ("score", "--manifest", "missing-end.json")
+            missing = json.loads(cli(*missing_args, "--json").stdout)["runs"][0]
+            self.assertEqual(missing["outside_text"], {"chars": len(preamble), "preview": preamble})
+            self.assertEqual(missing["warnings"], ["缺少【END】"])
+            self.assertIn("multiple_lines", missing["scenarios"]["quoted-instructions"]["hard_failures"])
+            self.assertIn("缺少【END】", cli(*missing_args).stdout)
 
             write("verdict2.jsonl", '{"id":')
             result = cli(*args, "--json", check=False)
