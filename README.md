@@ -94,7 +94,7 @@ python3 -B scripts/social_reply.py --data PRIVATE_DIR context
 
 Script paths are relative to the skill directory; run them by full path without changing the current directory. If python3 is unavailable, use python (or py on Windows).
 
-After authorizing storage, use storage-bind to bind an existing private directory. Later commands such as context can then omit --data. The default locator lives in the current user's state directory (%LOCALAPPDATA% on Windows); --binding selects another private locator. Explicit --data always takes precedence. A binding does not contain the database and does not guarantee access after switching devices or clearing the workspace.
+After authorizing storage, use storage-bind to bind an existing private directory. Later commands such as context can then omit --data. The default locator lives in the current user's state directory (%LOCALAPPDATA% on Windows); --binding selects another private locator. For commands that open the database, an explicit --data takes precedence; storage-bind and storage-status read the locator directly. A binding does not contain the database and does not guarantee access after switching devices or clearing the workspace.
 
 person-add input:
 
