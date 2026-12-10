@@ -6,7 +6,9 @@ import contextlib
 import sqlite3
 import zipfile
 import stat
+import struct
 import subprocess
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -290,6 +292,24 @@ class Acceptance(unittest.TestCase):
                 safe_extract(root / 'archive.zip', root / 'rejected')
             archive.open.assert_not_called()
         self.assertEqual(set(root.iterdir()), before)
+
+    def test_safe_extract_rejects_unicode_path_extra_escape(self):
+        # Real ZIP bytes: the header name is safe, the Unicode Path extra field (0x7075) is not.
+        root = Path(self.temp.name)
+        archive = root / 'unicode-path.zip'
+        payload = struct.pack('<BI', 1, zlib.crc32(b'safe.txt')) + b'../escape.txt'
+        member = zipfile.ZipInfo('safe.txt')
+        member.extra = struct.pack('<HH', 0x7075, len(payload)) + payload
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            bundle.writestr(member, 'synthetic')
+        with zipfile.ZipFile(archive) as bundle:
+            if bundle.infolist()[0].filename == 'safe.txt':
+                self.skipTest('this Python does not apply the Unicode Path extra field')
+        box = root / 'box'
+        box.mkdir()
+        with self.assertRaisesRegex(Error, 'unsafe archive member'):
+            safe_extract(archive, box / 'rejected')
+        self.assertEqual(list(box.iterdir()), [])
 
     def test_safe_extract_rejects_duplicate_parsed_member_paths(self):
         entries = [zipfile.ZipInfo('first.txt'), zipfile.ZipInfo('second.txt')]
