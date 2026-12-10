@@ -419,7 +419,9 @@ class Acceptance(unittest.TestCase):
         result=Runtime(self.store).context('PERSON_A','boundary')
         self.assertEqual(result['path'],'STANDARD');self.assertTrue(result['needs_theory_consolidation'])
         self.assertFalse(result['theory_applied'])
-        self.assertEqual(self.store.db.execute("SELECT count(*) FROM core_rules WHERE version=2 AND topic='boundary'").fetchone()[0],20)
+        bundled=sum(r['topic']=='boundary' for r in json.loads((Path(__file__).resolve().parents[1]/'assets/theory-core.json').read_text(encoding='utf-8'))['rules'])
+        self.assertGreater(bundled+12,16)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM core_rules WHERE version=2 AND topic='boundary'").fetchone()[0],bundled+12)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM cache').fetchone()[0],0)
 
     def test_unrelated_theory_growth_keeps_fast_path(self):
