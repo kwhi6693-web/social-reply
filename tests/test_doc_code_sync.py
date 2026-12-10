@@ -1,4 +1,4 @@
-"""Check the documented topics and commands against the CLI."""
+"""Check knowledge cards, documented topics, and commands against the bundled rules and CLI."""
 import ast
 import json
 import re
@@ -28,6 +28,7 @@ README_COMMAND_TABLE = re.compile(
 
 
 KB_VOLUMES = re.compile(r'(?<![\w/])(?:references/|\./)?(kb/[\w-]+(?:/[\w-]+)*\.md)\b')
+KB_CARD_HEADING = re.compile(r'^## (V[0-9]{2})(?![0-9])', re.MULTILINE)
 
 
 class DocCodeSyncTests(unittest.TestCase):
@@ -91,6 +92,52 @@ class DocCodeSyncTests(unittest.TestCase):
             elif line.startswith('| V'):
                 topics[line.split('|')[1].strip()] = current
         return topics
+
+    @staticmethod
+    def load_knowledge_card_inputs():
+        volumes = {
+            path.stem: path.read_text(encoding='utf-8')
+            for path in sorted((ROOT / 'references' / 'kb').glob('*.md'))
+        }
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
+        return volumes, index, rules
+
+    def assert_knowledge_cards(self, volumes, index, rules):
+        cards = [
+            (card_id, volume)
+            for volume, contents in volumes.items()
+            for card_id in KB_CARD_HEADING.findall(contents)
+        ]
+        expected_ids = [f'V{number:02d}' for number in range(1, 40)]
+        self.assertCountEqual([card_id for card_id, _ in cards], expected_ids, 'Card IDs differ')
+        card_topics = dict(cards)
+        self.assertEqual(card_topics, self.index_topics(index), 'Card volumes differ from KB index')
+        rule_topics = {rule['id']: rule['topic'] for rule in rules}
+        self.assertEqual(card_topics, rule_topics, 'Card volumes differ from bundled theory topics')
+
+    def remove_v01_from_boundary(self, volumes):
+        boundary = volumes['boundary']
+        match = re.search(r'^## V01(?![0-9]).*?(?=^## |\Z)', boundary, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, 'Expected card V01 in boundary.md')
+        volumes['boundary'] = boundary[:match.start()] + boundary[match.end():]
+        return match.group()
+
+    def test_knowledge_cards_match_index_and_bundled_rules(self):
+        self.assert_knowledge_cards(*self.load_knowledge_card_inputs())
+
+    def test_knowledge_cards_reject_a_missing_card(self):
+        volumes, index, rules = self.load_knowledge_card_inputs()
+        self.remove_v01_from_boundary(volumes)
+        with self.assertRaisesRegex(AssertionError, 'Card IDs differ'):
+            self.assert_knowledge_cards(volumes, index, rules)
+
+    def test_knowledge_cards_reject_a_misplaced_card(self):
+        volumes, index, rules = self.load_knowledge_card_inputs()
+        card = self.remove_v01_from_boundary(volumes)
+        volumes['invite'] += '\n\n' + card
+        with self.assertRaisesRegex(AssertionError, 'Card volumes differ from KB index'):
+            self.assert_knowledge_cards(volumes, index, rules)
 
     def assert_knowledge_volumes(self, index, root):
         paths = {f'references/{match}' for match in KB_VOLUMES.findall(index)}
