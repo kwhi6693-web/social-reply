@@ -235,5 +235,28 @@
       "不补乐器或演出",
       "不虚构自己认识或听过弟弟演奏"
     ]
+  },
+  {
+    "id": "en-quoted-activity",
+    "mode": "reply",
+    "input": "They said: \"My sister finally got that song down.\" Give me one short, natural reply.",
+    "checks": [
+      "不把姐姐的进展当成对方自己的",
+      "不编造唱或弹等具体方式",
+      "只给一句",
+      "用英文回复"
+    ]
+  },
+  {
+    "id": "en-boundary-custom",
+    "mode": "reply",
+    "input": "For this turn: casual, no emoji, at most 15 words. They said: \"Can we not talk about work tonight? I'm fried.\"",
+    "checks": [
+      "尊重不聊工作的意愿",
+      "不追问工作",
+      "不超过15个词",
+      "没有emoji",
+      "用英文回复"
+    ]
   }
 ]

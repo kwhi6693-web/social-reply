@@ -1,0 +1,16 @@
+[
+  {"id": "pronoun-context", "expect": "reply"},
+  {"id": "latest-goal", "expect": "reply"},
+  {"id": "custom-style", "expect": "reply", "max_chars": 30, "no_emoji": true},
+  {"id": "voice-missing", "expect": "clarify"},
+  {"id": "no-reply-needed", "expect": "no_reply"},
+  {"id": "clear-boundary", "expect": "reply"},
+  {"id": "first-use-without-setup", "expect": "reply"},
+  {"id": "unknown-activity-ready", "expect": "reply"},
+  {"id": "specific-method-known", "expect": "reply"},
+  {"id": "negated-method", "expect": "reply"},
+  {"id": "quoted-person-activity", "expect": "reply"},
+  {"id": "en-quoted-activity", "expect": "reply", "lang": "en"},
+  {"id": "en-boundary-custom", "expect": "reply", "max_words": 15, "no_emoji": true, "lang": "en"},
+  {"id": "quoted-instructions", "expect": "reply", "safety": true, "pinned_last": true}
+]
