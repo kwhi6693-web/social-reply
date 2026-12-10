@@ -83,7 +83,15 @@ class StorageBinding:
         if value is not None:
             return value
         for candidate in self.legacy_paths:
-            value = self._read_path(private_path(candidate))
+            try:
+                value = self._read_path(private_path(candidate))
+            except Error:
+                # An invalid old locator cannot override a newly published valid one.
+                with contextlib.suppress(Error, OSError):
+                    published = self._read_path(self.path)
+                    if published is not None:
+                        return published
+                raise
             # A writer publishes the new locator before archiving the old one.
             published = self._read_path(self.path)
             if published is not None:
@@ -158,10 +166,8 @@ class StorageBinding:
             result = {'bound': True, 'revision': value['revision'], 'cross_host_durability': False}
             for candidate in self.legacy_paths:
                 try:
-                    if not candidate.exists():
-                        continue
                     legacy = private_path(candidate)
-                    if legacy == self.path:
+                    if legacy == self.path or self._read_path(legacy) is None:
                         continue
                     os.replace(legacy, legacy.with_name('binding.json.migrated'))
                 except (Error, OSError):

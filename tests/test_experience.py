@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from sr.integrity import StorageBinding, Store
+from sr.integrity import Error, StorageBinding, Store
 from sr.memory import Memory
 from sr.knowledge import Knowledge
 from sr.runtime import Runtime
@@ -344,6 +344,38 @@ class WindowsStorageBindingTests(unittest.TestCase):
             self.assertEqual(StorageBinding().read()['revision'], 9)
         self.assertFalse(self.legacy.exists())
 
+    def test_read_rechecks_new_location_if_legacy_is_invalid(self):
+        self.write_binding(self.legacy, 8)
+        read_text = Path.read_text
+
+        def read_during_migration(path, *args, **kwargs):
+            if path == self.legacy:
+                self.write_binding(self.current, 9)
+                return '{bad'
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', read_during_migration):
+            self.assertEqual(StorageBinding().read()['revision'], 9)
+
+    def test_read_keeps_legacy_error_if_new_location_is_not_valid(self):
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('{bad', encoding='utf-8')
+        binding = StorageBinding()
+        with self.assertRaisesRegex(Error, 'no data loaded'):
+            binding.read()
+
+        read_text = Path.read_text
+
+        def read_during_migration(path, *args, **kwargs):
+            if path == self.legacy:
+                self.current.mkdir(parents=True)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', read_during_migration):
+            with self.assertRaisesRegex(Error, 'no data loaded'):
+                binding.read()
+        self.assertTrue(self.current.is_dir())
+
     def test_status_uses_one_binding_read(self):
         Store(self.data, create=True).close()
         value = self.write_binding(self.current, 9)
@@ -398,6 +430,35 @@ class WindowsStorageBindingTests(unittest.TestCase):
         self.assertEqual(self.legacy.read_bytes(), legacy_content)
         self.assertTrue(migrated.is_dir())
         self.assertEqual(StorageBinding().read()['revision'], 9)
+
+    def test_write_does_not_archive_legacy_directory_used_as_data(self):
+        Store(self.legacy, create=True).close()
+        self.write_binding(self.current, 8)
+        binding = StorageBinding()
+
+        result = binding.bind(self.legacy, expected=8, confirmed=True)
+
+        self.assertTrue(result['bound'])
+        self.assertEqual(result['revision'], 9)
+        self.assertTrue(self.legacy.is_dir())
+        self.assertIs(result['legacy_archived'], False)
+        self.assertTrue(binding.status()['available'])
+        self.assertFalse(self.legacy.with_suffix('.json.migrated').exists())
+        restored = Store(binding.directory())
+        restored.close()
+
+    def test_write_leaves_invalid_legacy_binding_at_original_path(self):
+        Store(self.data, create=True).close()
+        self.write_binding(self.current, 8)
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('{bad', encoding='utf-8')
+
+        result = StorageBinding().bind(self.data, expected=8, confirmed=True)
+
+        self.assertTrue(result['bound'])
+        self.assertIs(result['legacy_archived'], False)
+        self.assertEqual(self.legacy.read_text(encoding='utf-8'), '{bad')
+        self.assertFalse(self.legacy.with_suffix('.json.migrated').exists())
 
     def test_empty_local_app_data_uses_home(self):
         with patch.dict(os.environ, LOCALAPPDATA=''):
