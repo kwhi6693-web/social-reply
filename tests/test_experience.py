@@ -23,7 +23,7 @@ from sr.runtime import Runtime
 class Experience(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.data = self.root / 'private'
         self.binding = self.root / 'state' / 'binding.json'
         self.store = Store(self.data, create=True)
@@ -133,6 +133,20 @@ class Experience(unittest.TestCase):
         code, value = self.cli('storage-backup', {'destination': str(destination)})
         self.assertEqual(code, 0, value)
         return destination
+
+    def test_cli_export_and_restore(self):
+        self.claim('喜欢散步')
+        snapshot = self.root / 'backup.sqlite3'
+        code, value = self.cli('export', {'destination': str(snapshot)}, data=True)
+        self.assertEqual(code, 0, value)
+        destination = self.root / 'restored'
+        code, value = self.cli('restore', {'source': str(snapshot), 'destination': str(destination)})
+        self.assertEqual(code, 0, value)
+        restored = Store(destination)
+        try:
+            self.assertEqual(Memory(restored).profile('PERSON_A')['claims'][0]['content'], '喜欢散步')
+        finally:
+            restored.close()
 
     def test_verified_recovery_preserves_claim_status_and_configuration(self):
         bundle = self.bundle()

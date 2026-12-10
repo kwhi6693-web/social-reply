@@ -18,7 +18,7 @@ from social_reply import migrate, restore, dispatch
 
 class Acceptance(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve())
         self.store = Store(Path(self.temp.name)/'private', create=True)
         self.memory = Memory(self.store)
         self.memory.person('SELF', [])
@@ -262,10 +262,18 @@ class Acceptance(unittest.TestCase):
 
     def test_safe_extract_rejects_traversal_and_symlink(self):
         for name,mode in [('../escape',0),('link',stat.S_IFLNK<<16),('CON.txt',0),('folder\\bad',0)]:
-            p=Path(self.temp.name)/'bad.zip';info=zipfile.ZipInfo(name);info.external_attr=mode
-            with zipfile.ZipFile(p,'w') as z:z.writestr(info,'synthetic')
-            with self.assertRaises(Error):safe_extract(p,Path(self.temp.name)/'rejected')
-            self.assertFalse((Path(self.temp.name)/'rejected').exists())
+            with self.subTest(name=name):
+                archive = Path(self.temp.name) / 'bad.zip'
+                member = zipfile.ZipInfo()
+                # Keep the raw ZIP name, including backslashes that ZipInfo normalizes on Windows.
+                member.filename = name
+                member.create_system = 3
+                member.external_attr = mode
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr(member, 'synthetic')
+                with self.assertRaises(Error):
+                    safe_extract(archive, Path(self.temp.name) / 'rejected')
+                self.assertFalse((Path(self.temp.name) / 'rejected').exists())
 
     def test_safe_extract_rejects_bomb_and_collision(self):
         p=Path(self.temp.name)/'bomb.zip'

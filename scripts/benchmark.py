@@ -54,8 +54,9 @@ def execute(root):
 def run(samples):
     rows=[]
     with tempfile.TemporaryDirectory(prefix='social-reply-bench-') as tmp:
+        temporary_root = Path(tmp).resolve()
         for scale in [1,10,100]:
-            root=Path(tmp)/str(scale);dataset(root,scale)
+            root=temporary_root/str(scale);dataset(root,scale)
             cold=[];warm=[];cold_reads=[];warm_reads=[];context_bytes=[];cold_prepare=[];warm_prepare=[];cold_open=[];warm_open=[]
             for _ in range(samples):
                 with closing(sqlite3.connect(root / 'social-reply.sqlite3')) as db, db:

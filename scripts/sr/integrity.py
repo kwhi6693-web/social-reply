@@ -410,7 +410,8 @@ def safe_extract(archive, destination, max_total=4*1024**3, max_file=256*1024**2
         if len(entries) > max_entries:
             raise Error('archive entry limit exceeded')
         for item in entries:
-            name = item.filename
+            # Inspect the archive name before zipfile normalizes separators on Windows.
+            name = item.orig_filename
             path = PurePosixPath(name)
             mode = item.external_attr >> 16
             if (not name or name.startswith('/') or '\\' in name or ':' in name or
