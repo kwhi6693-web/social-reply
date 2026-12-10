@@ -1,7 +1,9 @@
 """Check the documented topics and commands against the CLI."""
 import ast
+import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from sr.knowledge import TOPICS  # noqa: E402
+from validate_skill import ALLOWED  # noqa: E402
 
 COMMAND_INVOCATION = (
     r'\b(?:python3?|py)(?:[ \t]+-B)?[ \t]+scripts/social_reply\.py[ \t]+'
@@ -22,6 +25,9 @@ README_COMMAND_TABLE = re.compile(
     r'((?:[ \t]*\|[^\n]+(?:\n|$))+)',
     re.MULTILINE,
 )
+
+
+KB_VOLUMES = re.compile(r'(?<![\w/])(?:references/|\./)?(kb/[\w-]+(?:/[\w-]+)*\.md)\b')
 
 
 class DocCodeSyncTests(unittest.TestCase):
@@ -39,6 +45,48 @@ class DocCodeSyncTests(unittest.TestCase):
             and isinstance(node.comparators[0], ast.Constant)
             and isinstance(node.comparators[0].value, str)
         }
+
+    def assert_knowledge_index_count(self, rules, index):
+        rows = sum(line.startswith('| V') for line in index.splitlines())
+        self.assertEqual(rows, len(rules), 'KB index and bundled theory rule counts differ')
+        self.assertEqual(rows, 39, 'Expected 39 bundled theory rules')
+
+    def test_knowledge_index_matches_bundled_rule_count(self):
+        rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        self.assert_knowledge_index_count(rules, index)
+
+    def test_knowledge_index_rejects_a_missing_rule_row(self):
+        rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        lines = index.splitlines()
+        lines.pop(next(i for i, line in enumerate(lines) if line.startswith('| V')))
+        with self.assertRaisesRegex(AssertionError, 'counts differ'):
+            self.assert_knowledge_index_count(rules, '\n'.join(lines))
+
+    def assert_knowledge_volumes(self, index, root):
+        paths = {f'references/{match}' for match in KB_VOLUMES.findall(index)}
+        expected = {f'references/kb/{topic}.md' for topic in TOPICS - {'general'}}
+        self.assertLessEqual(expected, paths, 'The KB index must mention all six volumes')
+        for path in sorted(paths):
+            self.assertIn(path, ALLOWED, f'Unlisted KB volume: {path}')
+            self.assertTrue((root / path).is_file(), f'Missing KB volume: {path}')
+
+    def test_knowledge_index_volumes_are_allowlisted_and_present(self):
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        self.assert_knowledge_volumes(index, ROOT)
+
+    def test_knowledge_index_rejects_unlisted_volumes(self):
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        with self.assertRaisesRegex(AssertionError, 'Unlisted KB volume'):
+            self.assert_knowledge_volumes(index + '\n- `kb/unknown.md`', ROOT)
+
+    def test_knowledge_index_rejects_a_missing_volume(self):
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(AssertionError, 'Missing KB volume'):
+                self.assert_knowledge_volumes(index, root)
 
     def test_skill_topic_list_matches_runtime_topics(self):
         text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')

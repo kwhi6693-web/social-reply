@@ -53,7 +53,7 @@
     },
     {
       "id": "V06",
-      "topic": "invite",
+      "topic": "uncertainty",
       "content": "区分线上亲近、口头意愿与现实兑现。",
       "conditions": "仅当本轮真实语境涉及该主题时采用；用户意愿、事实和双方边界优先。",
       "limits": "经验摘要，不是经过验证的普遍心理规律；不同案例不可拼成现实人物事实。",
@@ -319,6 +319,76 @@
       "limits": "经验摘要，不是经过验证的普遍心理规律；不同案例不可拼成现实人物事实。",
       "source_refs": [
         "builtin:V32"
+      ]
+    },
+    {
+      "id": "V33",
+      "topic": "review",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V33"
+      ]
+    },
+    {
+      "id": "V34",
+      "topic": "daily",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V34"
+      ]
+    },
+    {
+      "id": "V35",
+      "topic": "invite",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V35"
+      ]
+    },
+    {
+      "id": "V36",
+      "topic": "conflict",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V36"
+      ]
+    },
+    {
+      "id": "V37",
+      "topic": "invite",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V37"
+      ]
+    },
+    {
+      "id": "V38",
+      "topic": "invite",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V38"
+      ]
+    },
+    {
+      "id": "V39",
+      "topic": "review",
+      "content": "占位",
+      "conditions": "占位",
+      "limits": "占位",
+      "source_refs": [
+        "builtin:V39"
       ]
     }
   ]

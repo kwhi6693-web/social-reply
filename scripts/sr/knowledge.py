@@ -32,7 +32,7 @@ class Knowledge:
         if not isinstance(refs,list) or not 1<=len(refs)<=8:
             raise Error('bounded source references required')
         for ref in refs:
-            if re.fullmatch(r'builtin:V(?:0[1-9]|[12][0-9]|3[0-2])',str(ref)):
+            if re.fullmatch(r'builtin:V(?:0[1-9]|[1-3][0-9])',str(ref)):
                 continue
             row=self.s.db.execute('SELECT person_id,sent FROM sources WHERE id=?',(ref,)).fetchone()
             owner=None if scope=='global' else scope
