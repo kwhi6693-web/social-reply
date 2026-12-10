@@ -326,6 +326,22 @@ class WindowsStorageBindingTests(unittest.TestCase):
         self.current.unlink()
         self.assertEqual(StorageBinding().read(), {'revision': 0})
 
+    def test_write_replaces_existing_migrated_binding(self):
+        Store(self.data, create=True).close()
+        migrated = self.legacy.with_name('binding.json.migrated')
+        self.write_binding(migrated, 3)
+        self.write_binding(self.current, 9)
+        self.write_binding(self.legacy, 1)
+        legacy_content = self.legacy.read_bytes()
+
+        result = StorageBinding().bind(self.data, expected=9, confirmed=True)
+
+        self.assertTrue(result['bound'])
+        self.assertEqual(result['revision'], 10)
+        self.assertEqual(StorageBinding().read()['revision'], 10)
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(migrated.read_bytes(), legacy_content)
+
     def test_empty_local_app_data_uses_home(self):
         with patch.dict(os.environ, LOCALAPPDATA=''):
             expected = self.home / 'AppData' / 'Local' / 'social-reply' / 'binding.json'

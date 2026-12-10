@@ -141,7 +141,7 @@ class StorageBinding:
                 raise Error('binding write could not be verified')
             if self.legacy_path is not None and self.legacy_path != self.path and self.legacy_path.exists():
                 legacy = private_path(self.legacy_path)
-                legacy.rename(legacy.with_name('binding.json.migrated'))
+                os.replace(legacy, legacy.with_name('binding.json.migrated'))
             return {'bound': True, 'revision': value['revision'], 'cross_host_durability': False}
         finally:
             if temporary and Path(temporary).exists():
