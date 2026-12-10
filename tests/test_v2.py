@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from sr.integrity import Store, Error, Conflict, safe_extract, canonical, sha
 from sr.memory import Memory
-from sr.knowledge import Knowledge
+from sr.knowledge import Knowledge, TOPICS
 from sr.runtime import Runtime
 from social_reply import migrate, restore, dispatch
 
@@ -68,6 +68,38 @@ class Acceptance(unittest.TestCase):
     def test_draft_is_not_evidence(self):
         source = self.source(sent=False)
         with self.assertRaises(Error): self.claim(source)
+
+    def test_builtin_source_reference_bounds(self):
+        for number in range(1, 40):
+            with self.subTest(number=number):
+                self.knowledge.validate_refs([f'builtin:V{number:02}'])
+        for ref in ('builtin:V00', 'builtin:V40', 'builtin:V99', 'builtin:V039'):
+            with self.subTest(ref=ref), self.assertRaisesRegex(Error, 'missing or cross-scope'):
+                self.knowledge.validate_refs([ref])
+
+    def test_all_bundled_rules_fit_runtime_contexts(self):
+        rules = [json.loads(row['data']) for row in self.store.query(
+            'SELECT data FROM core_rules WHERE version=?', (self.knowledge.version(),)
+        )]
+        self.assertEqual(len(rules), 39)
+        self.assertEqual({rule['id'] for rule in rules}, {f'V{n:02}' for n in range(1, 40)})
+        self.assertLessEqual({rule['topic'] for rule in rules}, TOPICS)
+        runtime = Runtime(self.store)
+        for topic in sorted(TOPICS):
+            with self.subTest(topic=topic):
+                self.assertLessEqual(sum(rule['topic'] == topic for rule in rules), 10)
+                result = runtime.context('PERSON_A', topic)
+                self.assertNotIn('needs_theory_consolidation', result)
+                self.assertEqual(result['path'], 'FAST')
+                self.assertCountEqual(result['theory'], [
+                    rule for rule in rules if rule['topic'] in {topic, 'general'}
+                ])
+
+    def test_unknown_bundled_theory_topic_is_rejected(self):
+        rule = dict(id='V39', topic='other', content='示例', conditions='示例',
+                    limits='示例', source_refs=['builtin:V39'])
+        with self.assertRaisesRegex(Error, 'invalid theory topic'):
+            self.knowledge.validate_rule(rule, bundled=True)
 
     def test_extension_default_off(self):
         result = Runtime(self.store).context('PERSON_A', 'daily')
@@ -387,7 +419,9 @@ class Acceptance(unittest.TestCase):
         result=Runtime(self.store).context('PERSON_A','boundary')
         self.assertEqual(result['path'],'STANDARD');self.assertTrue(result['needs_theory_consolidation'])
         self.assertFalse(result['theory_applied'])
-        self.assertEqual(self.store.db.execute("SELECT count(*) FROM core_rules WHERE version=2 AND topic='boundary'").fetchone()[0],20)
+        bundled=sum(r['topic']=='boundary' for r in json.loads((Path(__file__).resolve().parents[1]/'assets/theory-core.json').read_text(encoding='utf-8'))['rules'])
+        self.assertGreater(bundled+12,16)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM core_rules WHERE version=2 AND topic='boundary'").fetchone()[0],bundled+12)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM cache').fetchone()[0],0)
 
     def test_unrelated_theory_growth_keeps_fast_path(self):
