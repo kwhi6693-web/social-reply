@@ -90,7 +90,7 @@ Codex / ChatGPT 也可以寫 $social-reply；其他 agent 直接說技能名，�
 
 腳本路徑以技能目錄為基準，用完整路徑執行即可，不必切換目前目錄；沒有 python3 時改用 python，Windows 可用 py。
 
-首次授權儲存後，可用storage-bind綁定已存在的私有目錄，此後context等命令無需反覆提供--data。預設定位檔案在當前使用者狀態目錄（Windows 為 %LOCALAPPDATA%），可用--binding指定另一個私有定位檔案；--data始終優先。綁定不包含資料庫本身，也不保證換設備或清理工作區後仍能訪問。
+首次授權儲存後，可用storage-bind綁定已存在的私有目錄，此後context等命令無需反覆提供--data。預設定位檔案在當前使用者狀態目錄（Windows 為 %LOCALAPPDATA%），可用--binding指定另一個私有定位檔案；對需要開啟資料庫的命令，顯式--data優先，storage-bind和storage-status直接讀取定位檔案。綁定不包含資料庫本身，也不保證換設備或清理工作區後仍能訪問。
 
 person-add輸入：
 
