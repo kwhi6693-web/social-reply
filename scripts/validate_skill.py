@@ -15,6 +15,7 @@ ALLOWED = {
     "assets/icon.svg", "assets/config.example.json", "assets/profile.example.md", "assets/theory-core.json",
     "scripts/social_reply.py", "scripts/benchmark.py", "scripts/sr/__init__.py",
     "scripts/sr/integrity.py", "scripts/sr/memory.py", "scripts/sr/knowledge.py", "scripts/sr/runtime.py",
+    "scripts/eval_pack.py", "tests/eval_suite.json", "tests/test_eval_pack.py",
     "tests/test_release.py", "tests/test_v2.py", "tests/test_doc_code_sync.py", "tests/test_experience.py", "tests/scenarios.json",
 }
 PATTERNS = {
