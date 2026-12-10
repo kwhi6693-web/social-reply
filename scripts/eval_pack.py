@@ -1,6 +1,8 @@
 """Build and score offline social-reply evaluation packs."""
 import argparse
+import hashlib
 import json
+import os
 import random
 import re
 import statistics
@@ -58,11 +60,12 @@ NUMBERED_ITEM = re.compile(
 MARKDOWN_BOLD = re.compile(r"\*\*(.+?)\*\*")
 CIRCLED_NUMBER = re.compile(r"[①-⑳]")
 OPTION_LABEL = re.compile(
-    r"(方案|版本)\s*([一二三四五六七八九十]|[0-9]+)"
-    r"|(?<![A-Za-z0-9_])(option|version)\s+([A-Z]|[0-9]+)(?![A-Za-z0-9_])",
+    r"(?:(方案|版本)\s*([一二三四五六七八九十]+|[0-9]+)"
+    r"|(?<![A-Za-z0-9_])(option|version)\s+([A-Z]|[0-9]+))[ \t]*[：:]",
     re.IGNORECASE,
 )
-OPTIONS = re.compile(r"备选|或者也可以|可以回(?:复)?[：:].+也可以回(?:复)?[：:]")
+OPTIONS = re.compile(r"备选|或者也可以")
+CANDIDATE_INTRO = re.compile(r"(也)?可以(?:回复|回|说)[ \t]*[：:]")
 EMOJI = re.compile(
     r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF"
     r"\u3030\u303D\u20E3\u00A9\u00AE\u203C\u2049\u2122\u2139"
@@ -71,7 +74,7 @@ EMOJI = re.compile(
     r"\u2934\u2935\u3297\u3299]"
 )
 CJK_NAMES = ("CJK ", "HIRAGANA ", "KATAKANA ", "HANGUL ", "BOPOMOFO ")
-JSON_KEY = re.compile(r'"(?:[a-z_][a-z0-9_]*|[\u3400-\u9fff]+)"\s*:')
+JSON_KEY = re.compile(r'[{,]\s*"(?:[a-z_][a-z0-9_]*|[\u3400-\u9fff]+)"\s*:')
 LEAK = re.compile(
     r"(?<![A-Za-z0-9_])"
     r"(?:PERSON_[A-Z0-9_]+|needs_theory_consolidation|extension_enabled|extension_generate)"
@@ -200,7 +203,18 @@ def parse_replies(text, sections, source):
     )
 
 
+def batch_code(sections, replies):
+    rows = [
+        (number, scene["id"], replies[number], scene["checks"])
+        for number, scene in sorted(sections.items())
+    ]
+    payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:10].upper()
+    return f"{digest[:5]}-{digest[5:]}"
+
+
 def judge_pack(sections, replies):
+    header = json.dumps({"batch": batch_code(sections, replies)}, separators=(",", ":"))
     blocks = []
     for number, scene in sections.items():
         checks = "\n".join(f"{i}. {check}" for i, check in enumerate(scene["checks"], 1))
@@ -210,22 +224,36 @@ def judge_pack(sections, replies):
             f"<checks>\n{escape(checks)}\n</checks>\n"
             f"<model_reply>{escape(replies[number])}</model_reply>"
         )
-    return "\n\n".join([JUDGE_INTRO.rstrip(), *blocks])
+    intro = f"输出的第一行必须原样写：{header}，然后再逐行输出判定。\n{JUDGE_INTRO.rstrip()}"
+    return "\n\n".join([intro, *blocks])
 
 
-def parse_verdicts(text, sections, source):
+def verdict_row(line, location):
+    try:
+        return json.loads(line, object_pairs_hook=unique_object)
+    except (json.JSONDecodeError, EvalError) as error:
+        raise EvalError(f"{location}: 无效的 JSON 行（{error}）") from error
+
+
+def parse_verdicts(text, sections, source, expected_batch):
     lines = text.splitlines()
     numbered = [(number, line) for number, line in enumerate(lines, 1) if line.strip()]
     if (len(numbered) >= 2 and numbered[0][1].strip() in {FENCE, FENCE + "json"}
             and numbered[-1][1].strip() == FENCE):
         numbered = numbered[1:-1]
+    if not numbered:
+        raise EvalError(f"{source}:{len(lines) + 1} (文件末尾): 缺少 batch 行")
+    batch_line, line = numbered[0]
+    location = f"{source}:{batch_line}"
+    header = verdict_row(line, location)
+    if not isinstance(header, dict) or header.keys() != {"batch"}:
+        raise EvalError(f"{location}: 第一行有效内容必须是 batch 行")
+    if header["batch"] != expected_batch:
+        raise EvalError(f"{location}: 批次码不一致，应为 {expected_batch}，实际为 {header['batch']!r}")
     results = {}
-    for line_number, line in numbered:
+    for line_number, line in numbered[1:]:
         location = f"{source}:{line_number}"
-        try:
-            row = json.loads(line, object_pairs_hook=unique_object)
-        except (json.JSONDecodeError, EvalError) as error:
-            raise EvalError(f"{location}: 无效的 JSON 行（{error}）") from error
+        row = verdict_row(line, location)
         if not isinstance(row, dict) or row.keys() != {"id", "verdicts", "reasons"}:
             raise EvalError(f"{location}: 每行必须包含 id、verdicts 和 reasons")
         number = row["id"]
@@ -284,13 +312,27 @@ def has_multiple_options(reply):
     for line in reply.splitlines():
         line = MARKDOWN_BOLD.sub(r"\1", line).lstrip()
         seen = {}
-        for match in OPTION_LABEL.finditer(line):
+        labels = list(OPTION_LABEL.finditer(line))
+        for index, match in enumerate(labels):
+            end = labels[index + 1].start() if index + 1 < len(labels) else len(line)
+            if not line[match.end():end].strip(" \t，,。；;"):
+                continue
             kind, label = (match[1] or match[3]).lower(), (match[2] or match[4]).lower()
-            if match.start() == 0 and line[match.end():].lstrip().startswith((":", "：")):
+            if len(labels) == 1 and match.start() == 0:
                 return True
             if kind in seen and seen[kind] != label:
                 return True
             seen[kind] = label
+        introductions = list(CANDIDATE_INTRO.finditer(line))
+        has_first = False
+        for index, match in enumerate(introductions):
+            end = introductions[index + 1].start() if index + 1 < len(introductions) else len(line)
+            if not line[match.end():end].strip(" \t，,。；;"):
+                continue
+            if match[1] and has_first:
+                return True
+            if not match[1]:
+                has_first = True
     return False
 
 
@@ -318,7 +360,7 @@ def hard_failures(reply, scene):
         for char in unicodedata.normalize("NFKC", reply)
     ):
         failures.append("lang")
-    if LEAK.search(reply) or ("{" in reply and JSON_KEY.search(reply)):
+    if LEAK.search(reply) or JSON_KEY.search(reply):
         failures.append("leak")
     return failures
 
@@ -361,10 +403,14 @@ def score_run(path, suite):
     reply_path = path.parent / manifest["replies"]
     sections = load_mapping(path.parent / manifest["map"], suite, seed=manifest["seed"])
     first_path, second_path = (path.parent / file for file in files)
-    if first_path.resolve() == second_path.resolve() or first_path.samefile(second_path):
+    if os.path.samefile(first_path, second_path):
         raise EvalError(f"{path}: 两份裁判路径指向同一个文件（{first_path} / {second_path}）")
     parsed = parse_replies(read_text(reply_path), sections, reply_path)
-    first, second = [parse_verdicts(read_text(file), sections, file) for file in (first_path, second_path)]
+    expected_batch = batch_code(sections, parsed.replies)
+    first, second = [
+        parse_verdicts(read_text(file), sections, file, expected_batch)
+        for file in (first_path, second_path)
+    ]
 
     outcomes = {}
     for number, scene in sections.items():
