@@ -8,6 +8,7 @@ import zipfile
 import stat
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from sr.integrity import Store, Error, Conflict, safe_extract, canonical, sha
@@ -274,6 +275,34 @@ class Acceptance(unittest.TestCase):
                 with self.assertRaises(Error):
                     safe_extract(archive, Path(self.temp.name) / 'rejected')
                 self.assertFalse((Path(self.temp.name) / 'rejected').exists())
+
+    def test_safe_extract_rejects_unsafe_parsed_member_path(self):
+        # Model the ZIP reader's parsed names without producing a malicious archive.
+        entry = zipfile.ZipInfo('safe.txt')
+        entry.filename = '../escape'
+        root = Path(self.temp.name)
+        before = set(root.iterdir())
+        with patch.object(zipfile, 'ZipFile') as reader:
+            archive = reader.return_value.__enter__.return_value
+            archive.infolist.return_value = [entry]
+            archive.open.side_effect = AssertionError('unsafe archive member must not be opened')
+            with self.assertRaisesRegex(Error, 'unsafe archive member'):
+                safe_extract(root / 'archive.zip', root / 'rejected')
+            archive.open.assert_not_called()
+        self.assertEqual(set(root.iterdir()), before)
+
+    def test_safe_extract_rejects_duplicate_parsed_member_paths(self):
+        entries = [zipfile.ZipInfo('first.txt'), zipfile.ZipInfo('second.txt')]
+        for entry in entries:
+            entry.filename = 'same.txt'
+        root = Path(self.temp.name)
+        with patch.object(zipfile, 'ZipFile') as reader:
+            archive = reader.return_value.__enter__.return_value
+            archive.infolist.return_value = entries
+            with self.assertRaisesRegex(Error, 'duplicate archive destination'):
+                safe_extract(root / 'archive.zip', root / 'rejected')
+            archive.open.assert_not_called()
+        self.assertFalse((root / 'rejected').exists())
 
     def test_safe_extract_rejects_bomb_and_collision(self):
         p=Path(self.temp.name)/'bomb.zip'

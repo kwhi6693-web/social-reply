@@ -284,13 +284,14 @@ class WindowsStorageBindingTests(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.home = self.root / 'home'
         self.local = self.root / 'local-app-data'
+        self.xdg = self.root / 'xdg'
         self.legacy = self.home / '.local' / 'state' / 'social-reply' / 'binding.json'
         self.current = self.local / 'social-reply' / 'binding.json'
         self.data = self.root / 'private'
         patches = (
             patch.object(sys, 'platform', 'win32'),
             patch.object(Path, 'home', return_value=self.home),
-            patch.dict(os.environ, LOCALAPPDATA=str(self.local), XDG_STATE_HOME=str(self.root / 'xdg')),
+            patch.dict(os.environ, LOCALAPPDATA=str(self.local), XDG_STATE_HOME=str(self.xdg)),
         )
         for override in patches:
             override.start()
@@ -313,6 +314,46 @@ class WindowsStorageBindingTests(unittest.TestCase):
         self.assertEqual(binding.read(), legacy)
         self.assertEqual(binding.path, self.current)
         self.assertFalse(self.current.exists())
+
+    def test_xdg_legacy_location_takes_priority_over_home(self):
+        Store(self.data, create=True).close()
+        xdg = self.xdg / 'social-reply' / 'binding.json'
+        self.write_binding(self.legacy, 3)
+        previous = self.write_binding(xdg, 8)
+        binding = StorageBinding()
+        self.assertEqual(binding.read(), previous)
+
+        result = binding.bind(self.data, expected=8, confirmed=True)
+        self.assertEqual(result['revision'], 9)
+        self.assertTrue(result['legacy_archived'])
+        for legacy in (xdg, self.legacy):
+            self.assertFalse(legacy.exists())
+            self.assertTrue(legacy.with_suffix('.json.migrated').is_file())
+
+    def test_read_rechecks_new_location_if_legacy_disappears(self):
+        self.write_binding(self.legacy, 8)
+        read_text = Path.read_text
+
+        def read_during_migration(path, *args, **kwargs):
+            if path == self.legacy:
+                self.write_binding(self.current, 9)
+                self.legacy.rename(self.legacy.with_suffix('.json.migrated'))
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', read_during_migration):
+            self.assertEqual(StorageBinding().read()['revision'], 9)
+        self.assertFalse(self.legacy.exists())
+
+    def test_status_uses_one_binding_read(self):
+        Store(self.data, create=True).close()
+        value = self.write_binding(self.current, 9)
+        binding = StorageBinding()
+        with patch.object(binding, 'read', return_value=value) as read:
+            status = binding.status()
+        read.assert_called_once_with()
+        self.assertTrue(status['configured'])
+        self.assertTrue(status['available'])
+        self.assertEqual(status['revision'], 9)
 
     def test_write_migrates_legacy_binding_and_preserves_revision(self):
         Store(self.data, create=True).close()
@@ -341,6 +382,22 @@ class WindowsStorageBindingTests(unittest.TestCase):
         self.assertEqual(StorageBinding().read()['revision'], 10)
         self.assertFalse(self.legacy.exists())
         self.assertEqual(migrated.read_bytes(), legacy_content)
+
+    def test_write_succeeds_if_legacy_archive_is_blocked(self):
+        Store(self.data, create=True).close()
+        self.write_binding(self.legacy, 8)
+        legacy_content = self.legacy.read_bytes()
+        migrated = self.legacy.with_suffix('.json.migrated')
+        migrated.mkdir()
+
+        result = StorageBinding().bind(self.data, expected=8, confirmed=True)
+
+        self.assertTrue(result['bound'])
+        self.assertEqual(result['revision'], 9)
+        self.assertIs(result['legacy_archived'], False)
+        self.assertEqual(self.legacy.read_bytes(), legacy_content)
+        self.assertTrue(migrated.is_dir())
+        self.assertEqual(StorageBinding().read()['revision'], 9)
 
     def test_empty_local_app_data_uses_home(self):
         with patch.dict(os.environ, LOCALAPPDATA=''):

@@ -65,25 +65,39 @@ def private_path(value):
 class StorageBinding:
     """A private, explicitly approved locator; never scans for user databases."""
     def __init__(self, path=None):
-        self.legacy_path = None
+        self.legacy_paths = []
         if path is None:
+            xdg_state = os.environ.get('XDG_STATE_HOME')
             if sys.platform == 'win32':
                 base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-                self.legacy_path = Path.home() / '.local' / 'state' / 'social-reply' / 'binding.json'
+                home_state = Path.home() / '.local' / 'state'
+                legacy_bases = (Path(xdg_state), home_state) if xdg_state else (home_state,)
+                self.legacy_paths = [directory / 'social-reply' / 'binding.json' for directory in legacy_bases]
             else:
-                base = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local' / 'state')
+                base = Path(xdg_state) if xdg_state else Path.home() / '.local' / 'state'
             path = base / 'social-reply' / 'binding.json'
         self.path = private_path(path)
 
     def read(self):
-        path = self.path
-        if not path.exists() and self.legacy_path is not None:
-            path = private_path(self.legacy_path)
-        if not path.exists():
-            return {'revision': 0}
-        if not path.is_file() or path.stat().st_size > 8192:
-            raise Error('private storage binding invalid; supply an authorized directory explicitly')
+        value = self._read_path(self.path)
+        if value is not None:
+            return value
+        for candidate in self.legacy_paths:
+            value = self._read_path(private_path(candidate))
+            # A writer publishes the new locator before archiving the old one.
+            published = self._read_path(self.path)
+            if published is not None:
+                return published
+            if value is not None:
+                return value
+        return {'revision': 0}
+
+    @staticmethod
+    def _read_path(path):
         try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+                raise Error('private storage binding invalid; supply an authorized directory explicitly')
             value = json.loads(path.read_text(encoding='utf-8'))
             if (not isinstance(value, dict) or set(value) != {'format', 'revision', 'data_directory'}
                     or value['format'] != 1 or type(value['revision']) is not int or value['revision'] < 1
@@ -91,6 +105,8 @@ class StorageBinding:
                 raise ValueError()
             private_path(value['data_directory'])
             return value
+        except FileNotFoundError:
+            return None
         except (ValueError, TypeError):
             raise Error('private storage binding invalid; no data loaded') from None
 
@@ -103,7 +119,7 @@ class StorageBinding:
     def status(self):
         value = self.read()
         configured = 'data_directory' in value
-        available = configured and (self.directory() / 'social-reply.sqlite3').is_file()
+        available = configured and (private_path(value['data_directory']) / 'social-reply.sqlite3').is_file()
         return {'configured': configured, 'available': bool(available), 'revision': value['revision'],
                 'recovery_needed': configured and not available, 'checked': 'locator and file presence only',
                 'durability': 'local binding; cross-host recovery requires an independently retained private backup'}
@@ -139,10 +155,20 @@ class StorageBinding:
             os.replace(temporary, self.path)
             if self.read() != value:
                 raise Error('binding write could not be verified')
-            if self.legacy_path is not None and self.legacy_path != self.path and self.legacy_path.exists():
-                legacy = private_path(self.legacy_path)
-                os.replace(legacy, legacy.with_name('binding.json.migrated'))
-            return {'bound': True, 'revision': value['revision'], 'cross_host_durability': False}
+            result = {'bound': True, 'revision': value['revision'], 'cross_host_durability': False}
+            for candidate in self.legacy_paths:
+                try:
+                    if not candidate.exists():
+                        continue
+                    legacy = private_path(candidate)
+                    if legacy == self.path:
+                        continue
+                    os.replace(legacy, legacy.with_name('binding.json.migrated'))
+                except (Error, OSError):
+                    result['legacy_archived'] = False
+                else:
+                    result.setdefault('legacy_archived', True)
+            return result
         finally:
             if temporary and Path(temporary).exists():
                 Path(temporary).unlink()
@@ -399,6 +425,15 @@ class Store:
         return {'exported': True, 'sha256': file_sha(target), 'bytes': target.stat().st_size,
                 'scope': 'all effective private data and retained local histories; unencrypted'}
 
+def _archive_member_path(name):
+    path = PurePosixPath(name)
+    if (not path.parts or name.startswith('/') or '\\' in name or ':' in name or
+        any(ord(c) < 32 or unicodedata.category(c) == 'Cf' for c in name) or
+        any(p == '..' or p.endswith((' ', '.')) or
+            re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?', p) for p in path.parts)):
+        raise Error('unsafe archive member')
+    return path
+
 def safe_extract(archive, destination, max_total=4*1024**3, max_file=256*1024**2, max_entries=2048, max_ratio=200):
     target = private_path(destination)
     if target.exists():
@@ -409,28 +444,28 @@ def safe_extract(archive, destination, max_total=4*1024**3, max_file=256*1024**2
         entries = z.infolist()
         if len(entries) > max_entries:
             raise Error('archive entry limit exceeded')
+        validated = []
         for item in entries:
-            # Inspect the archive name before zipfile normalizes separators on Windows.
-            name = item.orig_filename
-            path = PurePosixPath(name)
+            path = _archive_member_path(item.filename)
+            # zipfile can normalize separators or use the Unicode Path extra field.
+            if item.orig_filename != item.filename:
+                _archive_member_path(item.orig_filename)
             mode = item.external_attr >> 16
-            if (not name or name.startswith('/') or '\\' in name or ':' in name or
-                any(ord(c)<32 or unicodedata.category(c)=='Cf' for c in name) or
-                any(p in {'..','.'} or p.endswith((' ','.')) or re.fullmatch(r'(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?',p) for p in path.parts) or
-                (stat.S_IFMT(mode) not in {0,stat.S_IFREG,stat.S_IFDIR}) or item.flag_bits & 1):
+            if stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR} or item.flag_bits & 1:
                 raise Error('unsafe archive member')
-            key = unicodedata.normalize('NFC', name.rstrip('/')).casefold()
+            key = unicodedata.normalize('NFC', path.as_posix()).casefold()
             if key in seen:
                 raise Error('duplicate archive destination')
             seen.add(key)
             total += item.file_size
             if item.file_size > max_file or total > max_total or item.file_size/max(1,item.compress_size) > max_ratio:
                 raise Error('archive expansion limit exceeded')
+            validated.append((item, path))
         staging = Path(tempfile.mkdtemp(prefix='.sr-extract-', dir=target.parent))
         try:
             actual = 0
-            for item in entries:
-                out = staging.joinpath(*PurePosixPath(item.filename).parts)
+            for item, path in validated:
+                out = staging.joinpath(*path.parts)
                 if item.is_dir():
                     out.mkdir(parents=True, exist_ok=True)
                     continue
