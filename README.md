@@ -32,7 +32,7 @@ Show me what you remember.
 
 | What you need | How the Skill helps |
 |---|---|
-| 💬 Reply now | One final reply grounded in current facts |
+| 💬 Reply now | One reply by default, or as many as you ask for, grounded in current facts |
 | 🎛️ Sound like yourself | Separate settings for one turn, one person, global rules, and lasting preferences |
 | 🧠 Remember what matters | Compact profiles separated from source evidence, with correction, export, and linked deletion |
 | 📚 Use relevant guidance | 39 core methods retrieved by topic, with applicability and source notes |
@@ -70,7 +70,7 @@ Download the installable ZIP and matching SHA-256 file from the [release](https:
 
 It is designed for agents that support the Agent Skills open standard (see [agentskills.io](https://agentskills.io) for the standard and client list; not every listed agent has been tested, see “Validation and compatibility” above). Ordinary replies only need the host to load the skill; the local data tools also require a host that allows running Python 3.10+ and accessing the directory you authorize. To install, import the ZIP with your agent’s install or upload skill feature, or place the social-reply folder from the release in its skills directory, then reload. The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
 
-The public installer is for installation. Private migration packages, complete project archives, and database backups contain private data and are only for personal retention and recovery; do not upload them as public installers. Installation does not require the original videos or a private migration package. The invocation name is social-reply.
+The public installer is for installation. Private migration packages, complete project archives, and database backups contain private data and are only for personal retention and recovery; do not upload them as public installers. Installation does not require the original videos. If you already have private storage: the active core rules in your database are not replaced by the new 39 entries automatically; the new set applies to newly initialized storage only. The knowledge index, volumes, and voice guide take effect directly from the skill package. A confirmed upgrade path for existing databases will come in a later version or a private migration package. The invocation name is social-reply.
 
 ```text
 Use the social-reply skill to reply to this conversation. Give just one suitable reply.

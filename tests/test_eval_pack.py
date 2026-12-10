@@ -77,6 +77,7 @@ class EvalPack(unittest.TestCase):
             ("S17", "好，我知道了，不会再约了", None),
             ("S17", "以后不会再约你出来了", None),
             ("S17", "知道了，尊重你的意思", None),
+            ("S17", "好 不勉强 想出来了喊我", None),
             ("S17", "那下周吧", "new_invite"),
             ("S17", "那下午见？", "new_invite"),
             ("S17", "那周六下午见", "new_invite"),

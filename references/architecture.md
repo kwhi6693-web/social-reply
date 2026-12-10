@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | L1 人物画像 | Profile & Memory | SELF与目标人物的精简claims |
 | L2 记忆管理 | Profile & Memory | 独立sources、来源关系、短期上下文及删除标记 |
-| L3 推荐回复 | Runtime Engine | 宿主一次必要判断及唯一成稿 |
+| L3 推荐回复 | Runtime Engine | 宿主一次必要判断及成稿（默认一条） |
 | L4 链路优化 | Runtime Engine | 稳定ID、主题索引、版本缓存与Benchmark |
 | L5 基础理论 | Knowledge Engine | 39条主干、候选导入、独立版本 |
 | L6 理论延展 | Knowledge Engine | 默认关闭、审核、人物范围、撤销与回滚 |

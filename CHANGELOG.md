@@ -1,5 +1,11 @@
 # 版本记录
 
+## 未发布
+
+- 知识库改为 V01–V39 共 39 条（来自 42 段视频），新增知识库目录、6 个分卷（试点阶段每卷 1 张完整卡片）和说话方式指南 voice.md。
+- 默认给一条回复，用户要几条给几条；明确拒绝后收住，被攻击时有分寸地反打。
+- 已有私有存储不会自动采用新版 39 条基础理论，只有新初始化的存储使用新版；旧库升级的确认流程留待后续版本。
+
 ## 2.0.2 public release — 2026-11-02
 
 - Publish the stable v2.0.2 release with English release notes and English, Simplified Chinese, and Traditional Chinese READMEs.

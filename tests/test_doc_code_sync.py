@@ -64,6 +64,34 @@ class DocCodeSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'counts differ'):
             self.assert_knowledge_index_count(rules, '\n'.join(lines))
 
+    def test_knowledge_index_topics_match_bundled_rules(self):
+        rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
+        expected = {rule['id']: rule['topic'] for rule in rules}
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        self.assertEqual(self.index_topics(index), expected)
+
+    def test_knowledge_index_topics_reject_a_misplaced_rule(self):
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        topics = self.index_topics(index)
+        rows = [line for line in index.splitlines() if line.startswith('| V')]
+        moved = rows[0]
+        lines = [line for line in index.splitlines() if line != moved]
+        target = next(i for i, line in enumerate(lines) if line.startswith('## ') and 'kb/' in line
+                      and f"kb/{topics[moved.split('|')[1].strip()]}.md" not in line)
+        lines.insert(target + 1, moved)
+        self.assertNotEqual(self.index_topics('\n'.join(lines)), topics)
+
+    @staticmethod
+    def index_topics(index):
+        topics, current = {}, None
+        for line in index.splitlines():
+            heading = re.match(r'^## .*kb/([\w-]+)\.md', line)
+            if heading:
+                current = heading.group(1)
+            elif line.startswith('| V'):
+                topics[line.split('|')[1].strip()] = current
+        return topics
+
     def assert_knowledge_volumes(self, index, root):
         paths = {f'references/{match}' for match in KB_VOLUMES.findall(index)}
         expected = {f'references/kb/{topic}.md' for topic in TOPICS - {'general'}}
