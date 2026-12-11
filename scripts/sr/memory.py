@@ -302,14 +302,13 @@ class Memory:
         expected_version(expected)
         content, target_statements = self._profile_chat(source)
         group = text(source['event_group'], 120)
-        group_chat = source.get('chat_type') == 'group'
         if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
             raise Error('profile ops must be a list of objects')
         if len(ops) > MAX_PROFILE_CHANGES:
             raise Error('profile update allows at most 5 claim changes')
         changes = dict(added=0, merged=0, corrected=0)
         unlinked_source_ids = []
-        digest = sha(canonical(['group', group, list(target_statements.values())])) if group_chat else sha(content)
+        digest = sha(content)
         try:
             with self.s.write('person:' + identifier, expected) as db:
                 if not db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone():
@@ -329,16 +328,8 @@ class Memory:
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 changed_ids = set()
                 for op in ops:
-                    statements = target_statements.values()
-                    if group_chat:
-                        op = dict(op)
-                        indices = op.pop('message_indices', None)
-                        if (not isinstance(indices, list) or not indices or
-                                any(type(index) is not int or index not in target_statements for index in indices)):
-                            raise Error('group claim message_indices must refer only to confirmed target messages')
-                        statements = [target_statements[index] for index in indices]
                     claim_ids, change, unlinked = self._profile_op(
-                        db, identifier, source_id, statements, group_chat, **op)
+                        db, identifier, source_id, target_statements, **op)
                     if changed_ids.intersection(claim_ids):
                         raise Error('a claim can change only once per profile update')
                     changed_ids.update(claim_ids)
@@ -356,50 +347,26 @@ class Memory:
 
     @staticmethod
     def _profile_chat(source):
-        if not isinstance(source, dict) or source.get('kind') != 'chat':
-            raise Error('profile update needs one chat source with event_group')
-        if source.get('chat_type') == 'group':
-            speaker = source.get('target_speaker')
-            if not isinstance(speaker, str) or not speaker.strip():
-                raise Error('confirm which group speaker is the target, then provide source.target_speaker')
-            speaker = text(speaker, 80)
-            messages = source.get('messages')
-            if set(source) != {'kind', 'chat_type', 'event_group', 'target_speaker', 'messages'} or not isinstance(messages, list):
-                raise Error('group chat source needs event_group and messages with speaker and content')
-            statements = {}
-            for index, message in enumerate(messages):
-                if not isinstance(message, dict) or set(message) != {'speaker', 'content'}:
-                    raise Error('each group message needs speaker and content')
-                if text(message['speaker'], 80) == speaker:
-                    statements[index] = text(message['content'], TRANSCRIPT_LIMIT)
-            if not statements:
-                raise Error('confirmed target_speaker must match at least one group message')
-            return text('\n'.join(f'对方：{words}' for words in statements.values()), TRANSCRIPT_LIMIT), statements
-
-        if set(source) != {'kind', 'content', 'event_group'}:
-            raise Error('single chat source needs kind, content and event_group')
+        if isinstance(source, dict) and 'chat_type' in source:
+            raise Error('Profile updates support only one-to-one private chats. '
+                        'Skip profile updates for group chats. For a private chat, send kind, content and event_group only.')
+        if not isinstance(source, dict) or set(source) != {'kind', 'content', 'event_group'} or source['kind'] != 'chat':
+            raise Error('private chat source needs kind set to chat, content and event_group')
         content = text(source['content'], TRANSCRIPT_LIMIT)
-        statements = {}
-        for index, line in enumerate(content.splitlines()):
+        statements = []
+        for line in content.splitlines():
             speaker, separator, words = line.strip().replace('：', ':', 1).partition(':')
             if separator and speaker.strip() == '对方':
-                statements[index] = words.strip()
+                statements.append(words.strip())
         return content, statements
 
-    def _profile_op(self, db, identifier, source_id, target_statements, group_chat, *, content, evidence_type, confidence,
+    def _profile_op(self, db, identifier, source_id, target_statements, *, content, evidence_type, confidence,
                     reason, claim_id=None, status='active', source_refs=None, merge_from=None, boundary_statement=None):
         content = text(content, 1000)
         validate_claim_scope(identifier, content)
         dimension = claim_label(content)
         if dimension not in (*DIMENSIONS, *STYLE_DIMENSIONS) or not content.partition(']')[2].strip():
             raise Error('profile claim must start with a field label followed by its conclusion')
-        group_boundary = group_chat and dimension == '边界'
-        if group_boundary:
-            self._require_boundary_statement(target_statements, boundary_statement, evidence_type, confidence)
-            quote = boundary_statement.strip()
-            if content.partition(']')[2].strip() != quote:
-                raise Error('group boundary conclusion must equal the verified boundary_statement verbatim')
-            content = text(f'[边界] {quote}', 1000)
         match = self._claim_by_content(db, identifier, content)
         existing = self._claim_by_id(db, identifier, claim_id) if claim_id is not None else match
         existing_id = existing['id'] if existing else None
@@ -419,8 +386,7 @@ class Memory:
                 raise Error('merge_from requires live claims in the same field')
             if dimension == '边界' or any(row['reason'] == 'boundary' for row in candidates):
                 raise Error('boundaries require individual corrections')
-        if (not group_boundary and existing and
-                (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary')):
+        if existing and (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary'):
             self._require_boundary_statement(target_statements, boundary_statement, evidence_type, confidence)
         if dimension == '边界' and (evidence_type != 'statement' or confidence != 'high'):
             raise Error('a boundary requires a high-confidence direct statement')
@@ -462,7 +428,7 @@ class Memory:
         if evidence_type != 'statement' or confidence != 'high' or not isinstance(statement, str) or not statement.strip():
             raise Error('boundary changes require a direct statement of the other person’s new intent')
         if statement.strip() not in target_statements:
-            raise Error('boundary statement must match the confirmed speaker or a 对方-labelled line in this chat source')
+            raise Error('boundary statement must match a 对方-labelled line in this chat source')
 
     @staticmethod
     def _check_profile_capacity(db, identifier):

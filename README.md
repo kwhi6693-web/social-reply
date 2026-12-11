@@ -126,7 +126,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | aliases-set | identifier, aliases, expected; preserves person ID |
 | source-add | identifier (null for global), kind, content; optional event_group, sent |
 | claim-upsert | identifier, content, source_refs, evidence_type, confidence, reason, expected; optional claim_id, status |
-| profile-update | identifier, expected, source, ops (up to five tagged changes). Single chats use kind: chat, content, event_group. For group chats, add chat_type: group and a confirmed target_speaker, replace content with messages, and include message_indices in each op. See [Profiles and memory](references/profile-memory.md). |
+| profile-update | identifier, expected, source, ops (up to five tagged changes). For one-to-one private chats, source contains kind set to chat, content, and event_group. See [Profiles and memory](references/profile-memory.md). |
 | profile-card | identifier; returns a plain-text card |
 | card-check | identifier, content; checks a pasted PROFILE v2.2 or v2.3 card against the target ID or a registered alias. Skips a VOICE v2.3 section. Read-only. |
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
