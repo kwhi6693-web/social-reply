@@ -18,12 +18,11 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 
 ### profile-update
 
-JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。单聊的 `source` 包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`，同人物单聊按内容哈希去重。群聊按 `event_group` 与目标消息指纹共同去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
+JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 仅包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`，同人物单聊按内容哈希去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
-- 群聊沿用 `kind: "chat"` 和 `event_group`，加上 `chat_type: "group"`，用 `messages` 数组代替 `content`。每条消息提供 `speaker` 和 `content`，重名时用可区分的发言人标识。宿主确认当前对象对应谁后，将同一个标识传给 `source.target_speaker`。未提供或无匹配消息时，工具拒绝整轮。工具只留存目标发言人的消息。每个群聊 op 的 `message_indices` 提供它引用的本轮消息在原始 `messages` 数组中的下标（从 0 开始）。工具拒绝引用其他发言人的下标，宿主负责核对结论是否准确反映引用的消息。
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[七栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
 - 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时只继承本人已发送的原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
-- 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。群聊新增或更新 `[边界]` 时，boundary_statement 必须匹配 message_indices 选中的一条目标消息，content 在标签后也须逐字使用同一句原话。工具核验后以该原话组成条目。宿主负责确认是谁说的，以及原话是否明确表达边界或改变意愿。
+- 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。宿主负责确认是谁说的，以及原话是否明确表达边界或改变意愿。
 - 每轮最多变动 5 条。各栏限额只计 active 和 pending，总量上限为 48 条有效结论，含未分栏和用户批准保留的脱敏摘要。超限会提示先归并哪一栏，或在总量已满时提示可清理的已撤销条目。操作整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。
 
 ### profile-get 与 profile-card

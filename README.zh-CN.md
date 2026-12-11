@@ -118,7 +118,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | aliases-set | identifier、aliases、expected；保持原人物ID |
 | source-add | identifier（全局为null）、kind、content；可选event_group、sent |
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected；可选claim_id、status |
-| profile-update | identifier、expected、source、ops（最多 5 条带标签的变动）。单聊来源传 kind: chat、content、event_group。群聊来源加 chat_type: group，以 messages 代替 content，并传已确认的 target_speaker。群聊每项 op 提供 message_indices。见[画像记忆](references/profile-memory.md)。 |
+| profile-update | identifier、expected、source、ops（最多 5 条带标签的变动）。一对一私聊来源传 kind（值为 chat）、content、event_group。见[画像记忆](references/profile-memory.md)。 |
 | profile-card | identifier；输出纯文本画像卡 |
 | card-check | identifier、content。只读核对贴回的 PROFILE v2.2 或 v2.3 卡与目标代号或已登记的别名，跳过 VOICE v2.3 节。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |

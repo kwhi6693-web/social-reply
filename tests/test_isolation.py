@@ -376,77 +376,31 @@ class IsolationTests(unittest.TestCase):
         result = self.command('card-check', request, with_storage=False, binding=binding.path)
         self.assertEqual(result['result'], {'matched_by': 'identifier'})
 
-    def group_source(self):
-        return {
-            'kind': 'chat', 'chat_type': 'group', 'event_group': '群聊一',
-            'messages': [
-                {'speaker': 'A', 'content': '我周末常去散步'},
-                {'speaker': 'B', 'content': '可以叫我宝宝'},
-                {'speaker': 'A', 'content': '我更喜欢室外活动'},
-            ],
+    def test_profile_update_rejects_chat_type_without_writing(self):
+        person = 'PERSON_B'
+        self.update(person, '对方：平时喜欢散步', self.op('[偏好] 喜欢散步'))
+        self.seed_foreign_only_claims()
+        self.runtime.context(person)
+        revision = self.revision(person)
+        card = self.memory.profile_card(person)
+        cache = self.cache(person)
+        queries = ('SELECT * FROM sources ORDER BY id', 'SELECT * FROM claims ORDER BY id',
+                   'SELECT * FROM claim_sources ORDER BY claim_id,source_id')
+        before = [self.store.query(query) for query in queries]
+        request = {
+            'identifier': person,
+            'expected': revision,
+            'ops': [self.op('[偏好] 喜欢骑车')],
+            'source': {'kind': 'chat', 'content': '对方：喜欢骑车', 'event_group': '骑车'},
         }
 
-    def test_group_chat_requires_a_confirmed_target_even_without_ops(self):
-        revision = self.revision('PERSON_A')
-        source = self.group_source()
-        request = {'identifier': 'PERSON_A', 'expected': revision, 'source': source, 'ops': []}
-        result = self.command('profile-update', request, expected_code=1)
-        self.assertIn('source.target_speaker', result['message'])
-        source['target_speaker'] = 'UNKNOWN'
-        result = self.command('profile-update', request, expected_code=1)
-        self.assertIn('must match at least one group message', result['message'])
-        self.assertEqual(self.revision('PERSON_A'), revision)
-        self.assertEqual(self.store.query('SELECT id FROM sources'), [])
-
-    def test_confirmed_group_chat_stores_only_target_messages_and_evidence(self):
-        source = dict(self.group_source(), target_speaker='A')
-        request = {'identifier': 'PERSON_A', 'expected': self.revision('PERSON_A'), 'source': source}
-        for fields in ({}, {'message_indices': [0, 1]}):
-            with self.subTest(fields=fields):
-                wrong_preference = self.op('[偏好] 喜欢被叫宝宝', **fields)
-                result = self.command('profile-update', dict(request, ops=[wrong_preference]), expected_code=1)
-                self.assertIn('message_indices must refer only to confirmed target messages', result['message'])
-        wrong_boundary = self.op('[边界] 可以叫宝宝', reason='boundary', boundary_statement='可以叫我宝宝',
-                                 message_indices=[0])
-        result = self.command('profile-update', dict(request, ops=[wrong_boundary]), expected_code=1)
-        self.assertIn('must match the confirmed speaker', result['message'])
-        self.assertEqual(self.store.query('SELECT id FROM sources'), [])
-        preference = self.op('[偏好] 喜欢室外活动', message_indices=[2])
-        result = self.command('profile-update', dict(request, ops=[preference]))['result']
-        stored = self.store.query('SELECT person_id,content FROM sources WHERE id=?', (result['source_id'],))
-        self.assertEqual(stored, [{'person_id': 'PERSON_A', 'content': '对方：我周末常去散步\n对方：我更喜欢室外活动'}])
-        claims = self.memory.profile('PERSON_A')['claims']
-        self.assertEqual([(claim['content'], claim['source_refs']) for claim in claims],
-                         [('[偏好] 喜欢室外活动', [result['source_id']])])
-        self.assertEqual(self.memory.profile('PERSON_B')['claims'], [])
-
-    def test_group_boundary_stores_the_verified_quote_and_rejects_mismatched_content(self):
-        quote = '请别再用这个称呼'
-        source = dict(self.group_source(), target_speaker='A')
-        source['messages'].append({'speaker': 'A', 'content': quote})
-        fields = {'reason': 'boundary', 'message_indices': [3], 'boundary_statement': quote}
-        wrong = self.op('[边界] 不喜欢在群里被提问', **fields)
-        request = {'identifier': 'PERSON_A', 'expected': self.revision('PERSON_A'), 'source': source}
-        result = self.command('profile-update', dict(request, ops=[wrong]), expected_code=1)
-        self.assertIn('must equal the verified boundary_statement', result['message'])
-        self.assertEqual(self.store.query('SELECT id FROM sources'), [])
-
-        boundary = self.op(f'[边界]{quote}', **fields)
-        written = self.command('profile-update', dict(request, ops=[boundary]))['result']
-        claim = self.memory.profile('PERSON_A')['claims'][0]
-        self.assertEqual(claim['content'], f'[边界] {quote}')
-        self.assertEqual(claim['source_refs'], [written['source_id']])
-
-    def test_group_chat_deduplicates_only_within_the_same_event(self):
-        source = {'kind': 'chat', 'chat_type': 'group', 'target_speaker': 'A',
-                  'messages': [{'speaker': 'A', 'content': '谢谢'}]}
-        results = []
-        for event in ('群聊事件一', '群聊事件二', '群聊事件二'):
-            results.append(self.memory.profile_update(
-                'PERSON_A', dict(source, event_group=event), [], self.revision('PERSON_A'),
-            ))
-        self.assertEqual([result['duplicate'] for result in results], [False, False, True])
-        self.assertEqual([result['round'] for result in results], [1, 2, 2])
-        self.assertNotEqual(results[0]['source_id'], results[1]['source_id'])
-        self.assertEqual(results[1]['source_id'], results[2]['source_id'])
-        self.assertEqual(results[1]['revision'], results[2]['revision'])
+        for chat_type in ('group', 'private', None):
+            with self.subTest(chat_type=chat_type):
+                source = dict(request['source'], chat_type=chat_type)
+                result = self.command('profile-update', dict(request, source=source), expected_code=1)
+                self.assertIn('only one-to-one private chats', result['message'])
+                self.assertIn('Skip profile updates for group chats', result['message'])
+                self.assertEqual([self.store.query(query) for query in queries], before)
+                self.assertEqual(self.memory.profile_card(person), card)
+                self.assertEqual(self.revision(person), revision)
+                self.assertEqual(self.cache(person), cache)
