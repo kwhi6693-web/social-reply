@@ -16,6 +16,7 @@ SYNTHETIC_SCREENSHOTS = {
     "tests/fixtures/profile-chat/M10.png": "cef8397a0031850cce96e5706698f69d9cd110588a457dc3412ab7aac8a92f50",
     "tests/fixtures/profile-chat/M11.png": "96ecae277f7422ab10a9a385436e047918285017a52291b76be98ccb6edb3d62",
     "tests/fixtures/profile-chat/M14.png": "d47b687a12c15a4fa217dcefabb52a23c64d5d063628cb0c701a12d9819a6fa8",
+    "tests/fixtures/profile-chat/M17.png": "61c5df95499cc34e9b1b34d5a7fa8b2228acb1d9e4b374adc05493061173311d",
     "tests/fixtures/profile-chat/S1-1.png": "f4c176f67d69a075f3b66e6fb20fdf77090222a542926bd6a8d9d24ab5347951",
     "tests/fixtures/profile-chat/S1-2.png": "bb34e017ae452a16078e75b5b5254b95749ab00d666dffc16192bff59e7bc0fa",
     "tests/fixtures/profile-chat/S1-3.png": "c680db11580b2aa4a9faffe06f938b7c7ea6569386a455fd5dd5674a4a490635",
