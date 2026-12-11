@@ -90,7 +90,7 @@ def dispatch(store, command, request):
     if command=='profile-get':return m.profile(**request)
     if command=='profile-update':return m.profile_update(**request)
     if command=='profile-card':return m.profile_card(**request)
-    if command=='claim-upsert':return m.claim(**request)
+    if command=='claim-upsert':return m.claim_upsert(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
         rows=store.query('SELECT * FROM sources WHERE id=? AND person_id IS ?',(request['source_id'],request.get('identifier')))

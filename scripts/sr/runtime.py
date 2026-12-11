@@ -8,7 +8,7 @@ from .memory import DIMENSIONS, UNCLASSIFIED, Memory
 from .knowledge import Knowledge, TOPICS
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 2
+CONTEXT_CACHE_FORMAT = 3
 
 class Runtime:
     def __init__(self, store):

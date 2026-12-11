@@ -15,10 +15,12 @@ UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
 PATH_SEGMENT = r"""[^\s/\\<>"'|,;:!?()\[\]{}，。；、：（）【】？！“”‘’]+"""
 PATH_TAIL = rf"{PATH_SEGMENT}(?:[/\\]{PATH_SEGMENT})*[/\\]?"
+HAN = r"\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ffff\U00030000-\U000323af"
+WINDOWS_PATH_TAIL = rf"""[^{HAN}\r\n"'()<>\[\]{{}}（）【】［］｛｝「」『』《》〈〉“”‘’，。；、：？！]*(?<![ \t])"""
 LOCAL_PATH = re.compile(
-    rf"(?:(?i:file://)/?(?:[A-Za-z]:[/\\])?{PATH_TAIL}"
-    rf"|(?<![A-Za-z0-9:/\\])(?:[A-Za-z]:|\.{{1,2}})[/\\]{PATH_TAIL}"
-    rf"|(?<![A-Za-z0-9:/\\])(?:\\\\|//){PATH_SEGMENT}[/\\]{PATH_TAIL}"
+    rf"(?:(?i:file://)"
+    rf"|(?<![A-Za-z0-9:/\\])(?:[A-Za-z]:[/\\]|(?:\\\\|//){PATH_SEGMENT}[/\\])){WINDOWS_PATH_TAIL}"
+    rf"|(?:(?<![A-Za-z0-9:/\\])\.{{1,2}}[/\\]{PATH_TAIL}"
     rf"|(?<!\S)/{PATH_SEGMENT}/{PATH_TAIL})(?<!\.)"
 )
 
@@ -107,6 +109,11 @@ class Memory:
         db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?)',
                    (source_id, identifier, kind, content, digest, event_group, int(sent), now()))
         return source_id
+
+    def claim_upsert(self, **request):
+        if claim_dimension(text(request['content'], 1000)) != UNCLASSIFIED:
+            raise Error('use profile-update for conclusions with a field label')
+        return self.claim(**request)
 
     def claim(self, identifier, content, source_refs, evidence_type, confidence, reason, expected,
               claim_id=None, status='active', preserve_existing=False):
@@ -265,7 +272,7 @@ class Memory:
                         for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (ref,)))
         refs = list(dict.fromkeys(refs))
         unlinked = []
-        if merged and len(refs) > MAX_SOURCE_REFS:
+        if len(refs) > MAX_SOURCE_REFS:
             historical = self._claim_evidence(db, identifier, (ref for ref in refs if ref != source_id))
             historical.sort(key=lambda row: (row['created_at'], row['insertion_order']), reverse=True)
             historical_ids = [row['id'] for row in historical]
@@ -353,7 +360,10 @@ class Memory:
         for claim in claims:
             evidence = by_claim.get(claim['id'], [])
             claim['source_refs'] = [ref['source_id'] for ref in evidence]
-            claim['dimension'] = claim_dimension(claim['content'])
+            dimension = claim_dimension(claim['content'])
+            if dimension == '边界' and (claim['evidence_type'], claim['confidence']) != ('statement', 'high'):
+                dimension = UNCLASSIFIED
+            claim['dimension'] = dimension
             claim['event_group_count'] = len({ref['event_group'] for ref in evidence})
             claim['latest_source_date'] = max((ref['created_at'][:10] for ref in evidence), default=None)
         result = {'person_id': identifier, 'aliases': json.loads(rows[0]['aliases']),
@@ -377,7 +387,7 @@ class Memory:
                 continue
             dimension = claim['dimension']
             content = claim['content'] if dimension == UNCLASSIFIED else claim['content'].partition(']')[2]
-            content = LOCAL_PATH.sub('[路径已省略]', ' '.join(content.split()))
+            content = ' '.join(LOCAL_PATH.sub('[路径已省略]', content).split())
             details = []
             if claim['event_group_count']:
                 details.append(f"×{claim['event_group_count']}")

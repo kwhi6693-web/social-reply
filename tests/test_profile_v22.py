@@ -219,6 +219,52 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(self.memory.profile('PERSON_A')['claims'][0]['status'], 'revoked')
         self.assertNotIn('不喜欢被叫宝宝', self.memory.profile_card('PERSON_A'))
 
+    def test_claim_upsert_rejects_labels_and_context_quarantines_unverified_boundaries(self):
+        source = self.memory.source('PERSON_A', 'chat', '今天回复较慢')['source_id']
+        request = dict(identifier='PERSON_A', expected=self.revision(), source_refs=[source],
+                       evidence_type='inference', confidence='low', reason='stable_fact')
+        for field in ('基础', '节奏', '投入', '偏好', '边界', '反应', '待核实'):
+            with self.subTest(field=field):
+                result = self.command('claim-upsert', dict(request, content=f'[{field}] 旧命令提交'))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('use profile-update', json.loads(result.stdout)['message'])
+        self.assertEqual(self.revision(), request['expected'])
+        legacy = self.command('claim-upsert', dict(request, content='无标签旧结论'))
+        self.assertEqual(legacy.returncode, 0)
+
+        # Existing data from the old writer can contain a bracket label without direct evidence.
+        previous = '[边界] 推断对方不想被邀约'
+        old_claim = self.memory.claim('PERSON_A', previous, [source], 'inference', 'low',
+                                      'boundary', self.revision())['claim_id']
+        migrated = self.command('migrate', {'apply': True, 'records': [{
+            'person_id': 'PERSON_A', 'content': '旧资料', 'claims': ['[边界] 未核实的旧归档条目'],
+        }]})
+        self.assertEqual(migrated.returncode, 0)
+        self.update('对方：不要喊我宝宝', [
+            self.op('[边界] 不要叫宝宝', evidence_type='statement', confidence='high', reason='boundary'),
+        ])
+        runtime = Runtime(self.store)
+        runtime.context('PERSON_A')
+        cached = self.store.query('SELECT payload FROM cache WHERE person_id=?', ('PERSON_A',))[0]
+        legacy_payload = json.loads(cached['payload'])
+        for claim in legacy_payload['profile']['claims']:
+            if claim['id'] == old_claim:
+                claim['dimension'] = '边界'
+        revisions = self.store.query('SELECT scope,value FROM revisions ORDER BY scope')
+        # Only PERSON_A and core have revisions in this fixture, as in the runtime fingerprint.
+        previous_fingerprint = sha(canonical([__version__, 2, revisions, Knowledge(self.store).version()]))
+        self.store.db.execute('UPDATE cache SET fingerprint=?,payload=? WHERE person_id=?',
+                              (previous_fingerprint, canonical(legacy_payload), 'PERSON_A'))
+
+        context = runtime.context('PERSON_A')
+        self.assertFalse(context['cache_hit'])
+        profile = context['profile']
+        claims_by_id = {claim['id']: claim for claim in profile['claims']}
+        boundary_ids = profile['claim_groups'][0]['claim_ids']
+        self.assertEqual([claims_by_id[cid]['content'] for cid in boundary_ids], ['[边界] 不要叫宝宝'])
+        self.assertEqual(claims_by_id[old_claim]['dimension'], '未分栏')
+        self.assertIn('无标签旧结论', [claim['content'] for claim in profile['claims']])
+
     def test_rewrite_and_merge_preserve_independent_source_associations(self):
         first = self.update('一', [self.op('[反应] 不接梗')])
         second = self.update('二', [self.op('[反应] 工作压力大时只回单字')])
@@ -261,6 +307,22 @@ class ProfileStorageTests(unittest.TestCase):
         for number, source in enumerate(history[:3]):
             recorded = self.store.query('SELECT content FROM sources WHERE id=?', (source,))
             self.assertEqual(recorded, [{'content': f'来源{number}'}])
+
+    def test_ninth_update_to_the_same_claim_keeps_eight_latest_source_associations(self):
+        source_ids = []
+        for number in range(1, 10):
+            reason = 'reaction' if number == 1 else 'stable_pattern'
+            result = self.update(f'聊天{number}', [self.op('[反应] 聊散步会接话', reason=reason)])
+            source_ids.append(result['source_id'])
+            self.assertEqual(result['round'], number)
+        [claim] = self.memory.profile('PERSON_A')['claims']
+        self.assertCountEqual(claim['source_refs'], source_ids[1:])
+        self.assertEqual(claim['event_group_count'], 8)
+        self.assertEqual(result['changes']['merged'], 1)
+        self.assertEqual(result['unlinked_source_ids'], [source_ids[0]])
+        self.assertIn('×8', self.memory.profile_card('PERSON_A'))
+        self.assertEqual(self.store.query('SELECT content FROM sources WHERE id=?', (source_ids[0],)),
+                         [{'content': '聊天1'}])
 
     def test_card_is_plain_text_with_fixed_sections_and_record_dates(self):
         local_path = '.' + '/' + 'source.txt'
@@ -305,6 +367,27 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(card.count('资料在 [路径已省略]，后来移走了'), len(local_paths))
         for path in local_paths:
             self.assertNotIn(path, card)
+
+    def test_card_redacts_space_containing_paths_to_the_next_delimiter(self):
+        drive = '\\'.join(('C:', 'Users', 'My Name', 'notes.txt'))
+        unc = '\\\\' + '\\'.join(('server', 'share', 'My Docs', 'a.txt'))
+        uri = 'file:' + '///' + '/'.join(('C:', 'Some Files', 'index.txt'))
+        self.update('带空格的路径及日常描述', [
+            self.op(f'[反应] 资料在 {drive} 后来移动了'),
+            self.op(f'[反应] 备份在「{unc}」(保留说明)'),
+            self.op(f'[反应] 还有 {uri}\nNext line stays'),
+            self.op('[反应] 咖啡/奶茶'),
+            self.op('[反应] 看了 A/B 两场'),
+        ])
+        card = self.memory.profile_card('PERSON_A')
+        for token in ('Users', 'My Name', 'notes.txt', 'server', 'share', 'My Docs', 'a.txt',
+                      'Some Files', 'index.txt'):
+            self.assertNotIn(token, card)
+        self.assertIn('资料在 [路径已省略] 后来移动了', card)
+        self.assertIn('备份在「[路径已省略]」(保留说明)', card)
+        self.assertIn('还有 [路径已省略] Next line stays', card)
+        self.assertIn('咖啡/奶茶', card)
+        self.assertIn('看了 A/B 两场', card)
 
     def test_context_groups_share_claims_and_meet_budget_after_temporal_checks(self):
         self.update('示例对话', [
