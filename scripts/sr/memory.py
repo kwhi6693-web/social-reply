@@ -5,6 +5,7 @@ import uuid
 from .integrity import Error, canonical, now, person_id, sha, text, expected_version
 
 MAX_CLAIMS = 48
+MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
 REASONS = {'stable_fact','preference','boundary','correction','stable_pattern','reaction','hypothesis'}
 DIMENSIONS = ('边界', '基础', '节奏', '投入', '偏好', '反应', '待核实')
@@ -12,9 +13,13 @@ DIMENSION_LIMITS = dict.fromkeys(DIMENSIONS[1:], 6)
 DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
+PATH_SEGMENT = r"""[^\s/\\<>"'|,;:!?()\[\]{}，。；、：（）【】？！“”‘’]+"""
+PATH_TAIL = rf"{PATH_SEGMENT}(?:[/\\]{PATH_SEGMENT})*[/\\]?"
 LOCAL_PATH = re.compile(
-    r"(?:file:///|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|(?<![A-Za-z0-9:/])/(?!/)|\.{1,2}[\\/])"
-    r"[^\s<>|\"'，。；、]+"
+    rf"(?:(?i:file://)/?(?:[A-Za-z]:[/\\])?{PATH_TAIL}"
+    rf"|(?<![A-Za-z0-9:/\\])(?:[A-Za-z]:|\.{{1,2}})[/\\]{PATH_TAIL}"
+    rf"|(?<![A-Za-z0-9:/\\])(?:\\\\|//){PATH_SEGMENT}[/\\]{PATH_TAIL}"
+    rf"|(?<!\S)/{PATH_SEGMENT}/{PATH_TAIL})(?<!\.)"
 )
 
 
@@ -126,24 +131,32 @@ class Memory:
                                          evidence_type, confidence, reason, status)
         return {'claim_id':claim_id,'revision':self.s.revision('person:'+identifier)}
 
-    @staticmethod
-    def _validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status):
+    def _validate_claim(self, db, identifier, source_refs, evidence_type, confidence, reason, status):
         if evidence_type not in TYPES or confidence not in {'high','medium','low','unknown'} or reason not in REASONS:
             raise Error('invalid promotion metadata')
-        if status not in {'active','pending','corrected','revoked'} or not isinstance(source_refs,list) or not 1<=len(source_refs)<=8:
+        if (status not in {'active', 'pending', 'corrected', 'revoked'}
+                or not isinstance(source_refs, list) or not 1 <= len(source_refs) <= MAX_SOURCE_REFS):
             raise Error('important claims require bounded actual sources')
         if reason == 'hypothesis' and status != 'pending':
             raise Error('hypothesis must have pending status')
         if evidence_type in {'inference','unknown'} and confidence=='high':
             raise Error('inference cannot be a verified high-confidence fact')
-        groups = set()
-        for ref in set(source_refs):
-            row = db.execute('SELECT person_id,sent,event_group FROM sources WHERE id=?', (ref,)).fetchone()
+        evidence = self._claim_evidence(db, identifier, source_refs)
+        if reason == 'stable_pattern' and len({row['event_group'] for row in evidence}) < 2:
+            raise Error('stable pattern needs independent contexts')
+
+    @staticmethod
+    def _claim_evidence(db, identifier, source_refs):
+        evidence = []
+        for ref in dict.fromkeys(source_refs):
+            row = db.execute(
+                'SELECT id,person_id,sent,event_group,created_at,rowid AS insertion_order FROM sources WHERE id=?',
+                (ref,),
+            ).fetchone()
             if not row or row['person_id'] != identifier or not row['sent']:
                 raise Error('missing, draft, or cross-person evidence')
-            groups.add(row['event_group'])
-        if reason == 'stable_pattern' and len(groups) < 2:
-            raise Error('stable pattern needs independent contexts')
+            evidence.append(row)
+        return evidence
 
     @staticmethod
     def _claim_by_content(db, identifier, content):
@@ -182,6 +195,7 @@ class Memory:
         if len(ops) > MAX_PROFILE_CHANGES:
             raise Error('profile update allows at most 5 claim changes')
         changes = dict(added=0, merged=0, corrected=0)
+        unlinked_source_ids = []
         digest = sha(content)
         try:
             with self.s.write('person:' + identifier, expected) as db:
@@ -194,19 +208,22 @@ class Memory:
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 changed_ids = set()
                 for op in ops:
-                    claim_ids, change = self._profile_op(db, identifier, source_id, content, **op)
+                    claim_ids, change, unlinked = self._profile_op(db, identifier, source_id, content, **op)
                     if changed_ids.intersection(claim_ids):
                         raise Error('a claim can change only once per profile update')
                     changed_ids.update(claim_ids)
                     if len(changed_ids) > MAX_PROFILE_CHANGES:
                         raise Error('profile update allows at most 5 claim changes')
                     changes[change] += len(claim_ids)
+                    unlinked_source_ids.extend(unlinked)
                 self._check_profile_capacity(db, identifier)
         except DuplicateChat as duplicate:
             return {'source_id': duplicate.source_id, 'duplicate': True, 'revision': expected,
-                    'round': duplicate.round_number, 'changes': changes, 'summary': '重复聊天，无变化'}
+                    'round': duplicate.round_number, 'changes': changes, 'summary': '重复聊天，无变化',
+                    'unlinked_source_ids': []}
         return {'source_id': source_id, 'duplicate': False, 'revision': expected + 1,
-                'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes)}
+                'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes),
+                'unlinked_source_ids': list(dict.fromkeys(unlinked_source_ids))}
 
     def _profile_op(self, db, identifier, source_id, transcript, *, content, evidence_type, confidence,
                     reason, claim_id=None, status='active', source_refs=None, merge_from=None, boundary_statement=None):
@@ -239,12 +256,21 @@ class Memory:
             raise Error('a boundary requires a high-confidence direct statement')
         if existing is None and status in {'corrected', 'revoked'}:
             raise Error('a correction or revocation requires an existing claim')
-        if source_refs is None:
-            source_refs = [row['source_id'] for ref in [existing_id, *merge_from] if ref is not None
-                           for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (ref,))]
-        if not isinstance(source_refs, list) or any(not isinstance(ref, str) for ref in source_refs):
+        if source_refs is not None and (not isinstance(source_refs, list) or
+                                        any(not isinstance(ref, str) for ref in source_refs)):
             raise Error('source_refs must be a list of existing source IDs')
-        refs = list(dict.fromkeys([*source_refs, source_id]))
+        refs = [*(source_refs or []), source_id]
+        if merged or source_refs is None:
+            refs.extend(row['source_id'] for ref in [existing_id, *merge_from] if ref is not None
+                        for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (ref,)))
+        refs = list(dict.fromkeys(refs))
+        unlinked = []
+        if merged and len(refs) > MAX_SOURCE_REFS:
+            historical = self._claim_evidence(db, identifier, (ref for ref in refs if ref != source_id))
+            historical.sort(key=lambda row: (row['created_at'], row['insertion_order']), reverse=True)
+            historical_ids = [row['id'] for row in historical]
+            refs = [source_id, *historical_ids[:MAX_SOURCE_REFS - 1]]
+            unlinked = historical_ids[MAX_SOURCE_REFS - 1:]
         self._validate_claim(db, identifier, refs, evidence_type, confidence, reason, status)
         new_id = self._write_claim(db, identifier, existing_id, content, refs, evidence_type, confidence, reason, status)
         db.executemany('DELETE FROM claims WHERE id=?', [(ref,) for ref in merge_from])
@@ -255,7 +281,7 @@ class Memory:
             change = 'corrected'
         else:
             change = 'merged'
-        return [new_id, *merge_from], change
+        return [new_id, *merge_from], change, unlinked
 
     @staticmethod
     def _require_boundary_statement(transcript, statement, evidence_type, confidence):
@@ -270,16 +296,25 @@ class Memory:
     @staticmethod
     def _check_profile_capacity(db, identifier):
         counts = dict.fromkeys((*DIMENSIONS, UNCLASSIFIED), 0)
-        for row in db.execute('SELECT content FROM claims WHERE person_id=?', (identifier,)):
-            counts[claim_dimension(row['content'])] += 1
+        total = revoked = 0
+        for row in db.execute('SELECT content,status FROM claims WHERE person_id=?', (identifier,)):
+            total += 1
+            revoked += row['status'] == 'revoked'
+            if row['status'] in {'active', 'pending'}:
+                counts[claim_dimension(row['content'])] += 1
+        if total > MAX_CLAIMS and revoked:
+            raise Error(f'画像总量最多 {MAX_CLAIMS} 条，可先清理已撤销条目（{revoked} 条）')
         for dimension, limit in DIMENSION_LIMITS.items():
             if counts[dimension] > limit:
                 raise Error(f'[{dimension}] 最多 {limit} 条，请先归并 [{dimension}]')
-        if sum(counts.values()) > MAX_CLAIMS:
+        if total > MAX_CLAIMS:
+            message = f'画像总量最多 {MAX_CLAIMS} 条'
             dimension = max((field for field in counts if field != '边界'), key=counts.get)
-            if not counts[dimension]:
-                raise Error('画像总量最多 48 条，请先逐条核对 [边界]，边界不能因容量被删除')
-            raise Error(f'画像总量最多 48 条，请先归并 [{dimension}]')
+            if counts[dimension]:
+                raise Error(f'{message}，请先归并 [{dimension}]')
+            if counts['边界']:
+                raise Error(f'{message}，请先逐条核对 [边界]，边界不能因容量被删除')
+            raise Error(f'{message}，可先核对已纠正条目')
 
     @staticmethod
     def _chat_round(db, identifier):
@@ -342,9 +377,7 @@ class Memory:
                 continue
             dimension = claim['dimension']
             content = claim['content'] if dimension == UNCLASSIFIED else claim['content'].partition(']')[2]
-            content = ' '.join(content.split())
-            if LOCAL_PATH.search(content):
-                content = '含本地路径，已省略'
+            content = LOCAL_PATH.sub('[路径已省略]', ' '.join(content.split()))
             details = []
             if claim['event_group_count']:
                 details.append(f"×{claim['event_group_count']}")

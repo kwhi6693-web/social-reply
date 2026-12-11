@@ -174,6 +174,28 @@ class ProfileStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(Error, r'48 条.*\[未分栏\]'):
             self.update('总额溢出', [self.op('[基础] 新结论')])
         self.assertEqual(self.snapshot(), original)
+        self.memory.claim('PERSON_A', '旧条目0', [source], 'fact', 'medium',
+                          'correction', self.revision(), status='revoked')
+        before = self.snapshot()
+        with self.assertRaisesRegex(Error, r'48 条.*可先清理已撤销条目（1 条）'):
+            self.update('总额仍满', [self.op('[基础] 新结论')])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_revoked_and_corrected_claims_free_slots_in_their_field(self):
+        for first in (0, 3):
+            self.update(f'基础{first}', [
+                self.op(f'[基础] 条目{number}', status='pending' if number == 5 else 'active')
+                for number in range(first, first + 3)
+            ])
+        with self.assertRaisesRegex(Error, r'\[基础\] 最多 6 条'):
+            self.update('没有空位', [self.op('[基础] 新条目')])
+        for number, status in enumerate(('revoked', 'corrected')):
+            content = f'[基础] 条目{number}'
+            self.update(f'调整{number}', [self.op(content, status=status, reason='correction')])
+            self.update(f'补充{number}', [self.op(f'[基础] 新条目{number}')])
+        claims = self.memory.profile('PERSON_A')['claims']
+        self.assertEqual(len(claims), 8)
+        self.assertEqual(sum(claim['status'] in {'active', 'pending'} for claim in claims), 6)
 
     def test_boundary_change_requires_attributed_direct_evidence(self):
         content = '[边界] 不喜欢被叫宝宝'
@@ -198,13 +220,17 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertNotIn('不喜欢被叫宝宝', self.memory.profile_card('PERSON_A'))
 
     def test_rewrite_and_merge_preserve_independent_source_associations(self):
-        self.update('一', [self.op('[反应] 不接梗')])
-        self.update('二', [self.op('[反应] 工作压力大时只回单字')])
+        first = self.update('一', [self.op('[反应] 不接梗')])
+        second = self.update('二', [self.op('[反应] 工作压力大时只回单字')])
         claims = {c['content']: c['id'] for c in self.memory.profile('PERSON_A')['claims']}
         merged = self.op('[反应] 工作压力大时不接梗', claim_id=claims['[反应] 不接梗'],
-                         merge_from=[claims['[反应] 工作压力大时只回单字']], reason='stable_pattern')
+                         merge_from=[claims['[反应] 工作压力大时只回单字']], source_refs=[],
+                         reason='stable_pattern')
         result = self.update('三', [merged])
         self.assertEqual(result['changes']['merged'], 2)
+        self.assertEqual(result['unlinked_source_ids'], [])
+        [claim] = self.memory.profile('PERSON_A')['claims']
+        self.assertCountEqual(claim['source_refs'], [first['source_id'], second['source_id'], result['source_id']])
         rewritten = self.op('[反应] 聊加班时不接梗，闲聊时会回梗', claim_id=claims['[反应] 不接梗'],
                             reason='correction')
         result = self.update('四', [rewritten])
@@ -214,11 +240,33 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(claims[0]['event_group_count'], 4)
         self.assertEqual(claims[0]['content'], rewritten['content'])
 
+    def test_merge_caps_associations_at_eight_and_reports_unlinked_sources(self):
+        history = []
+        for number in range(10):
+            source = self.memory.source('PERSON_A', 'feedback', f'来源{number}')['source_id']
+            history.append(source)
+            # Even the last historical records share a future timestamp; the new chat must survive.
+            day = min(number + 1, 9)
+            self.store.db.execute('UPDATE sources SET created_at=? WHERE id=?',
+                                  (f'2099-01-{day:02d}T00:00:00+00:00', source))
+        first = self.memory.claim('PERSON_A', '[反应] 原结论', history[:5], 'fact', 'medium',
+                                  'reaction', self.revision())['claim_id']
+        second = self.memory.claim('PERSON_A', '[反应] 被归并', history[5:9], 'fact', 'medium',
+                                   'reaction', self.revision())['claim_id']
+        result = self.update('本轮聊天', [self.op('[反应] 合并后的结论', claim_id=first,
+                                                  merge_from=[second], source_refs=[history[-1]])])
+        [claim] = self.memory.profile('PERSON_A')['claims']
+        self.assertCountEqual(claim['source_refs'], [result['source_id'], *history[3:]])
+        self.assertCountEqual(result['unlinked_source_ids'], history[:3])
+        for number, source in enumerate(history[:3]):
+            recorded = self.store.query('SELECT content FROM sources WHERE id=?', (source,))
+            self.assertEqual(recorded, [{'content': f'来源{number}'}])
+
     def test_card_is_plain_text_with_fixed_sections_and_record_dates(self):
-        path = self.root / 'folder with spaces' / 'source.txt'
-        self.update(f'这是 raw-chat-marker {path}', [
+        local_path = '.' + '/' + 'source.txt'
+        self.update(f'这是 raw-chat-marker {self.root}', [
             self.op('[反应] 接住了梗'),
-            self.op(f'[偏好] 资料在{path}'),
+            self.op(f'[偏好] 资料在 {local_path}，下周再看'),
         ], group='one')
         source = self.memory.source('PERSON_A', 'feedback', '原文不应导出')['source_id']
         self.memory.claim('PERSON_A', '旧条目', [source], 'statement', 'high', 'stable_fact', self.revision())
@@ -238,8 +286,25 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertTrue(card.endswith('[/SOCIAL-REPLY PROFILE]\n'))
         self.assertIn('- (fact|medium) 接住了梗 [×1，最近 2025-01-02]', card)
         self.assertIn('- (statement|high) 旧条目 [×1，最近 2025-01-01]', card)
+        self.assertIn('资料在 [路径已省略]，下周再看', card)
         for token in (str(self.root), 'source.txt', 'raw-chat-marker', '原文不应导出'):
             self.assertNotIn(token, card)
+
+    def test_card_redacts_only_path_fragments_and_keeps_everyday_slashes(self):
+        posix = '/' + '/'.join(('home', 'x', 'y'))
+        drive = '\\'.join(('C:', 'Users', 'a'))
+        unc = '\\\\' + '\\'.join(('server', 'share', 'notes.txt'))
+        local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, '../' + 'notes.txt')
+        normal = ('咖啡/奶茶', '周末/假期常回老家', '这里保留 /单段', 'https:' + '//example.com/notes')
+        texts = [*normal, *(f'资料在 {path}，后来移走了' for path in local_paths)]
+        for first in range(0, len(texts), 5):
+            self.update(f'显示条目{first}', [self.op(f'[反应] {text}') for text in texts[first:first + 5]])
+        card = self.memory.profile_card('PERSON_A')
+        for text in normal:
+            self.assertIn(f'{text} [×1', card)
+        self.assertEqual(card.count('资料在 [路径已省略]，后来移走了'), len(local_paths))
+        for path in local_paths:
+            self.assertNotIn(path, card)
 
     def test_context_groups_share_claims_and_meet_budget_after_temporal_checks(self):
         self.update('示例对话', [

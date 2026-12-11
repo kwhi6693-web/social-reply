@@ -17,9 +17,9 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。`source` 包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`。同人物聊天按内容哈希去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天返回“重复聊天，无变化”，不应用 ops，也不增加轮次或版本。
 
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。content 以[七栏](profile-engine.md)之一开头，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
-- 本轮来源自动关联。省略 source_refs 时保留原关联，指定列表时用它选定要关联的历史来源。每条最多关联八个来源。用 merge_from 列出归入目标的同栏有效旧结论 ID，被归入的冗余条目移除，来源正文保留。归并涉及的结论都算入本轮额度，不能整批归并边界。
+- 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时保留原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。超出八个时保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到归并结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
 - 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。工具核对发言标签和引文是否一致，宿主负责确认是谁说的以及原话是否明确改变边界。
-- 每轮最多变动 5 条。各栏限额按画像规范，总量上限 48 条，含未分栏和保留的旧结论。超限会提示先归并哪一栏，整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。
+- 每轮最多变动 5 条。各栏限额只计 active 和 pending，总量上限 48 条，含未分栏和保留的旧结论。超限会提示先归并哪一栏，或在总量已满时提示可清理的已撤销条目。操作整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。
 
 ### profile-get 与 profile-card
 
