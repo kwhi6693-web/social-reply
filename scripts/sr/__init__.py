@@ -1,2 +1,2 @@
 """Local, standard-library support for the 沟通辅助 skill."""
-__version__ = '2.1.0'
+__version__ = '2.2.0'
