@@ -84,7 +84,7 @@ Private identities, tone preferences, relationship goals, and boundaries are not
 
 ## 🧰 Local entry points
 
-These interfaces are for hosts and maintainers; ordinary users can use natural language. Commands accept JSON on stdin and return JSON on stdout. They do not execute code embedded in input. PRIVATE_DIR represents an authorized private directory outside the Skill installation.
+These interfaces are for hosts and maintainers; ordinary users can use natural language. Commands accept JSON on stdin. A successful profile-card writes plain text on stdout; other results are JSON. Commands do not execute code embedded in input. PRIVATE_DIR represents an authorized private directory outside the Skill installation.
 
 ```bash
 python3 -B scripts/social_reply.py --data PRIVATE_DIR init
@@ -118,6 +118,8 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | aliases-set | identifier, aliases, expected; preserves person ID |
 | source-add | identifier (null for global), kind, content; optional event_group, sent |
 | claim-upsert | identifier, content, source_refs, evidence_type, confidence, reason, expected; optional claim_id, status |
+| profile-update | identifier, expected, source (kind: chat, content, event_group), ops (tagged claim changes, up to five); see [Profiles and memory](references/profile-memory.md) |
+| profile-card | identifier; returns a plain-text card |
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
 | source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected |
 | config-get / config-set / config-reset | scope; scope, data, expected; scope, expected |

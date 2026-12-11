@@ -43,7 +43,8 @@ ALLOWED = {
     "scripts/social_reply.py", "scripts/benchmark.py", "scripts/sr/__init__.py",
     "scripts/sr/integrity.py", "scripts/sr/memory.py", "scripts/sr/knowledge.py", "scripts/sr/runtime.py",
     "scripts/eval_pack.py", "tests/eval_suite.json", "tests/test_eval_pack.py",
-    "tests/test_release.py", "tests/test_v2.py", "tests/test_doc_code_sync.py", "tests/test_experience.py", "tests/scenarios.json",
+    "tests/test_release.py", "tests/test_v2.py", "tests/test_profile_v22.py",
+    "tests/test_doc_code_sync.py", "tests/test_experience.py", "tests/scenarios.json",
 }
 PATTERNS = {
     "private-locator": r"(?:libfile_[A-Za-z0-9]{12,}|file_[0-9a-f]{16,}|(?:oai-library|sediment)://[A-Za-z0-9_%+.-]{8,})",

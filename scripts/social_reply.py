@@ -1,4 +1,4 @@
-"""Local control entry. JSON stdin, JSON stdout; no network or model API calls."""
+"""Local control entry. JSON stdin, JSON results except for profile-card text."""
 import argparse
 from contextlib import closing
 import json
@@ -15,7 +15,7 @@ sys.dont_write_bytecode=True
 from sr.integrity import Store, StorageBinding, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
 from sr.memory import Memory
 from sr.knowledge import Knowledge
-from sr.runtime import Runtime, degraded_context
+from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
 
 def restore(source, destination, expected_sha256=None):
     source=private_path(source);root=private_path(destination)
@@ -88,6 +88,8 @@ def dispatch(store, command, request):
     if command=='aliases-set':return m.update_aliases(**request)
     if command=='person-resolve':return m.resolve(**request)
     if command=='profile-get':return m.profile(**request)
+    if command=='profile-update':return m.profile_update(**request)
+    if command=='profile-card':return m.profile_card(**request)
     if command=='claim-upsert':return m.claim(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
@@ -135,7 +137,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -162,9 +164,17 @@ def main():
             prepared=time.perf_counter_ns()
             result=dispatch(store,args.command,request)
             if args.command=='context':
-                result['diagnostics']={'sql_reads':store.reads,'row_json_bytes':store.bytes_loaded,'logical_data_files':1,'helper_invocations':1,
-                                       'data_open_ms':(prepared-opened)/1e6,'context_prepare_ms':(time.perf_counter_ns()-prepared)/1e6}
-        print(canonical({'status':'succeeded','result':result}))
+                diagnostics={'sql_reads':store.reads,'row_json_bytes':store.bytes_loaded,'logical_data_files':1,'helper_invocations':1,
+                             'data_open_ms':(prepared-opened)/1e6,'context_prepare_ms':(time.perf_counter_ns()-prepared)/1e6}
+                result['diagnostics']=diagnostics
+            elif args.command=='profile-card':
+                print(result)
+                return 0
+        output = canonical({'status': 'succeeded', 'result': result})
+        if args.command == 'context' and len(output.encode('utf-8')) + 1 > CONTEXT_BUDGET:
+            output = canonical({'status': 'succeeded',
+                                'result': dict(Runtime.overflow_context(), diagnostics=diagnostics)})
+        print(output)
         return 0
     except Conflict as exc:
         print(canonical({'status':'failed','error':'version_conflict','message':str(exc)}));return 2
