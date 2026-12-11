@@ -5,7 +5,7 @@
 > 想表达的是真实的你，发出去的话也应该如此。
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.0.2-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.1.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,11 +44,11 @@
 
 ## 🧪 验收与兼容性
 
-当前公开版本为 **v2.0.2**。正式发行标签不改变下列验证范围。已有完整本地单元测试（数量以 CI 为准）、52次离线工具入口调用记录，以及真实 ChatGPT Work 匿名验收的58次完整记录工具入口调用；这些是不同种类的证据，不等于相同数量的真实模型回复测试。名称和本页展示调整未改变运行逻辑，复用未受影响的结果。
+当前公开版本为 **v2.1.0**。正式发行标签不改变下列验证范围。已有完整本地单元测试（数量以 CI 为准）、52次离线工具入口调用记录，以及真实 ChatGPT Work 匿名验收的58次完整记录工具入口调用；这些是不同种类的证据，不等于相同数量的真实模型回复测试。v2.1.0 更换了知识库，回复方式有变化；上述记录来自 v2.0.2。新知识库的试点版曾在 ChatGPT、Claude、Gemini 上用 19 个匿名场景与旧版对比，完整 39 张卡片的版本尚未在真实宿主上重测。
 
 现有已安装宿主中，限定回复样本、匿名画像读取与记忆纠正、自定义规则、基础理论和延展开关已有实际验证。自动选用技能有有限样本依据，不能据此保证所有消息都会自动触发，或证明每次均加载指定版本。
 
-**仍未验证：** 独立干净宿主首次ZIP安装、自动加载正文的完整版本绑定、实际模型Token与首次有效回复及完整生成延迟、长期跨设备持续性，以及各操作系统上的真实宿主安装与交互。当前源码的本地 Python 工具已通过 Linux、macOS、Windows 的 CI 测试；v2.0.2 发行包尚不含这些跨系统修复，将随下一个版本发布。CI徽标展示目标仓库的真实运行状态；配置文件存在不等于云端CI已通过。
+**仍未验证：** 独立干净宿主首次ZIP安装、自动加载正文的完整版本绑定、实际模型Token与首次有效回复及完整生成延迟、长期跨设备持续性，以及各操作系统上的真实宿主安装与交互。本地 Python 工具已通过 Linux、macOS、Windows 的 CI 测试，v2.1.0 发行包已包含这些跨系统修复。CI徽标展示目标仓库的真实运行状态；配置文件存在不等于云端CI已通过。
 
 普通文本回复需要支持Agent Skills的模型宿主；截图需要视觉能力。私有数据工具需要Python 3.10+及授权文件访问。工具负责数据管理，回复由宿主模型生成；本地准备速度不等于模型生成速度。
 
@@ -66,7 +66,7 @@
 
 ## 📦 安装与资料包区别
 
-从[正式版发布页](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.0.2)下载安装 ZIP 和匹配的 SHA-256 校验文件，核对后使用宿主支持的安装流程。不要把 GitHub 自动生成的源码 ZIP 当作已核验安装包。
+从[正式版发布页](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.1.0)下载安装 ZIP 和匹配的 SHA-256 校验文件，核对后使用宿主支持的安装流程。不要把 GitHub 自动生成的源码 ZIP 当作已核验安装包。
 
 面向支持 Agent Skills 开放标准的 agent 设计（标准与支持列表见 [agentskills.io](https://agentskills.io)；列表中的 agent 并非都已逐一实测，已测范围见上方“验收与兼容性”）。普通回复只需宿主加载技能；本地资料工具还要求宿主允许运行 Python 3.10+ 并访问你授权的目录。安装方式：用 agent 的“安装 / 上传技能”功能导入 ZIP，或把发行包中的 social-reply 文件夹放进它的技能目录，然后重新加载。宿主AI负责理解与生成；普通文本回复不要求Python，截图需要视觉能力。本地持久化工具需要Python 3.10+，仅使用标准库，以及授权文件权限。
 
