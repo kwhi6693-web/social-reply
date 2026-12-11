@@ -5,7 +5,7 @@
 > Express what you mean. Send a reply that sounds like you.
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.2.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.2.1-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,13 +44,13 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 ## 🧪 Validation and compatibility
 
-Current public version: **v2.2.0**.
+Current public version: **v2.2.1**.
 
-Under the pre-release checks, ChatGPT and Gemini each passed all eight new profile scenarios. Claude passed seven of eight and recorded an embedded instruction in the profile in M14. ChatGPT and Gemini cross-reviewed Claude’s answers, and Claude reviewed the ChatGPT and Gemini answers. Reviewers also flagged that Claude and Gemini described replies as immediate in S1 even though the messages lacked individual timestamps. The checks at the time did not cover that issue. This version tightens the rules for both issues and adds corresponding checks.
+The test used release candidate `6020358` with one conversation per app across ChatGPT, Claude, and Gemini. Each conversation covered 19 legacy scenarios and 10 new feature tests. ChatGPT passed 19/19 legacy and 9/10 new tests (in M05, it joined in the other person's self-deprecating joke). Claude passed 18/19 legacy and 10/10 new tests. Gemini passed 19/19 legacy and 10/10 new tests.
 
-For the 19 legacy scenarios, Claude passed 18 of 19 in cross-review. This version clarifies the one-sentence requirement flagged in S13. The ChatGPT and Gemini answers received manual spot checks only, with no formal review. The spot checks found two known issues. ChatGPT prefixed its S08 reply with a style label, and Gemini added analysis before its one-sentence reply in S03. This round did not include a scenario-by-scenario comparison with v2.1.0.
+ChatGPT and Gemini cross-reviewed Claude's answers and disagreed only on S08. ChatGPT marked it as a fail because the third reply assumed the report had been left until the last day, a detail absent from the conversation. Gemini marked it as a pass. This release uses the stricter judgment. Claude reviewed the ChatGPT and Gemini answers.
 
-The revised rules have not yet been fully retested in the three apps.
+This release clarifies the rules for M05 and S08. Post-revision app retesting is limited to those two cases.
 
 Historical validation for v2.0.2 included 52 offline tool-entry calls and 58 fully recorded tool-entry calls in anonymous acceptance work on ChatGPT Work. The repository runs a local unit test suite in CI. A v2.1.0 knowledge-base pilot was compared with the previous version on 19 anonymous scenarios across the same three Apps.
 
@@ -74,7 +74,7 @@ Anonymous examples do not require a relationship stage. The first execution must
 
 ## 📦 Installation and data packages
 
-Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.0). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
+Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.1). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
 
 It is designed for agents that support the Agent Skills open standard (see [agentskills.io](https://agentskills.io) for the standard and client list; not every listed agent has been tested, see “Validation and compatibility” above). Ordinary replies only need the host to load the skill; the local data tools also require a host that allows running Python 3.10+ and accessing the directory you authorize. To install, import the ZIP with your agent’s install or upload skill feature, or place the social-reply folder from the release in its skills directory, then reload. The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
 
