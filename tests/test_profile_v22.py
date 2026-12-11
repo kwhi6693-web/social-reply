@@ -386,14 +386,16 @@ class ProfileStorageTests(unittest.TestCase):
         slash_unc = '//' + '/'.join(('server', 'share', 'notes.txt'))
         local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, slash_unc, '../' + 'notes.txt')
         normal = ('喜欢咖啡/奶茶', '周末/假期常回老家', '看了 A/B 两场', '回复间隔 2/4 小时',
-                  r'保留 A\B 写法', '完成度 50%/天')
-        for field, texts in (('偏好', normal), ('反应', [f'资料在 {path}，后来移走了' for path in local_paths])):
+                  r'保留 A\B 写法')
+        percentages = ('从 20%到50%/周', '完成度 50%/天')
+        for field, texts in (('偏好', normal), ('基础', percentages),
+                             ('反应', [f'资料在 {path}，后来移走了' for path in local_paths])):
             for first in range(0, len(texts), 5):
                 self.update(f'显示{field}条目{first}', [
                     self.op(f'[{field}] {text}') for text in texts[first:first + 5]
                 ])
         card = self.memory.profile_card('PERSON_A')
-        for text in normal:
+        for text in (*normal, *percentages):
             self.assertIn(f'{text} [×1', card)
         self.assertEqual(card.count('资料在 [路径已省略] [×1'), len(local_paths))
         self.assertNotIn('后来移走了', card)
