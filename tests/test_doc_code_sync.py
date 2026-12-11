@@ -29,7 +29,23 @@ README_COMMAND_TABLE = re.compile(
 
 KB_VOLUMES = re.compile(r'(?<![\w/])(?:references/|\./)?(kb/[\w-]+(?:/[\w-]+)*\.md)\b')
 KB_CARD_HEADING = re.compile(r'^## (V[0-9]{2})(?= |$)', re.MULTILINE)
-KB_FENCED_BLOCK = re.compile(r'^(```|~~~).*?^\1[ \t]*$', re.MULTILINE | re.DOTALL)
+KB_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+
+
+def strip_fenced_blocks(text):
+    """Drop fenced code blocks, closing only on the same fence char with at least the opening length."""
+    kept, fence = [], None
+    for line in text.splitlines():
+        match = KB_FENCE.match(line)
+        if fence is None:
+            if match and not (match.group(1)[0] == '`' and '`' in match.group(2)):
+                fence = match.group(1)
+                continue
+            kept.append(line)
+        elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) \
+                and not match.group(2).strip():
+            fence = None
+    return '\n'.join(kept)
 
 
 class DocCodeSyncTests(unittest.TestCase):
@@ -108,7 +124,7 @@ class DocCodeSyncTests(unittest.TestCase):
         cards = [
             (card_id, volume)
             for volume, contents in volumes.items()
-            for card_id in KB_CARD_HEADING.findall(KB_FENCED_BLOCK.sub('', contents))
+            for card_id in KB_CARD_HEADING.findall(strip_fenced_blocks(contents))
         ]
         expected_ids = [f'V{number:02d}' for number in range(1, 40)]
         self.assertCountEqual([card_id for card_id, _ in cards], expected_ids, 'Card IDs differ')
@@ -139,6 +155,19 @@ class DocCodeSyncTests(unittest.TestCase):
         volumes['boundary'] += '\n\n```markdown\n## V01 example only\n```\n\n## V01placeholder\n'
         with self.assertRaisesRegex(AssertionError, 'Card IDs differ'):
             self.assert_knowledge_cards(volumes, index, rules)
+
+    def test_knowledge_cards_ignore_headings_in_long_fences(self):
+        volumes, index, rules = self.load_knowledge_card_inputs()
+        self.remove_v01_from_boundary(volumes)
+        volumes['boundary'] += '\n\n````markdown\n```\n## V01 example only\n```\n````\n'
+        with self.assertRaisesRegex(AssertionError, 'Card IDs differ'):
+            self.assert_knowledge_cards(volumes, index, rules)
+
+    def test_knowledge_cards_keep_cards_between_fences(self):
+        volumes, index, rules = self.load_knowledge_card_inputs()
+        card = self.remove_v01_from_boundary(volumes)
+        volumes['boundary'] += '\n\n````text\nexample\n````\n\n' + card + '\n\n```text\nexample\n```\n'
+        self.assert_knowledge_cards(volumes, index, rules)
 
     def test_knowledge_cards_reject_a_misplaced_card(self):
         volumes, index, rules = self.load_knowledge_card_inputs()
