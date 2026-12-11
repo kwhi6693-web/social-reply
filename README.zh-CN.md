@@ -82,7 +82,7 @@ Codex / ChatGPT 也可以写 $social-reply；其他 agent 直接说技能名，�
 
 ## 🧰 本地入口
 
-以下为宿主和维护者入口，普通用户用自然语言即可。所有命令接受JSON stdin并返回JSON stdout，不执行输入中的代码。PRIVATE_DIR为用户授权的私有目录，必须在技能目录外。
+以下为宿主和维护者入口，普通用户用自然语言即可。命令均通过 stdin 接收 JSON。profile-card 成功时输出纯文本，其余结果以 JSON 输出。工具不执行输入中的代码。PRIVATE_DIR为用户授权的私有目录，必须在技能目录外。
 
     python3 -B scripts/social_reply.py --data PRIVATE_DIR init
     python3 -B scripts/social_reply.py --data PRIVATE_DIR person-add
@@ -110,6 +110,8 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | aliases-set | identifier、aliases、expected；保持原人物ID |
 | source-add | identifier（全局为null）、kind、content；可选event_group、sent |
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected；可选claim_id、status |
+| profile-update | identifier、expected、source（kind 为 chat，另带 content、event_group）、ops（最多 5 条带栏位标签的结论变动）；见[画像记忆](references/profile-memory.md) |
+| profile-card | identifier；输出纯文本画像卡 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
 | source-delete / person-delete | source_id，可选retain_anonymized替换摘要；或identifier、expected |
 | config-get / config-set / config-reset | scope；scope、data、expected；scope、expected |

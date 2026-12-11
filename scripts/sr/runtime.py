@@ -4,8 +4,11 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from . import __version__
 from .integrity import Error, CONFIG_KEYS, canonical, sha, validate_configuration
-from .memory import Memory
+from .memory import DIMENSIONS, UNCLASSIFIED, Memory, claim_dimension
 from .knowledge import Knowledge, TOPICS
+
+CONTEXT_BUDGET = 64 * 1024
+CONTEXT_CACHE_FORMAT = 3
 
 class Runtime:
     def __init__(self, store):
@@ -16,9 +19,9 @@ class Runtime:
             self.s.db.execute('BEGIN IMMEDIATE')
             result=self._context(identifier,topic,mode,custom)
             self._dated_context(result,as_of)
-            if len(canonical(result).encode('utf-8'))>64*1024:
-                result={'path':'STANDARD','reason':'dated context exceeds budget; consolidate without dropping boundaries',
-                        'profile_loaded':False,'needs_profile_consolidation':True}
+            self._group_claims(result)
+            if len(canonical(result).encode('utf-8')) > CONTEXT_BUDGET:
+                result = self.overflow_context()
             self.s.db.execute('COMMIT')
             return result
         except Exception:
@@ -48,8 +51,28 @@ class Runtime:
                                         state='expired' if today>until else ('within_scope' if explicit else 'context_check'),
                                         needs_reconfirmation=(today>until or not explicit))
                 except (ValueError,TypeError):pass
-                if claim.get('reason')=='boundary':temporal['boundary_requires_explicit_change']=True
+                if (claim['dimension'] == '边界' or
+                        (claim['reason'] == 'boundary' and claim_dimension(content) == UNCLASSIFIED)):
+                    temporal['boundary_requires_explicit_change'] = True
                 claim['temporal']=temporal
+
+    @staticmethod
+    def _group_claims(result):
+        for key in ('profile', 'user_profile'):
+            if key not in result:
+                continue
+            profile = result[key]
+            groups = {dimension: [] for dimension in (*DIMENSIONS, UNCLASSIFIED)}
+            for claim in profile['claims']:
+                groups[claim['dimension']].append(claim['id'])
+            # Keep one copy of each claim and preserve the field order in JSON.
+            profile['claim_groups'] = [{'dimension': dimension, 'claim_ids': claim_ids}
+                                       for dimension, claim_ids in groups.items()]
+
+    @staticmethod
+    def overflow_context():
+        return {'path': 'STANDARD', 'reason': 'dated context exceeds budget; consolidate without dropping boundaries',
+                'profile_loaded': False, 'needs_profile_consolidation': True}
 
     def status(self, identifier=None):
         """Settings inspection is separate from reply generation and raw-memory retrieval."""
@@ -93,7 +116,7 @@ class Runtime:
         placeholders=','.join('?' for _ in scopes)
         revisions=self.s.query('SELECT scope,value FROM revisions WHERE scope IN ('+placeholders+') ORDER BY scope',scopes)
         core_version=Knowledge(self.s).version()
-        fingerprint=sha(canonical([__version__,revisions,core_version]))
+        fingerprint=sha(canonical([__version__,CONTEXT_CACHE_FORMAT,revisions,core_version]))
         cached=self.s.query('SELECT fingerprint,payload FROM cache WHERE person_id=? AND topic=?',(identifier,topic))
         hit=bool(cached and cached[0]['fingerprint']==fingerprint)
         if hit:
@@ -118,9 +141,10 @@ class Runtime:
             # Cache contains only compact decision data, never raw sources or drafts.
             result={'path':'FAST','person_id':identifier,'profile':profile,'user_profile':user_profile,'config':cfg,
                     'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required'}
-            if len(canonical(result).encode('utf-8'))>64*1024:
+            payload = canonical(result)
+            if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
                 return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}
-            self.s.db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?,?)',(identifier,topic,fingerprint,canonical(result)))
+            self.s.db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?,?)',(identifier,topic,fingerprint,payload))
         # Query active branches only when allowed. One-turn flags cannot bypass branch review.
         cfg=dict(result['config']);cfg.update(custom)
         mode=mode or cfg.get('output_mode','reply')
@@ -128,7 +152,7 @@ class Runtime:
             rows=self.s.query("SELECT id,scope,version,data FROM extensions WHERE scope IN (?,?) AND state='active' ORDER BY id LIMIT 32",('global',identifier))
             result['extensions']=[dict(id=r['id'],scope=r['scope'],version=r['version'],**json.loads(r['data'])) for r in rows if json.loads(r['data'])['state']=='active']
         result['config']=cfg
-        if len(canonical(result).encode('utf-8'))>64*1024:
+        if (custom or result['extensions']) and len(canonical(result).encode('utf-8')) > CONTEXT_BUDGET:
             return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False}
         result['path']='FAST' if mode=='reply' else 'STANDARD'
         result['output_mode']=mode

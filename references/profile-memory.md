@@ -4,13 +4,28 @@
 
 私有根目录由用户授权，位于发行目录外。使用 Python 标准库的本地 SQLite 文件作为事务容器，不需要数据库服务器。people 与 aliases 负责身份定位；claims 是每人最多48条、每条最多1000字符的决策画像；sources 单独保存授权留存的文本；claim_sources 关联证据。SELF 表示用户自身。人物资料没有共享默认实例。
 
-短期聊天只存在本轮模型上下文中，未经长期保存授权不调用 source-add。原始视频由宿主授权位置管理；本地工具不自动复制或删除外部原件。导入转写时保存来源、核对状态和同一案例 event_group，避免把续集当独立证据。
+短期聊天只存在本轮模型上下文中，未经长期保存授权不调用 `source-add` 或 `profile-update`。原始视频由宿主授权位置管理；本地工具不自动复制或删除外部原件。导入转写时保存来源、核对状态和同一案例 event_group，避免把续集当独立证据。
 
 ## 晋升与更新
 
 claim 字段：id、person_id、content、evidence_type、source_refs、confidence、status、reason、updated_at。类型为 fact、statement、user_statement、inference、unknown；可信度为 high、medium、low、unknown，是定性判断而非概率。状态为 active、pending、corrected、revoked。来源必须真实存在、属于同一人物且不是草稿。
 
-仅 stable_fact、preference、boundary、correction、stable_pattern 可晋升。稳定模式至少需要两个独立 event_group；普通问候无需保存。每次 upsert 传 expected 人物版本，事务内检查版本、合并结论和关联。重复来源按人物、类型、内容哈希去重；相同结论原位更新。达到画像上限时拒绝追加，要求合并，不静默丢弃边界。
+reason 可用 stable_fact、preference、boundary、correction、stable_pattern、reaction、hypothesis。单次有依据的反应可用 reaction，稳定模式至少需要两个独立 event_group，hypothesis 必须是 pending，inference 和 unknown 不能标为 high。普通问候无需晋升。旧 `claim-upsert` 仍可处理无栏位标签的结论。带七栏标签的新写入应使用 `profile-update`。迁移仍保留旧文本，缺少 statement|high 证据的旧边界标签在读取时归入未分栏。
+
+### profile-update
+
+JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。`source` 包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`。同人物聊天按内容哈希去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天返回“重复聊天，无变化”，不应用 ops，也不增加轮次或版本。
+
+- 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。content 以[七栏](profile-engine.md)之一开头，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
+- 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时保留原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
+- 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。工具核对发言标签和引文是否一致，宿主负责确认是谁说的以及原话是否明确改变边界。
+- 每轮最多变动 5 条。各栏限额只计 active 和 pending，总量上限 48 条，含未分栏和保留的旧结论。超限会提示先归并哪一栏，或在总量已满时提示可清理的已撤销条目。操作整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。
+
+### profile-get 与 profile-card
+
+`profile-get` 的每条结论附加 `dimension`、独立 `event_group_count` 和 `latest_source_date`。这些字段只从已关联的来源派生，SQLite schema 保持 2。没有来源时次数为 0、日期为 null。
+
+`profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本画像卡](profile-engine.md)，失败仍返回 JSON。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。卡片的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8。卡片不读取来源正文。识别到路径前缀时，从前缀到该条结论末尾统一替换为“[路径已省略]”。路径识别偏向多遮，极少数以斜杠开头的普通用语也会被遮盖。独立导出时“本轮变化”显示“未提供”，本轮结果从 `profile-update` 的回执读取。
 
 ## 关联删除
 
@@ -31,6 +46,8 @@ storage-bind只把经授权验证的目录定位保存到私人状态文件，�
 storage-backup在全新目录生成SQLite快照及恢复清单，含大小、哈希、schema与生成时间。恢复先校验，再复制校验并检查完整性和外键，只发布到新目录，之后单独绑定；中断后不猜测已恢复。两文件均含或关联私人资料，未经授权不得外发。清单哈希只能查损坏，不是加密或真实性签名。外部持久存储依赖宿主授权工具和真实回执。
 
 context只在精简画像上附加temporal读取提示，不写入claims，不改变pending或active。明确“有效至”可按内容日期核对；“今天、这周”使用updated_at估计复核窗口，并注明该时间不是聊天发生时间，因此仍需核实适用性；“最近、暂时”始终要求结合语境，不编造截止日。过期边界继续作为历史边界，必须有明确新意愿才能改变。缓存不存每日时效结果，每次按as_of重新核对，避免隔日命中旧判断。
+
+`context` 保留 `profile.claims` 与 `user_profile.claims`，同时返回按栏有序的 `claim_groups`。各组的 `claim_ids` 引用原列表，边界放第一组，待核实单列，未分栏在末尾。最终输出受 64 KiB 预算限制。
 
 user-status为只读查询，仅合并global、SELF及指定人物的设置，返回逐字段来源和版本；不会读取原始sources正文或遍历其他画像。40条起建议在维护时合并，48条仍为硬上限；不静默删去证据、待核实结论或边界。
 
