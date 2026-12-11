@@ -275,7 +275,7 @@ class Memory:
             raise Error('profile update allows at most 5 claim changes')
         changes = dict(added=0, merged=0, corrected=0)
         unlinked_source_ids = []
-        digest = sha(content)
+        digest = sha(canonical(['group', group, list(target_statements.values())])) if group_chat else sha(content)
         try:
             with self.s.write('person:' + identifier, expected) as db:
                 if not db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone():
@@ -352,6 +352,13 @@ class Memory:
         dimension = claim_label(content)
         if dimension not in (*DIMENSIONS, *STYLE_DIMENSIONS) or not content.partition(']')[2].strip():
             raise Error('profile claim must start with a field label followed by its conclusion')
+        group_boundary = group_chat and dimension == '边界'
+        if group_boundary:
+            self._require_boundary_statement(target_statements, boundary_statement, evidence_type, confidence)
+            quote = boundary_statement.strip()
+            if content.partition(']')[2].strip() != quote:
+                raise Error('group boundary conclusion must equal the verified boundary_statement verbatim')
+            content = text(f'[边界] {quote}', 1000)
         match = self._claim_by_content(db, identifier, content)
         existing = self._claim_by_id(db, identifier, claim_id) if claim_id is not None else match
         existing_id = existing['id'] if existing else None
@@ -371,8 +378,8 @@ class Memory:
                 raise Error('merge_from requires live claims in the same field')
             if dimension == '边界' or any(row['reason'] == 'boundary' for row in candidates):
                 raise Error('boundaries require individual corrections')
-        if ((group_chat and dimension == '边界') or
-                (existing and (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary'))):
+        if (not group_boundary and existing and
+                (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary')):
             self._require_boundary_statement(target_statements, boundary_statement, evidence_type, confidence)
         if dimension == '边界' and (evidence_type != 'statement' or confidence != 'high'):
             raise Error('a boundary requires a high-confidence direct statement')
@@ -460,8 +467,21 @@ class Memory:
         rows=self.s.query('SELECT id,aliases FROM people WHERE id=?',(identifier,))
         if not rows:
             raise Error('unknown person')
-        claims=self.s.query('SELECT id,content,evidence_type,confidence,status,reason,updated_at FROM claims WHERE person_id=? ORDER BY id LIMIT ?',
-                           (identifier,MAX_CLAIMS))
+        claims = self.s.query(
+            """
+            SELECT c.id,c.content,c.evidence_type,c.confidence,c.status,c.reason,c.updated_at
+            FROM claims c
+            WHERE c.person_id=? AND (
+                EXISTS (
+                    SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id
+                    WHERE cs.claim_id=c.id AND s.person_id=c.person_id AND s.sent=1
+                ) OR (
+                    c.evidence_type='unknown' AND c.confidence='unknown' AND c.status='pending'
+                    AND NOT EXISTS (SELECT 1 FROM claim_sources cs WHERE cs.claim_id=c.id)
+                )
+            )
+            ORDER BY c.id LIMIT ?
+            """, (identifier, MAX_CLAIMS))
         refs = self.s.query(
             'SELECT cs.claim_id,cs.source_id,s.event_group,s.created_at FROM claim_sources cs '
             'JOIN claims c ON c.id=cs.claim_id JOIN sources s ON s.id=cs.source_id '
@@ -514,6 +534,19 @@ class Memory:
         lines.append(PROFILE_END)
         return '\n'.join(lines)
 
+    @staticmethod
+    def _has_owned_evidence(db, claim):
+        return db.execute(
+            'SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id '
+            'WHERE cs.claim_id=? AND s.person_id=? AND s.sent=1 LIMIT 1',
+            (claim['id'], claim['person_id']),
+        ).fetchone() is not None
+
+    def _remove_unsupported_claims(self, db, orphans, current_owner):
+        db.executemany('DELETE FROM claims WHERE id=?', [(claim['id'],) for claim in orphans])
+        for other in sorted({claim['person_id'] for claim in orphans} - {current_owner}):
+            self.s.advance_revision('person:' + other)
+
     def delete_source(self, source_id, retain_anonymized=None):
         if retain_anonymized is not None:
             retain_anonymized=text(retain_anonymized,1000)
@@ -521,35 +554,35 @@ class Memory:
         if not row:
             raise Error('source not found; nothing deleted')
         identifier=row[0]
-        removed=[]; kept=[]
+        kept = []
         with self.s.write('person:'+identifier if identifier else 'knowledge') as db:
-            ids = [row[0] for row in db.execute(
-                'SELECT c.id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
-                'WHERE cs.source_id=? AND c.person_id=?', (source_id, identifier))]
-            db.execute('DELETE FROM sources WHERE id=?',(source_id,))
-            orphans=[]
-            for cid in ids:
-                remaining = db.execute(
-                    'SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id '
-                    'WHERE cs.claim_id=? AND s.person_id=? AND s.sent=1 LIMIT 1', (cid, identifier)
-                ).fetchone()
-                if remaining:
-                    kept.append(cid)
+            affected = db.execute(
+                'SELECT c.id,c.person_id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
+                'WHERE cs.source_id=?', (source_id,),
+            ).fetchall()
+            if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
+                raise Error('source not found; nothing deleted')
+            orphans = []
+            for claim in affected:
+                if self._has_owned_evidence(db, claim):
+                    kept.append(claim['id'])
                 else:
-                    orphans.append(cid)
-            summary_id=None
-            if retain_anonymized is not None and orphans:
-                existing=db.execute('SELECT id FROM claims WHERE person_id=? AND content=?',(identifier,retain_anonymized)).fetchone()
-                summary_id=existing[0] if existing else orphans[0]
-                if summary_id in orphans:
+                    orphans.append(claim)
+            owned_orphans = [claim['id'] for claim in orphans if claim['person_id'] == identifier]
+            if retain_anonymized is not None and owned_orphans:
+                existing = self._claim_by_content(db, identifier, retain_anonymized)
+                summary_id = existing['id'] if existing else owned_orphans[0]
+                if summary_id in owned_orphans:
                     validate_claim_scope(identifier, retain_anonymized)
+                    # Legacy records may still point to foreign or unsent evidence.
+                    db.execute('DELETE FROM claim_sources WHERE claim_id=?', (summary_id,))
                     db.execute("UPDATE claims SET content=?,evidence_type='unknown',confidence='unknown',status='pending',updated_at=? WHERE id=?",(retain_anonymized,now(),summary_id))
+                    orphans = [claim for claim in orphans if claim['id'] != summary_id]
                 kept.append(summary_id)
-            for cid in orphans:
-                if cid!=summary_id:db.execute('DELETE FROM claims WHERE id=?',(cid,));removed.append(cid)
+            self._remove_unsupported_claims(db, orphans, identifier)
             from .knowledge import Knowledge
             Knowledge(self.s).purge_source(db,source_id)
-        return {'source_deleted':True,'claims_removed':removed,'claims_retained':kept,
+        return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans],'claims_retained':kept,
                 'boundary':'local managed records only; external originals and platform backups are outside this operation'}
 
     def delete_person(self, identifier, expected):
@@ -558,10 +591,17 @@ class Memory:
         with self.s.write('person:'+identifier,expected) as db:
             if not db.execute('SELECT 1 FROM people WHERE id=?',(identifier,)).fetchone():
                 raise Error('person not found')
+            affected = db.execute(
+                'SELECT DISTINCT c.id,c.person_id FROM sources s JOIN claim_sources cs ON cs.source_id=s.id '
+                'JOIN claims c ON c.id=cs.claim_id WHERE s.person_id=? AND c.person_id<>?',
+                (identifier, identifier),
+            ).fetchall()
             db.execute('DELETE FROM extension_history WHERE scope=?',(identifier,))
             db.execute('DELETE FROM extensions WHERE scope=?',(identifier,))
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
+            orphans = [claim for claim in affected if not self._has_owned_evidence(db, claim)]
+            self._remove_unsupported_claims(db, orphans, identifier)
             db.execute('INSERT OR REPLACE INTO tombstones VALUES(?,?)',(identifier,now()))
             db.execute('DELETE FROM revisions WHERE scope IN (?,?)',('config:'+identifier,'extension:'+identifier))
         return {'person_deleted':True,'scope':'profile, evidence, extensions, configuration, aliases, local cache',

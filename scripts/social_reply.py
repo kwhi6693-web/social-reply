@@ -132,11 +132,15 @@ def dispatch(store, command, request):
     raise Error('unknown command')
 
 def matches_card_alias(identifier, alias, data, binding):
-    directory = data or StorageBinding(binding).read().get('data_directory')
-    if not directory:
-        return False
-    with closing(Store(directory, read_only=True)) as store:
-        return Memory(store).matches_card_alias(identifier, alias)
+    try:
+        directory = data or StorageBinding(binding).read().get('data_directory')
+        if not directory:
+            return False
+        with closing(Store(directory, read_only=True)) as store:
+            return Memory(store).matches_card_alias(identifier, alias)
+    except (Error, OSError, sqlite3.DatabaseError) as exc:
+        raise CardCheckError('alias_unverifiable',
+                             'Private storage is unavailable. Continue without merging the pasted card.') from exc
 
 def main():
     for stream in (sys.stdin,sys.stdout,sys.stderr):

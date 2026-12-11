@@ -1,15 +1,17 @@
 """Profile ownership and portable card checks across entry points."""
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from sr.integrity import Error, Store, canonical, now
+from sr.integrity import Error, StorageBinding, Store, canonical, now
 from sr.knowledge import Knowledge
 from sr.memory import DIMENSIONS, STYLE_DIMENSIONS, Memory
 from sr.runtime import Runtime
@@ -50,9 +52,9 @@ class IsolationTests(unittest.TestCase):
     def cache(self, person):
         return self.store.query('SELECT * FROM cache WHERE person_id=? ORDER BY topic', (person,))
 
-    def command(self, name, request, *, with_storage=True, expected_code=0):
+    def command(self, name, request, *, with_storage=True, binding=None, expected_code=0):
         option = ('--data', str(self.store.root)) if with_storage else (
-            '--binding', str(self.root / 'missing-binding.json'))
+            '--binding', str(binding or self.root / 'missing-binding.json'))
         result = subprocess.run(
             [sys.executable, '-B', str(ROOT / 'scripts' / 'social_reply.py'), *option, name],
             input=canonical(request), capture_output=True, encoding='utf-8',
@@ -105,6 +107,69 @@ class IsolationTests(unittest.TestCase):
         with self.assertRaisesRegex(Error, 'cross-person evidence'):
             self.update('PERSON_B', '尝试继承旧关联', self.op(claim['content']))
         self.assertEqual(self.memory.profile('PERSON_B')['claims'][0], claim)
+
+    def seed_foreign_only_claim(self):
+        source = self.memory.source('PERSON_A', 'chat', '旧库小林的来源')['source_id']
+        with self.store.write('person:PERSON_B') as db:
+            db.execute('INSERT INTO claims VALUES(?,?,?,?,?,?,?,?)',
+                       ('FOREIGN_ONLY', 'PERSON_B', '[偏好] 无本人证据的旧结论',
+                        'statement', 'high', 'active', 'preference', now()))
+            db.execute('INSERT INTO claim_sources VALUES(?,?)', ('FOREIGN_ONLY', source))
+        return source
+
+    def assert_foreign_claim_deleted(self, previous_revision):
+        self.assertEqual(self.store.query('SELECT id FROM claims WHERE id=?', ('FOREIGN_ONLY',)), [])
+        self.assertEqual(self.revision('PERSON_B'), previous_revision + 1)
+        self.assertEqual(self.cache('PERSON_B'), [])
+
+    def test_source_delete_clears_hidden_foreign_only_claim_and_cache(self):
+        source = self.seed_foreign_only_claim()
+        for result in (self.runtime.context('PERSON_B'), self.runtime.status('PERSON_B')):
+            self.assertEqual(result['profile']['claims'], [])
+        self.assertNotIn('无本人证据的旧结论', self.memory.profile_card('PERSON_B'))
+        self.assertTrue(self.runtime.context('PERSON_B')['cache_hit'])
+        revision = self.revision('PERSON_B')
+        self.memory.delete_source(source)
+        self.assert_foreign_claim_deleted(revision)
+
+    def test_person_delete_clears_foreign_only_claim_and_keeps_own_evidence(self):
+        source = self.seed_foreign_only_claim()
+        self.update('PERSON_B', '阿哲自己的证据', self.op('[偏好] 喜欢散步'))
+        valid_claim = self.memory.profile('PERSON_B')['claims'][0]
+        with self.store.write('person:PERSON_B') as db:
+            db.execute('INSERT INTO claim_sources VALUES(?,?)', (valid_claim['id'], source))
+        self.runtime.context('PERSON_B')
+        self.assertTrue(self.cache('PERSON_B'))
+        revision = self.revision('PERSON_B')
+        self.memory.delete_person('PERSON_A', self.revision('PERSON_A'))
+        self.assert_foreign_claim_deleted(revision)
+        self.assertEqual(self.memory.profile('PERSON_B')['claims'], [valid_claim])
+
+    def test_export_and_backup_keep_empty_cache_and_can_restore(self):
+        self.update('PERSON_A', '小林喜欢散步', self.op('[偏好] 喜欢散步'))
+        self.runtime.context('PERSON_A')
+        live_cache = self.cache('PERSON_A')
+        self.assertTrue(live_cache)
+        snapshot = self.root / 'export.sqlite3'
+        backup = self.root / 'backup'
+        self.command('export', {'destination': str(snapshot)})
+        self.command('storage-backup', {'destination': str(backup)})
+        for path in (snapshot, backup / 'snapshot.sqlite3'):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM cache').fetchone()[0], 0)
+        self.assertEqual(self.cache('PERSON_A'), live_cache)
+
+        restored = self.root / 'restored'
+        recovered = self.root / 'recovered'
+        self.command('restore', {'source': str(snapshot), 'destination': str(restored)})
+        receipt = self.command('storage-recover', {'manifest': str(backup / 'recovery.json'),
+                                                   'destination': str(recovered), 'confirmed': True})
+        self.assertTrue(receipt['result']['manifest_verified'])
+        for path in (restored, recovered):
+            with closing(Store(path)) as store:
+                result = Runtime(store).context('PERSON_A')
+                self.assertFalse(result['cache_hit'])
+                self.assertEqual(result['profile']['claims'][0]['content'], '[偏好] 喜欢散步')
 
     def test_cache_payload_must_belong_to_current_target(self):
         self.update('PERSON_A', '小林说喜欢骑车', self.op('[偏好] 喜欢骑车'))
@@ -210,6 +275,19 @@ class IsolationTests(unittest.TestCase):
         request = {'identifier': 'PERSON_A', 'content': voice}
         self.assertEqual(self.command('card-check', request, expected_code=1)['error'], 'voice_card_only')
 
+    def test_card_check_reports_unverifiable_alias_when_bound_database_is_unreadable(self):
+        with closing(Store(self.root / 'unavailable', create=True)) as store:
+            unavailable = store.path
+        binding = StorageBinding(self.root / 'binding.json')
+        binding.bind(directory=str(unavailable.parent), expected=0, confirmed=True)
+        unavailable.write_text('unreadable SQLite content', encoding='utf-8')
+        request = {'identifier': 'PERSON_A', 'content': self.card('小林')}
+        result = self.command('card-check', request, with_storage=False, binding=binding.path, expected_code=1)
+        self.assertEqual(result['error'], 'alias_unverifiable')
+        request['content'] = self.card('PERSON_A')
+        result = self.command('card-check', request, with_storage=False, binding=binding.path)
+        self.assertEqual(result['result'], {'matched_by': 'identifier'})
+
     def group_source(self):
         return {
             'kind': 'chat', 'chat_type': 'group', 'event_group': '群聊一',
@@ -253,3 +331,34 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual([(claim['content'], claim['source_refs']) for claim in claims],
                          [('[偏好] 喜欢室外活动', [result['source_id']])])
         self.assertEqual(self.memory.profile('PERSON_B')['claims'], [])
+
+    def test_group_boundary_stores_the_verified_quote_and_rejects_mismatched_content(self):
+        quote = '请别再用这个称呼'
+        source = dict(self.group_source(), target_speaker='A')
+        source['messages'].append({'speaker': 'A', 'content': quote})
+        fields = {'reason': 'boundary', 'message_indices': [3], 'boundary_statement': quote}
+        wrong = self.op('[边界] 不喜欢在群里被提问', **fields)
+        request = {'identifier': 'PERSON_A', 'expected': self.revision('PERSON_A'), 'source': source}
+        result = self.command('profile-update', dict(request, ops=[wrong]), expected_code=1)
+        self.assertIn('must equal the verified boundary_statement', result['message'])
+        self.assertEqual(self.store.query('SELECT id FROM sources'), [])
+
+        boundary = self.op(f'[边界]{quote}', **fields)
+        written = self.command('profile-update', dict(request, ops=[boundary]))['result']
+        claim = self.memory.profile('PERSON_A')['claims'][0]
+        self.assertEqual(claim['content'], f'[边界] {quote}')
+        self.assertEqual(claim['source_refs'], [written['source_id']])
+
+    def test_group_chat_deduplicates_only_within_the_same_event(self):
+        source = {'kind': 'chat', 'chat_type': 'group', 'target_speaker': 'A',
+                  'messages': [{'speaker': 'A', 'content': '谢谢'}]}
+        results = []
+        for event in ('群聊事件一', '群聊事件二', '群聊事件二'):
+            results.append(self.memory.profile_update(
+                'PERSON_A', dict(source, event_group=event), [], self.revision('PERSON_A'),
+            ))
+        self.assertEqual([result['duplicate'] for result in results], [False, False, True])
+        self.assertEqual([result['round'] for result in results], [1, 2, 2])
+        self.assertNotEqual(results[0]['source_id'], results[1]['source_id'])
+        self.assertEqual(results[1]['source_id'], results[2]['source_id'])
+        self.assertEqual(results[1]['revision'], results[2]['revision'])
