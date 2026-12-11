@@ -74,6 +74,20 @@ class DocCodeSyncTests(unittest.TestCase):
         index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
         self.assert_knowledge_index_count(rules, index)
 
+    def test_knowledge_index_preserves_invitation_guidance(self):
+        index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
+        expected_phrases = {
+            'V09': '只给一次',
+            'V25': '隔几天再低成本约一次',
+            'V36': '请对方自己挑日子',
+            'V06': '问一句哪天方便',
+        }
+        for card_id, phrase in expected_phrases.items():
+            with self.subTest(card_id=card_id):
+                rows = [line for line in index.splitlines() if line.startswith(f'| {card_id} |')]
+                self.assertEqual(len(rows), 1, f'Expected one KB index row for {card_id}')
+                self.assertIn(phrase, rows[0].split('|')[2])
+
     def test_knowledge_index_rejects_a_missing_rule_row(self):
         rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
         index = (ROOT / 'references/kb-index.md').read_text(encoding='utf-8')
