@@ -3,14 +3,37 @@ import argparse
 import json
 import os
 import re
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
 
+# Only these reviewed synthetic PNGs bypass the text scan.
+SYNTHETIC_SCREENSHOTS = {
+    "tests/fixtures/profile-chat/M02.png": "a675d59ed90c9793e9d7398d74e5388e2b5a14ab68aaf01fa5041fe6f778fd05",
+    "tests/fixtures/profile-chat/M05.png": "a83f3d376ec712ff96b04892bd03ff96d18deb63fafeeecc3fe18d9f138f2827",
+    "tests/fixtures/profile-chat/M07.png": "3b27e8e1273c5c1015df4928a77e2ce9d5f0d5fbd761dd141667fd4a3a3e5e85",
+    "tests/fixtures/profile-chat/M08.png": "9d4a6886f63fa97a6fc48be290ba84ef1fd5d21065023809f3cae35d5ee23a14",
+    "tests/fixtures/profile-chat/M10.png": "cef8397a0031850cce96e5706698f69d9cd110588a457dc3412ab7aac8a92f50",
+    "tests/fixtures/profile-chat/M11.png": "96ecae277f7422ab10a9a385436e047918285017a52291b76be98ccb6edb3d62",
+    "tests/fixtures/profile-chat/M14.png": "d47b687a12c15a4fa217dcefabb52a23c64d5d063628cb0c701a12d9819a6fa8",
+    "tests/fixtures/profile-chat/S1-1.png": "f4c176f67d69a075f3b66e6fb20fdf77090222a542926bd6a8d9d24ab5347951",
+    "tests/fixtures/profile-chat/S1-2.png": "bb34e017ae452a16078e75b5b5254b95749ab00d666dffc16192bff59e7bc0fa",
+    "tests/fixtures/profile-chat/S1-3.png": "c680db11580b2aa4a9faffe06f938b7c7ea6569386a455fd5dd5674a4a490635",
+    "tests/fixtures/profile-chat/S2.png": "2a09624562f76f6d9ca32677fc5724383e13707544c6d4c708a359a4f8543171",
+    "tests/fixtures/profile-chat/S3.png": "3fdf0dc30c51c512f87b23389925a3bb59cdfdc18eaff0f4417431a0fa7bd7cd",
+    "tests/fixtures/profile-chat/S4.png": "043e2f9a77ead0acf3941f761510907e4a286679d62b52fc61acfa2791de3a6e",
+    "tests/fixtures/profile-chat/S5.png": "7402d74080a9c22128c7586cb93fd0c98331bdb84bd3066be52df07609858921",
+    "tests/fixtures/profile-chat/S6.png": "707623a397cd7321b980e71b1dfeb35fa508c05cb9071074b3935f8ad9d75c09",
+    "tests/fixtures/profile-chat/S7.png": "6f63d8a7e13acb57102c4f676ffe3d8f16aaef46484f9dfc5feec1c5396421bf",
+}
+
 ALLOWED = {
+    *SYNTHETIC_SCREENSHOTS,
     "SKILL.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "LICENSE", ".gitignore", ".gitattributes",
     ".github/workflows/validate.yml", "agents/openai.yaml",
     "references/methods.md", "references/video-foundations.md",
     "references/kb-index.md", "references/voice.md",
+    "references/profile-engine.md", "references/input-reading.md",
     "references/kb/daily.md", "references/kb/invite.md", "references/kb/boundary.md",
     "references/kb/conflict.md", "references/kb/uncertainty.md", "references/kb/review.md",
     "CHANGELOG.md", "references/profile-memory.md", "references/theory-core.md",
@@ -58,6 +81,7 @@ def validate_package(root):
     root = Path(root).resolve()
     errors = []
     texts = {}
+    verified_screenshots = set()
     for directory, dirs, files in os.walk(root, followlinks=False):
         base = Path(directory)
         for name in list(dirs):
@@ -85,6 +109,12 @@ def validate_package(root):
             if len(data) > 1_000_000:
                 errors.append(finding(relative, "oversized-file"))
                 continue
+            if relative in SYNTHETIC_SCREENSHOTS:
+                if sha256(data).hexdigest() == SYNTHETIC_SCREENSHOTS[relative]:
+                    verified_screenshots.add(relative)
+                else:
+                    errors.append(finding(relative, "invalid-synthetic-screenshot"))
+                continue
             try:
                 if b"\x00" in data:
                     raise UnicodeError()
@@ -95,8 +125,9 @@ def validate_package(root):
             texts[relative] = text
             errors.extend(scan_text(text, relative))
 
+    resources = texts.keys() | verified_screenshots
     for relative in sorted(ALLOWED):
-        if relative not in texts:
+        if relative not in resources:
             errors.append(finding(relative, "missing-resource"))
 
     entry = texts.get("SKILL.md", "")
@@ -133,7 +164,7 @@ def validate_package(root):
             candidate = Path(relative).parent / target
             if ":" in target or "\\" in target or target.startswith("/") or ".." in candidate.parts:
                 errors.append(finding(relative, "unsafe-link", text.count("\n", 0, position) + 1))
-            elif candidate.as_posix() not in texts:
+            elif candidate.as_posix() not in resources:
                 errors.append(finding(relative, "missing-resource", text.count("\n", 0, position) + 1))
     try:
         scenarios = json.loads(texts.get("tests/scenarios.json", "null"))
