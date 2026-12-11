@@ -8,7 +8,7 @@ from .memory import DIMENSIONS, UNCLASSIFIED, Memory, claim_dimension
 from .knowledge import Knowledge, TOPICS
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 3
+CONTEXT_CACHE_FORMAT = 4
 
 class Runtime:
     def __init__(self, store):
@@ -116,12 +116,11 @@ class Runtime:
         placeholders=','.join('?' for _ in scopes)
         revisions=self.s.query('SELECT scope,value FROM revisions WHERE scope IN ('+placeholders+') ORDER BY scope',scopes)
         core_version=Knowledge(self.s).version()
-        fingerprint=sha(canonical([__version__,CONTEXT_CACHE_FORMAT,revisions,core_version]))
+        fingerprint=sha(canonical([__version__,CONTEXT_CACHE_FORMAT,identifier,topic,revisions,core_version]))
         cached=self.s.query('SELECT fingerprint,payload FROM cache WHERE person_id=? AND topic=?',(identifier,topic))
-        hit=bool(cached and cached[0]['fingerprint']==fingerprint)
-        if hit:
-            result=json.loads(cached[0]['payload'])
-        else:
+        result=json.loads(cached[0]['payload']) if cached and cached[0]['fingerprint']==fingerprint else {}
+        hit = result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
+        if not hit:
             memory=Memory(self.s)
             profile=memory.profile(identifier)
             own=self.s.query('SELECT 1 FROM people WHERE id=?',('SELF',))

@@ -12,13 +12,16 @@ claim 字段：id、person_id、content、evidence_type、source_refs、confiden
 
 reason 可用 stable_fact、preference、boundary、correction、stable_pattern、reaction、hypothesis。单次有依据的反应可用 reaction，稳定模式至少需要两个独立 event_group，hypothesis 必须是 pending，inference 和 unknown 不能标为 high。普通问候无需晋升。旧 `claim-upsert` 仍可处理无栏位标签的结论。带七栏标签的新写入应使用 `profile-update`。迁移仍保留旧文本，缺少 statement|high 证据的旧边界标签在读取时归入未分栏。
 
+七栏的新写入只允许用于非 SELF 人物。SELF 保留 `[风格:句长]`、`[风格:标点]`、`[风格:口头禅]`、`[风格:表情]`、`[风格:幽默]` 五个标签，本地工具对写入范围做校验。SELF 旧条目照常可读、可删。个人微调的 `style_tuning` 预留在该人物的 config 作用域，后续版本再提供写入方式。
+
 ### profile-update
 
 JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。`source` 包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`。同人物聊天按内容哈希去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天返回“重复聊天，无变化”，不应用 ops，也不增加轮次或版本。
 
-- 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。content 以[七栏](profile-engine.md)之一开头，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
+- 群聊沿用 `kind: "chat"` 和 `event_group`，加上 `chat_type: "group"`，用 `messages` 数组代替 `content`。每条消息提供 `speaker` 和 `content`，重名时用可区分的发言人标识。宿主确认当前对象对应谁后，将同一个标识传给 `source.target_speaker`。未提供或无匹配消息时，工具拒绝整轮。工具只留存目标发言人的消息。每个群聊 op 的 `message_indices` 提供它引用的本轮消息在原始 `messages` 数组中的下标（从 0 开始）。工具拒绝引用其他发言人的下标，宿主负责核对结论是否准确反映引用的消息。
+- 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[七栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
 - 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时保留原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
-- 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。工具核对发言标签和引文是否一致，宿主负责确认是谁说的以及原话是否明确改变边界。
+- 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。群聊新增或更新边界时，boundary_statement 必须匹配 message_indices 选中的一条目标消息。工具核对发言标签和引文是否一致，宿主负责确认是谁说的以及原话是否明确表达边界或改变意愿。
 - 每轮最多变动 5 条。各栏限额只计 active 和 pending，总量上限 48 条，含未分栏和保留的旧结论。超限会提示先归并哪一栏，或在总量已满时提示可清理的已撤销条目。操作整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。
 
 ### profile-get 与 profile-card
@@ -26,6 +29,10 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 `profile-get` 的每条结论附加 `dimension`、独立 `event_group_count` 和 `latest_source_date`。这些字段只从已关联的来源派生，SQLite schema 保持 2。没有来源时次数为 0、日期为 null。
 
 `profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本画像卡](profile-engine.md)，失败仍返回 JSON。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。卡片的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8。卡片不读取来源正文。识别到路径前缀时，从前缀到该条结论末尾统一替换为“[路径已省略]”。路径识别偏向多遮，极少数以斜杠开头的普通用语也会被遮盖。独立导出时“本轮变化”显示“未提供”，本轮结果从 `profile-update` 的回执读取。
+
+### card-check
+
+通过 JSON stdin 传 `identifier`（当前目标代号）和 `content`（贴回的文本）。工具识别完整的 PROFILE v2.2 或 v2.3，并跳过同一复制块中的 VOICE v2.3 节。对象直接匹配不依赖本地存储。存在授权库时可只读核对已登记且无歧义的别名。JSON 成功结果的 `matched_by` 为 `identifier` 或 `alias`。错误码 `target_mismatch` 表示对象不匹配，`voice_card_only` 表示只贴了风格节，`invalid_profile_card` 表示画像卡不完整或格式有误。
 
 ## 关联删除
 

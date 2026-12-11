@@ -266,7 +266,9 @@ def validate_configuration(data):
     return data
 
 class Store:
-    def __init__(self, root, create=False):
+    def __init__(self, root, create=False, *, read_only=False):
+        if create and read_only:
+            raise Error('read-only storage cannot be created')
         self.root = private_path(root)
         self.path = self.root / 'social-reply.sqlite3'
         self.reads = 0
@@ -279,12 +281,14 @@ class Store:
             raise Error('symlink database rejected')
         existed=self.path.exists()
         try:
-            self.db = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+            target = self.path.as_uri() + '?mode=ro' if read_only else self.path
+            self.db = sqlite3.connect(target, uri=read_only, timeout=2, isolation_level=None)
             self.db.row_factory = sqlite3.Row
             if existed:validate_schema(self.db)
             self.db.execute('PRAGMA foreign_keys=ON')
-            self.db.execute('PRAGMA secure_delete=ON')
-            self.db.execute('PRAGMA journal_mode=DELETE')
+            if not read_only:
+                self.db.execute('PRAGMA secure_delete=ON')
+                self.db.execute('PRAGMA journal_mode=DELETE')
             if create and not existed:
                 self._schema()
                 os.chmod(self.path, 0o600)

@@ -178,14 +178,17 @@ class Knowledge:
 
     def purge_source(self, db, source_id):
         # Privacy deletion supersedes historical restoration; no retired snapshot may resurrect the evidence.
-        db.execute('DELETE FROM cache')
-        db.execute("INSERT INTO revisions VALUES('core',1) ON CONFLICT(scope) DO UPDATE SET value=value+1")
+        core_changed = False
         for row in db.execute('SELECT version,id,data FROM core_rules').fetchall():
             data=json.loads(row[2])
             if source_id not in data['source_refs']: continue
+            core_changed = True
             data['source_refs']=[r for r in data['source_refs'] if r!=source_id]
             if data['source_refs']: db.execute('UPDATE core_rules SET data=? WHERE version=? AND id=?',(canonical(data),row[0],row[1]))
             else: db.execute('DELETE FROM core_rules WHERE version=? AND id=?',(row[0],row[1]))
+        if core_changed:
+            db.execute('DELETE FROM cache')
+            db.execute("INSERT INTO revisions VALUES('core',1) ON CONFLICT(scope) DO UPDATE SET value=value+1")
         for row in db.execute('SELECT id,scope,data FROM extensions').fetchall():
             if source_id in json.loads(row[2])['source_refs']:
                 db.execute('DELETE FROM extension_history WHERE id=?',(row[0],));db.execute('DELETE FROM extensions WHERE id=?',(row[0],))

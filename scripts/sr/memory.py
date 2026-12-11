@@ -9,10 +9,17 @@ MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
 REASONS = {'stable_fact','preference','boundary','correction','stable_pattern','reaction','hypothesis'}
 DIMENSIONS = ('边界', '基础', '节奏', '投入', '偏好', '反应', '待核实')
+STYLE_DIMENSIONS = ('风格:句长', '风格:标点', '风格:口头禅', '风格:表情', '风格:幽默')
 DIMENSION_LIMITS = dict.fromkeys(DIMENSIONS[1:], 6)
 DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
+TRANSCRIPT_LIMIT = 2 * 1024 * 1024
+PROFILE_HEADER = '[SOCIAL-REPLY PROFILE v2.2]'
+PROFILE_HEADERS = {PROFILE_HEADER, '[SOCIAL-REPLY PROFILE v2.3]'}
+PROFILE_END = '[/SOCIAL-REPLY PROFILE]'
+VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
+VOICE_END = '[/SOCIAL-REPLY VOICE]'
 # Match the prefix first, then redact the entire remainder of the conclusion.
 LOCAL_PATH = re.compile(
     r"""
@@ -28,11 +35,22 @@ LOCAL_PATH = re.compile(
 )
 
 
-def claim_dimension(content):
+def claim_label(content):
     label, separator, _ = content.partition(']')
-    if separator and label.startswith('[') and label[1:] in DIMENSIONS:
-        return label[1:]
-    return UNCLASSIFIED
+    return label[1:] if separator and label.startswith('[') else ''
+
+
+def claim_dimension(content):
+    label = claim_label(content)
+    return label if label in DIMENSIONS else UNCLASSIFIED
+
+
+def validate_claim_scope(identifier, content):
+    label = claim_label(content)
+    if identifier == 'SELF' and label in DIMENSIONS:
+        raise Error('person field labels cannot be written to SELF')
+    if identifier != 'SELF' and label in STYLE_DIMENSIONS:
+        raise Error('style labels can only be written to SELF')
 
 
 def change_summary(changes):
@@ -47,6 +65,48 @@ class DuplicateChat(Exception):
     def __init__(self, source_id, round_number):
         self.source_id = source_id
         self.round_number = round_number
+
+
+class CardCheckError(Error):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def check_card(identifier, content, *, matches_alias=None):
+    identifier = text(identifier, 80)
+    header = None
+    in_profile = in_voice = saw_profile = saw_voice = False
+    for line in text(content, TRANSCRIPT_LIMIT).splitlines():
+        line = line.strip()
+        if in_voice:
+            if line == VOICE_END:
+                in_voice = False
+        elif in_profile:
+            if line == PROFILE_END:
+                in_profile = False
+            elif line in PROFILE_HEADERS or line == VOICE_HEADER:
+                raise CardCheckError('invalid_profile_card', 'Paste one complete profile card')
+            elif header is None and line:
+                header = line
+        elif line == VOICE_HEADER:
+            in_voice = saw_voice = True
+        elif line in PROFILE_HEADERS:
+            if saw_profile:
+                raise CardCheckError('invalid_profile_card', 'Paste one complete profile card')
+            in_profile = saw_profile = True
+    if not saw_profile and saw_voice and not in_voice:
+        raise CardCheckError('voice_card_only', 'Paste the target’s PROFILE card along with any VOICE section')
+    match = re.fullmatch(r'(?:对象|對象)[:：]\s*([^|｜]+)(?:[|｜].*)?', header or '')
+    if in_profile or in_voice or not match or not match[1].strip():
+        raise CardCheckError('invalid_profile_card', 'Paste a complete v2.2 or v2.3 profile card with an 对象 header')
+    target = text(match[1], 80)
+    if target == identifier:
+        return {'matched_by': 'identifier'}
+    if matches_alias is not None and matches_alias(identifier, target):
+        return {'matched_by': 'alias'}
+    raise CardCheckError('target_mismatch', 'The pasted profile card does not belong to the current target')
+
 
 class Memory:
     def __init__(self, store):
@@ -73,6 +133,11 @@ class Memory:
         rows = self.s.query('SELECT person_id FROM aliases WHERE alias=? ORDER BY person_id',(text(alias,80),))
         return {'matches':[r['person_id'] for r in rows], 'resolved':len(rows)==1}
 
+    def matches_card_alias(self, identifier, alias):
+        owners = self.s.query('SELECT person_id FROM aliases WHERE alias=? UNION SELECT id FROM people WHERE id=?',
+                              (alias, alias))
+        return owners == [{'person_id': identifier}]
+
     def update_aliases(self,identifier,aliases,expected):
         person_id(identifier);expected_version(expected)
         if not isinstance(aliases,list) or len(aliases)>16:raise Error('invalid aliases')
@@ -91,7 +156,7 @@ class Memory:
                 raise Error('unknown person; explicit creation required')
         if kind not in {'chat','document','feedback','transcript','legacy','video-note'} or type(sent) is not bool:
             raise Error('invalid source metadata')
-        content = text(content, 2*1024*1024)
+        content = text(content, TRANSCRIPT_LIMIT)
         digest = sha(content)
         row = self._find_source(self.s.db, identifier, kind, digest)
         if row:
@@ -114,7 +179,9 @@ class Memory:
         return source_id
 
     def claim_upsert(self, **request):
-        if claim_dimension(text(request['content'], 1000)) != UNCLASSIFIED:
+        content = text(request['content'], 1000)
+        validate_claim_scope(request['identifier'], content)
+        if claim_dimension(content) != UNCLASSIFIED:
             raise Error('use profile-update for conclusions with a field label')
         return self.claim(**request)
 
@@ -160,10 +227,11 @@ class Memory:
         evidence = []
         for ref in dict.fromkeys(source_refs):
             row = db.execute(
-                'SELECT id,person_id,sent,event_group,created_at,rowid AS insertion_order FROM sources WHERE id=?',
-                (ref,),
+                'SELECT id,event_group,created_at,rowid AS insertion_order FROM sources '
+                'WHERE id=? AND person_id=? AND sent=1',
+                (ref, identifier),
             ).fetchone()
-            if not row or row['person_id'] != identifier or not row['sent']:
+            if not row:
                 raise Error('missing, draft, or cross-person evidence')
             evidence.append(row)
         return evidence
@@ -182,13 +250,15 @@ class Memory:
 
     @staticmethod
     def _write_claim(db, identifier, claim_id, content, source_refs, evidence_type, confidence, reason, status):
+        validate_claim_scope(identifier, content)
         if claim_id is None:
             claim_id = 'C' + uuid.uuid4().hex
             db.execute('INSERT INTO claims VALUES(?,?,?,?,?,?,?,?)',
                        (claim_id, identifier, content, evidence_type, confidence, status, reason, now()))
         else:
-            db.execute('UPDATE claims SET content=?,evidence_type=?,confidence=?,status=?,reason=?,updated_at=? WHERE id=?',
-                       (content, evidence_type, confidence, status, reason, now(), claim_id))
+            db.execute('UPDATE claims SET content=?,evidence_type=?,confidence=?,status=?,reason=?,updated_at=? '
+                       'WHERE id=? AND person_id=?',
+                       (content, evidence_type, confidence, status, reason, now(), claim_id, identifier))
             db.execute('DELETE FROM claim_sources WHERE claim_id=?', (claim_id,))
         db.executemany('INSERT INTO claim_sources VALUES(?,?)', [(claim_id, ref) for ref in set(source_refs)])
         return claim_id
@@ -196,10 +266,9 @@ class Memory:
     def profile_update(self, identifier, source, ops, expected):
         person_id(identifier)
         expected_version(expected)
-        if not isinstance(source, dict) or set(source) != {'kind', 'content', 'event_group'} or source['kind'] != 'chat':
-            raise Error('profile update needs one chat source with content and event_group')
-        content = text(source['content'], 2*1024*1024)
+        content, target_statements = self._profile_chat(source)
         group = text(source['event_group'], 120)
+        group_chat = source.get('chat_type') == 'group'
         if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
             raise Error('profile ops must be a list of objects')
         if len(ops) > MAX_PROFILE_CHANGES:
@@ -218,7 +287,16 @@ class Memory:
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 changed_ids = set()
                 for op in ops:
-                    claim_ids, change, unlinked = self._profile_op(db, identifier, source_id, content, **op)
+                    statements = target_statements.values()
+                    if group_chat:
+                        op = dict(op)
+                        indices = op.pop('message_indices', None)
+                        if (not isinstance(indices, list) or not indices or
+                                any(type(index) is not int or index not in target_statements for index in indices)):
+                            raise Error('group claim message_indices must refer only to confirmed target messages')
+                        statements = [target_statements[index] for index in indices]
+                    claim_ids, change, unlinked = self._profile_op(
+                        db, identifier, source_id, statements, group_chat, **op)
                     if changed_ids.intersection(claim_ids):
                         raise Error('a claim can change only once per profile update')
                     changed_ids.update(claim_ids)
@@ -235,11 +313,44 @@ class Memory:
                 'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes),
                 'unlinked_source_ids': list(dict.fromkeys(unlinked_source_ids))}
 
-    def _profile_op(self, db, identifier, source_id, transcript, *, content, evidence_type, confidence,
+    @staticmethod
+    def _profile_chat(source):
+        if not isinstance(source, dict) or source.get('kind') != 'chat':
+            raise Error('profile update needs one chat source with event_group')
+        if source.get('chat_type') == 'group':
+            speaker = source.get('target_speaker')
+            if not isinstance(speaker, str) or not speaker.strip():
+                raise Error('confirm which group speaker is the target, then provide source.target_speaker')
+            speaker = text(speaker, 80)
+            messages = source.get('messages')
+            if set(source) != {'kind', 'chat_type', 'event_group', 'target_speaker', 'messages'} or not isinstance(messages, list):
+                raise Error('group chat source needs event_group and messages with speaker and content')
+            statements = {}
+            for index, message in enumerate(messages):
+                if not isinstance(message, dict) or set(message) != {'speaker', 'content'}:
+                    raise Error('each group message needs speaker and content')
+                if text(message['speaker'], 80) == speaker:
+                    statements[index] = text(message['content'], TRANSCRIPT_LIMIT)
+            if not statements:
+                raise Error('confirmed target_speaker must match at least one group message')
+            return text('\n'.join(f'对方：{words}' for words in statements.values()), TRANSCRIPT_LIMIT), statements
+
+        if set(source) != {'kind', 'content', 'event_group'}:
+            raise Error('single chat source needs kind, content and event_group')
+        content = text(source['content'], TRANSCRIPT_LIMIT)
+        statements = {}
+        for index, line in enumerate(content.splitlines()):
+            speaker, separator, words = line.strip().replace('：', ':', 1).partition(':')
+            if separator and speaker.strip() == '对方':
+                statements[index] = words.strip()
+        return content, statements
+
+    def _profile_op(self, db, identifier, source_id, target_statements, group_chat, *, content, evidence_type, confidence,
                     reason, claim_id=None, status='active', source_refs=None, merge_from=None, boundary_statement=None):
         content = text(content, 1000)
-        dimension = claim_dimension(content)
-        if dimension == UNCLASSIFIED or not content.partition(']')[2].strip():
+        validate_claim_scope(identifier, content)
+        dimension = claim_label(content)
+        if dimension not in (*DIMENSIONS, *STYLE_DIMENSIONS) or not content.partition(']')[2].strip():
             raise Error('profile claim must start with a field label followed by its conclusion')
         match = self._claim_by_content(db, identifier, content)
         existing = self._claim_by_id(db, identifier, claim_id) if claim_id is not None else match
@@ -255,13 +366,14 @@ class Memory:
         merged = [self._claim_by_id(db, identifier, ref) for ref in merge_from]
         if merged:
             candidates = [existing, *merged]
-            if any(claim_dimension(row['content']) != dimension or row['status'] not in {'active', 'pending'}
+            if any(claim_label(row['content']) != dimension or row['status'] not in {'active', 'pending'}
                    for row in candidates) or status not in {'active', 'pending'}:
                 raise Error('merge_from requires live claims in the same field')
             if dimension == '边界' or any(row['reason'] == 'boundary' for row in candidates):
                 raise Error('boundaries require individual corrections')
-        if existing and (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary'):
-            self._require_boundary_statement(transcript, boundary_statement, evidence_type, confidence)
+        if ((group_chat and dimension == '边界') or
+                (existing and (claim_dimension(existing['content']) == '边界' or existing['reason'] == 'boundary'))):
+            self._require_boundary_statement(target_statements, boundary_statement, evidence_type, confidence)
         if dimension == '边界' and (evidence_type != 'statement' or confidence != 'high'):
             raise Error('a boundary requires a high-confidence direct statement')
         if existing is None and status in {'corrected', 'revoked'}:
@@ -294,14 +406,11 @@ class Memory:
         return [new_id, *merge_from], change, unlinked
 
     @staticmethod
-    def _require_boundary_statement(transcript, statement, evidence_type, confidence):
+    def _require_boundary_statement(target_statements, statement, evidence_type, confidence):
         if evidence_type != 'statement' or confidence != 'high' or not isinstance(statement, str) or not statement.strip():
             raise Error('boundary changes require a direct statement of the other person’s new intent')
-        for line in transcript.splitlines():
-            speaker, separator, words = line.strip().replace('：', ':', 1).partition(':')
-            if separator and speaker.strip() == '对方' and words.strip() == statement.strip():
-                return
-        raise Error('boundary statement must match a 对方-labelled line in this chat source')
+        if statement.strip() not in target_statements:
+            raise Error('boundary statement must match the confirmed speaker or a 对方-labelled line in this chat source')
 
     @staticmethod
     def _check_profile_capacity(db, identifier):
@@ -356,7 +465,8 @@ class Memory:
         refs = self.s.query(
             'SELECT cs.claim_id,cs.source_id,s.event_group,s.created_at FROM claim_sources cs '
             'JOIN claims c ON c.id=cs.claim_id JOIN sources s ON s.id=cs.source_id '
-            'WHERE c.person_id=? ORDER BY cs.claim_id,cs.source_id', (identifier,))
+            'WHERE c.person_id=? AND s.person_id=c.person_id AND s.sent=1 ORDER BY cs.claim_id,cs.source_id',
+            (identifier,))
         by_claim = {}
         for ref in refs:
             by_claim.setdefault(ref['claim_id'], []).append(ref)
@@ -381,7 +491,7 @@ class Memory:
 
     def profile_card(self, identifier):
         profile = self._read_profile(identifier, include_round=True)
-        lines = ['[SOCIAL-REPLY PROFILE v2.2]',
+        lines = [PROFILE_HEADER,
                  f"对象: {identifier} | 更新: {profile['updated_date']} | 轮次: {profile['round']}",
                  '本轮变化: 未提供']
         groups = {dimension: [] for dimension in (*DIMENSIONS, UNCLASSIFIED)}
@@ -401,7 +511,7 @@ class Memory:
         for dimension, entries in groups.items():
             if dimension != UNCLASSIFIED or entries:
                 lines.extend(['', f'[{dimension}]', *entries])
-        lines.append('[/SOCIAL-REPLY PROFILE]')
+        lines.append(PROFILE_END)
         return '\n'.join(lines)
 
     def delete_source(self, source_id, retain_anonymized=None):
@@ -413,11 +523,16 @@ class Memory:
         identifier=row[0]
         removed=[]; kept=[]
         with self.s.write('person:'+identifier if identifier else 'knowledge') as db:
-            ids=[r[0] for r in db.execute('SELECT claim_id FROM claim_sources WHERE source_id=?',(source_id,))]
+            ids = [row[0] for row in db.execute(
+                'SELECT c.id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
+                'WHERE cs.source_id=? AND c.person_id=?', (source_id, identifier))]
             db.execute('DELETE FROM sources WHERE id=?',(source_id,))
             orphans=[]
             for cid in ids:
-                remaining=db.execute('SELECT count(*) FROM claim_sources WHERE claim_id=?',(cid,)).fetchone()[0]
+                remaining = db.execute(
+                    'SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id '
+                    'WHERE cs.claim_id=? AND s.person_id=? AND s.sent=1 LIMIT 1', (cid, identifier)
+                ).fetchone()
                 if remaining:
                     kept.append(cid)
                 else:
@@ -427,6 +542,7 @@ class Memory:
                 existing=db.execute('SELECT id FROM claims WHERE person_id=? AND content=?',(identifier,retain_anonymized)).fetchone()
                 summary_id=existing[0] if existing else orphans[0]
                 if summary_id in orphans:
+                    validate_claim_scope(identifier, retain_anonymized)
                     db.execute("UPDATE claims SET content=?,evidence_type='unknown',confidence='unknown',status='pending',updated_at=? WHERE id=?",(retain_anonymized,now(),summary_id))
                 kept.append(summary_id)
             for cid in orphans:

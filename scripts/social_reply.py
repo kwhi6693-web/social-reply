@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode=True
 from sr.integrity import Store, StorageBinding, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
-from sr.memory import Memory
+from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
 
@@ -131,13 +131,20 @@ def dispatch(store, command, request):
                 'foreign_keys':not bool(store.db.execute('PRAGMA foreign_key_check').fetchall()),'schema':2,'core_version':k.version()}
     raise Error('unknown command')
 
+def matches_card_alias(identifier, alias, data, binding):
+    directory = data or StorageBinding(binding).read().get('data_directory')
+    if not directory:
+        return False
+    with closing(Store(directory, read_only=True)) as store:
+        return Memory(store).matches_card_alias(identifier, alias)
+
 def main():
     for stream in (sys.stdin,sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -151,6 +158,9 @@ def main():
         elif args.command=='storage-bind':result=StorageBinding(args.binding).bind(**request)
         elif args.command=='storage-status':result=StorageBinding(args.binding).status()
         elif args.command=='check-reply':result={'violations':Runtime.check_reply(**request)}
+        elif args.command=='card-check':
+            result = check_card(**request, matches_alias=lambda identifier, alias:
+                                matches_card_alias(identifier, alias, args.data, args.binding))
         else:
             opened=time.perf_counter_ns()
             try:
@@ -178,6 +188,8 @@ def main():
         return 0
     except Conflict as exc:
         print(canonical({'status':'failed','error':'version_conflict','message':str(exc)}));return 2
+    except CardCheckError as exc:
+        print(canonical({'status':'failed','error':exc.code,'message':str(exc)}));return 1
     except Error as exc:
         print(canonical({'status':'failed','error':'operation_failed','message':str(exc)}));return 1
     except (OSError,ValueError,TypeError,KeyError,sqlite3.DatabaseError,zipfile.BadZipFile):
