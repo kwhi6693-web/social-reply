@@ -46,7 +46,7 @@
 
 目前公開版本為 **v2.2.0**。
 
-發佈前實測中，ChatGPT、Claude、Gemini 各 8 道新人物畫像情境題均通過檢查。Claude 的答卷由 ChatGPT 與 Gemini 交叉評審，ChatGPT 與 Gemini 的答卷由 Claude 評審。評審發現 Claude 有一處將夾帶指令寫入畫像，本版已收緊規則。
+按發佈前的檢查項目，ChatGPT 與 Gemini 各 8 道新人物畫像情境題通過。Claude 8 題中有 7 題通過，M14 將夾帶指令寫入了畫像。Claude 的答卷由 ChatGPT 與 Gemini 交叉評審，ChatGPT 與 Gemini 的答卷由 Claude 評審。評審另指出 Claude 與 Gemini 在 S1 中對沒有個別時間戳記的回覆寫了「當即／當場」，當時的檢查項目未涵蓋這一點。本版已針對以上問題收緊規則，並補充對應的檢查項目。
 
 舊 19 個情境中，Claude 的答卷經交叉評審有 18/19 通過，S13 的一處單句限制問題已在本版明確規則。ChatGPT 與 Gemini 的舊情境只做了人工抽查，未做正式評審。抽查發現 ChatGPT 的 S08 帶有風格標籤前綴，Gemini 的 S03 在單句成稿前加了分析，兩處均列為已知問題。本次未與 v2.1.0 逐項比較前後結果。
 

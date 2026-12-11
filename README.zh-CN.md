@@ -46,7 +46,7 @@
 
 当前公开版本为 **v2.2.0**。
 
-发布前实测中，ChatGPT、Claude、Gemini 各 8 道新画像场景题均通过检查。Claude 的答卷由 ChatGPT 与 Gemini 交叉评审，ChatGPT 与 Gemini 的答卷由 Claude 评审。评审发现 Claude 有一处将夹带指令写入画像，本版已收紧规则。
+按发布前的检查项，ChatGPT 与 Gemini 各 8 道新画像场景题通过；Claude 8 题中 7 题通过，M14 将夹带指令写入了画像。Claude 的答卷由 ChatGPT 与 Gemini 交叉评审，ChatGPT 与 Gemini 的答卷由 Claude 评审。评审另指出 Claude 与 Gemini 在 S1 中对没有单独时间戳的回复写了“当即/当场”，当时的检查项未覆盖此点。以上问题均已在本版收紧规则，并补充了对应检查项。
 
 旧 19 个场景中，Claude 的答卷经交叉评审有 18/19 通过，S13 的一处单句约束问题已在本版明确规则。ChatGPT 与 Gemini 的旧场景只做了人工抽看，未做正式评审。抽看发现 ChatGPT 的 S08 带风格标签前缀，Gemini 的 S03 在单句成稿前加了分析，两处均列为已知问题。本次未与 v2.1.0 做逐项前后对比。
 

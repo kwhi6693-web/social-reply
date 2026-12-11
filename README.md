@@ -46,7 +46,7 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 Current public version: **v2.2.0**.
 
-In pre-release testing, ChatGPT, Claude, and Gemini each passed the checks for all eight new profile scenarios. ChatGPT and Gemini cross-reviewed Claude’s answers, and Claude reviewed the ChatGPT and Gemini answers. Reviewers found one instance of Claude putting an embedded instruction into a profile. This version tightens the rule against it.
+Under the pre-release checks, ChatGPT and Gemini each passed all eight new profile scenarios. Claude passed seven of eight and recorded an embedded instruction in the profile in M14. ChatGPT and Gemini cross-reviewed Claude’s answers, and Claude reviewed the ChatGPT and Gemini answers. Reviewers also flagged that Claude and Gemini described replies as immediate in S1 even though the messages lacked individual timestamps. The checks at the time did not cover that issue. This version tightens the rules for both issues and adds corresponding checks.
 
 For the 19 legacy scenarios, Claude passed 18 of 19 in cross-review. This version clarifies the one-sentence requirement flagged in S13. The ChatGPT and Gemini answers received manual spot checks only, with no formal review. The spot checks found two known issues. ChatGPT prefixed its S08 reply with a style label, and Gemini added analysis before its one-sentence reply in S03. This round did not include a scenario-by-scenario comparison with v2.1.0.
 
