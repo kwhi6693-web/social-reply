@@ -385,8 +385,8 @@ class ProfileStorageTests(unittest.TestCase):
         unc = '\\\\' + '\\'.join(('server', 'share', 'notes.txt'))
         slash_unc = '//' + '/'.join(('server', 'share', 'notes.txt'))
         local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, slash_unc, '../' + 'notes.txt')
-        normal = ('咖啡/奶茶', '周末/假期常回老家', '看了 A/B 两场', '这里保留 /单段',
-                  'https:' + '//example.com/notes', 'profile:' + '//example.com/notes')
+        normal = ('喜欢咖啡/奶茶', '周末/假期常回老家', '看了 A/B 两场', '回复间隔 2/4 小时',
+                  r'保留 A\B 写法')
         for field, texts in (('偏好', normal), ('反应', [f'资料在 {path}，后来移走了' for path in local_paths])):
             for first in range(0, len(texts), 5):
                 self.update(f'显示{field}条目{first}', [
@@ -430,6 +430,29 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(card.count('[路径已省略]'), len(examples))
         for prefix, _ in examples:
             self.assertIn(f'- (fact|medium) {prefix}[路径已省略] [×1', card)
+
+    def test_card_redacts_slash_after_delimiters_home_and_variables(self):
+        slash = '/'
+        examples = (
+            ('', slash + 'Private Folder/notes.txt'),
+            ('', slash + 'tmp,archive/report.txt'),
+            ('', '~' + slash + 'Documents/a.txt'),
+            ('', r'~\Desktop\a.txt'),
+            ('', '$HOME' + slash + 'notes/a.txt'),
+            ('', r'%USERPROFILE%\Desktop\a.txt'),
+            ('在 ', slash + 'tmp 里'),
+            ('括号里（', r'\single_name）后续内容'),
+            ('引号内“', '${CUSTOM_DIR}' + slash + 'subfolder/secret.txt”'),
+            ('链接 https:', '//example.com/hidden'),
+        )
+        for first in range(0, len(examples), 5):
+            self.update(f'路径前缀{first}', [
+                self.op(f'[反应] {prefix}{body}') for prefix, body in examples[first:first + 5]
+            ])
+        result = self.command('profile-card', {'identifier': 'PERSON_A'})
+        self.assertEqual(result.returncode, 0)
+        card_entries = [line.partition(' [×1')[0] for line in result.stdout.splitlines() if line.startswith('- ')]
+        self.assertCountEqual(card_entries, [f'- (fact|medium) {prefix}[路径已省略]' for prefix, _ in examples])
 
     def test_context_groups_share_claims_and_meet_budget_after_temporal_checks(self):
         self.update('示例对话', [

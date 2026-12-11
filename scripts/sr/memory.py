@@ -13,14 +13,18 @@ DIMENSION_LIMITS = dict.fromkeys(DIMENSIONS[1:], 6)
 DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
-PATH_SEGMENT = r"""[^\s/\\<>"'|,;:!?()\[\]{}，。；、：（）【】？！“”‘’]+"""
 # Match the prefix first, then redact the entire remainder of the conclusion.
 LOCAL_PATH = re.compile(
-    rf"(?:(?<![A-Za-z0-9_])(?i:file://)"
-    rf"|(?<![A-Za-z0-9_/\\])(?:[A-Za-z]:[/\\]|\\\\(?=[^\s/\\])|\.{{1,2}}/)"
-    rf"|(?<![A-Za-z0-9_:/\\])//{PATH_SEGMENT}/{PATH_SEGMENT}"
-    rf"|(?<!\S)/{PATH_SEGMENT}/{PATH_SEGMENT}).*\Z",
-    re.DOTALL,
+    r"""
+    (?:
+        (?<![A-Za-z0-9_])(?i:file://)
+      | (?<![A-Za-z0-9_/\\])(?:[A-Za-z]:[/\\]|\.{1,2}/)
+      | (?<![\w/\\])(?://|\\\\)
+      | (?:~|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|%[A-Za-z_][A-Za-z0-9_]*%)[/\\]
+      | (?<![^\s:："'“”‘’＂＇«»‹›()（）\[\]［］{}｛｝<>＜＞【】〔〕〈〉《》「」『』])[/\\]
+    ).*\Z
+    """,
+    re.VERBOSE | re.DOTALL,
 )
 
 

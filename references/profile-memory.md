@@ -25,7 +25,7 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 
 `profile-get` 的每条结论附加 `dimension`、独立 `event_group_count` 和 `latest_source_date`。这些字段只从已关联的来源派生，SQLite schema 保持 2。没有来源时次数为 0、日期为 null。
 
-`profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本画像卡](profile-engine.md)，失败仍返回 JSON。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。卡片的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8。卡片不读取来源正文。识别到本地路径前缀时，从前缀到该条结论末尾统一替换为“[路径已省略]”。独立导出时“本轮变化”显示“未提供”，本轮结果从 `profile-update` 的回执读取。
+`profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本画像卡](profile-engine.md)，失败仍返回 JSON。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。卡片的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8。卡片不读取来源正文。识别到路径前缀时，从前缀到该条结论末尾统一替换为“[路径已省略]”。路径识别偏向多遮，极少数以斜杠开头的普通用语也会被遮盖。独立导出时“本轮变化”显示“未提供”，本轮结果从 `profile-update` 的回执读取。
 
 ## 关联删除
 
