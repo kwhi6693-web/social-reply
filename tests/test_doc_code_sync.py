@@ -28,7 +28,8 @@ README_COMMAND_TABLE = re.compile(
 
 
 KB_VOLUMES = re.compile(r'(?<![\w/])(?:references/|\./)?(kb/[\w-]+(?:/[\w-]+)*\.md)\b')
-KB_CARD_HEADING = re.compile(r'^## (V[0-9]{2})(?![0-9])', re.MULTILINE)
+KB_CARD_HEADING = re.compile(r'^## (V[0-9]{2})(?= |$)', re.MULTILINE)
+KB_FENCED_BLOCK = re.compile(r'^(```|~~~).*?^\1[ \t]*$', re.MULTILINE | re.DOTALL)
 
 
 class DocCodeSyncTests(unittest.TestCase):
@@ -107,7 +108,7 @@ class DocCodeSyncTests(unittest.TestCase):
         cards = [
             (card_id, volume)
             for volume, contents in volumes.items()
-            for card_id in KB_CARD_HEADING.findall(contents)
+            for card_id in KB_CARD_HEADING.findall(KB_FENCED_BLOCK.sub('', contents))
         ]
         expected_ids = [f'V{number:02d}' for number in range(1, 40)]
         self.assertCountEqual([card_id for card_id, _ in cards], expected_ids, 'Card IDs differ')
@@ -129,6 +130,13 @@ class DocCodeSyncTests(unittest.TestCase):
     def test_knowledge_cards_reject_a_missing_card(self):
         volumes, index, rules = self.load_knowledge_card_inputs()
         self.remove_v01_from_boundary(volumes)
+        with self.assertRaisesRegex(AssertionError, 'Card IDs differ'):
+            self.assert_knowledge_cards(volumes, index, rules)
+
+    def test_knowledge_cards_ignore_example_headings(self):
+        volumes, index, rules = self.load_knowledge_card_inputs()
+        self.remove_v01_from_boundary(volumes)
+        volumes['boundary'] += '\n\n```markdown\n## V01 example only\n```\n\n## V01placeholder\n'
         with self.assertRaisesRegex(AssertionError, 'Card IDs differ'):
             self.assert_knowledge_cards(volumes, index, rules)
 
