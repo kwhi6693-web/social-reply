@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 from sr.integrity import Error, StorageBinding, Store, canonical, now
 from sr.knowledge import Knowledge
-from sr.memory import DIMENSIONS, STYLE_DIMENSIONS, Memory
+from sr.memory import DIMENSIONS, MAX_CLAIMS, STYLE_DIMENSIONS, Memory
 from sr.runtime import Runtime
 
 
@@ -94,36 +94,42 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(self.cache('PERSON_B'), cache_b)
         self.assertTrue(self.runtime.context('PERSON_B')['cache_hit'])
 
-    def test_legacy_foreign_evidence_is_hidden_and_cannot_be_inherited(self):
+    def test_legacy_foreign_or_draft_evidence_is_hidden_and_cannot_be_inherited(self):
         source_a = self.update('PERSON_A', '小林的来源')['source_id']
         self.update('PERSON_B', '阿哲说喜欢散步', self.op('[偏好] 喜欢散步'))
+        draft_b = self.memory.source('PERSON_B', 'chat', '阿哲的草稿', sent=False)['source_id']
         claim = self.memory.profile('PERSON_B')['claims'][0]
         with self.store.write('person:PERSON_B') as db:
-            db.execute('INSERT INTO claim_sources VALUES(?,?)', (claim['id'], source_a))
+            db.executemany('INSERT INTO claim_sources VALUES(?,?)',
+                           [(claim['id'], source_a), (claim['id'], draft_b)])
         for result in (self.runtime.context('PERSON_B'), self.runtime.status('PERSON_B')):
             loaded = result['profile']['claims'][0]
             self.assertEqual(loaded['source_refs'], claim['source_refs'])
             self.assertEqual(loaded['event_group_count'], 1)
-        with self.assertRaisesRegex(Error, 'cross-person evidence'):
-            self.update('PERSON_B', '尝试继承旧关联', self.op(claim['content']))
-        self.assertEqual(self.memory.profile('PERSON_B')['claims'][0], claim)
+        result = self.update('PERSON_B', '阿哲再次说喜欢散步', self.op(claim['content']))
+        loaded = self.memory.profile('PERSON_B')['claims'][0]
+        self.assertEqual(result['legacy_cleaned'], 0)
+        self.assertEqual(loaded['id'], claim['id'])
+        self.assertCountEqual(loaded['source_refs'], [*claim['source_refs'], result['source_id']])
+        self.assertEqual(loaded['event_group_count'], 2)
 
-    def seed_foreign_only_claim(self):
+    def seed_foreign_only_claims(self, contents=('[偏好] 无本人证据的旧结论',)):
         source = self.memory.source('PERSON_A', 'chat', '旧库小林的来源')['source_id']
         with self.store.write('person:PERSON_B') as db:
-            db.execute('INSERT INTO claims VALUES(?,?,?,?,?,?,?,?)',
-                       ('FOREIGN_ONLY', 'PERSON_B', '[偏好] 无本人证据的旧结论',
-                        'statement', 'high', 'active', 'preference', now()))
-            db.execute('INSERT INTO claim_sources VALUES(?,?)', ('FOREIGN_ONLY', source))
+            for index, content in enumerate(contents):
+                claim_id = f'FOREIGN_ONLY_{index}'
+                db.execute('INSERT INTO claims VALUES(?,?,?,?,?,?,?,?)',
+                           (claim_id, 'PERSON_B', content, 'statement', 'high', 'active', 'preference', now()))
+                db.execute('INSERT INTO claim_sources VALUES(?,?)', (claim_id, source))
         return source
 
     def assert_foreign_claim_deleted(self, previous_revision):
-        self.assertEqual(self.store.query('SELECT id FROM claims WHERE id=?', ('FOREIGN_ONLY',)), [])
+        self.assertEqual(self.store.query('SELECT id FROM claims WHERE id=?', ('FOREIGN_ONLY_0',)), [])
         self.assertEqual(self.revision('PERSON_B'), previous_revision + 1)
         self.assertEqual(self.cache('PERSON_B'), [])
 
     def test_source_delete_clears_hidden_foreign_only_claim_and_cache(self):
-        source = self.seed_foreign_only_claim()
+        source = self.seed_foreign_only_claims()
         for result in (self.runtime.context('PERSON_B'), self.runtime.status('PERSON_B')):
             self.assertEqual(result['profile']['claims'], [])
         self.assertNotIn('无本人证据的旧结论', self.memory.profile_card('PERSON_B'))
@@ -133,8 +139,8 @@ class IsolationTests(unittest.TestCase):
         self.assert_foreign_claim_deleted(revision)
 
     def test_person_delete_clears_foreign_only_claim_and_keeps_own_evidence(self):
-        source = self.seed_foreign_only_claim()
         self.update('PERSON_B', '阿哲自己的证据', self.op('[偏好] 喜欢散步'))
+        source = self.seed_foreign_only_claims()
         valid_claim = self.memory.profile('PERSON_B')['claims'][0]
         with self.store.write('person:PERSON_B') as db:
             db.execute('INSERT INTO claim_sources VALUES(?,?)', (valid_claim['id'], source))
@@ -144,6 +150,88 @@ class IsolationTests(unittest.TestCase):
         self.memory.delete_person('PERSON_A', self.revision('PERSON_A'))
         self.assert_foreign_claim_deleted(revision)
         self.assertEqual(self.memory.profile('PERSON_B')['claims'], [valid_claim])
+
+    def test_read_paths_hide_legacy_claims_without_deleting_them(self):
+        source = self.seed_foreign_only_claims()
+        revision = self.revision('PERSON_B')
+        self.assertEqual(self.memory.profile('PERSON_B')['claims'], [])
+        self.assertEqual(self.runtime.status('PERSON_B')['profile_capacity']['used'], 0)
+        self.assertEqual(self.runtime.context('PERSON_B')['profile']['claims'], [])
+        self.assertNotIn('无本人证据的旧结论', self.memory.profile_card('PERSON_B'))
+        self.assertEqual(self.store.query('SELECT id FROM claims WHERE person_id=?', ('PERSON_B',)),
+                         [{'id': 'FOREIGN_ONLY_0'}])
+        self.assertEqual(self.store.query('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                                          ('FOREIGN_ONLY_0',)), [{'source_id': source}])
+        self.assertEqual(self.revision('PERSON_B'), revision)
+
+    def test_hidden_preferences_do_not_consume_the_field_limit(self):
+        self.seed_foreign_only_claims([f'[偏好] 旧偏好 {index}' for index in range(6)])
+        self.assertEqual(self.runtime.status('PERSON_B')['profile_capacity']['used'], 0)
+        result = self.update('PERSON_B', '阿哲聊新偏好', self.op('[偏好] 喜欢散步'))
+        self.assertEqual(result['legacy_cleaned'], 6)
+        self.assertEqual(self.runtime.status('PERSON_B')['profile_capacity']['used'], 1)
+        self.assertEqual(self.store.query('SELECT content FROM claims WHERE person_id=?', ('PERSON_B',)),
+                         [{'content': '[偏好] 喜欢散步'}])
+
+    def test_hidden_claims_do_not_consume_the_profile_update_total_limit(self):
+        self.seed_foreign_only_claims([f'旧结论 {index}' for index in range(MAX_CLAIMS)])
+        result = self.update('PERSON_B', '阿哲的新证据', self.op('[偏好] 喜欢散步'))
+        self.assertEqual(result['legacy_cleaned'], MAX_CLAIMS)
+        self.assertEqual(self.runtime.status('PERSON_B')['profile_capacity']['used'], 1)
+
+    def test_hidden_claims_do_not_consume_the_claim_upsert_total_limit(self):
+        self.seed_foreign_only_claims([f'旧结论 {index}' for index in range(MAX_CLAIMS)])
+        source = self.memory.source('PERSON_B', 'chat', '阿哲的新证据')['source_id']
+        request = self.claim_request('PERSON_B', '喜欢散步', source)
+        result = self.command('claim-upsert', request)['result']
+        self.assertEqual(result['legacy_cleaned'], MAX_CLAIMS)
+        self.assertEqual(self.runtime.status('PERSON_B')['profile_capacity']['used'], 1)
+
+    def test_new_owned_evidence_rebuilds_a_matching_hidden_claim(self):
+        content = '[偏好] 喜欢散步'
+        self.seed_foreign_only_claims([content])
+        result = self.update('PERSON_B', '阿哲说喜欢散步', self.op(content))
+        claim = self.memory.profile('PERSON_B')['claims'][0]
+        self.assertEqual(result['legacy_cleaned'], 1)
+        self.assertNotEqual(claim['id'], 'FOREIGN_ONLY_0')
+        self.assertEqual(claim['content'], content)
+        self.assertEqual(claim['source_refs'], [result['source_id']])
+
+    def test_approved_summary_replaces_a_matching_ineligible_legacy_record(self):
+        content = '[偏好] 喜欢室外活动'
+        source = self.update('PERSON_B', '阿哲的历史记录', self.op('[偏好] 喜欢散步'))['source_id']
+        self.seed_foreign_only_claims([content])
+        # Pending legacy claims with evidence are distinct from approved source-less summaries.
+        with self.store.write('person:PERSON_B') as db:
+            db.execute("UPDATE claims SET evidence_type='unknown',confidence='unknown',status='pending' WHERE id=?",
+                       ('FOREIGN_ONLY_0',))
+        self.assertEqual(len(self.memory.profile('PERSON_B')['claims']), 1)
+        result = self.memory.delete_source(source, retain_anonymized=content)
+        summary = self.memory.profile('PERSON_B')['claims'][0]
+        self.assertEqual(result['legacy_cleaned'], 1)
+        self.assertEqual(result['claims_retained'], [summary['id']])
+        self.assertNotEqual(summary['id'], 'FOREIGN_ONLY_0')
+        self.assertEqual(summary['content'], content)
+        self.assertEqual(summary['source_refs'], [])
+        self.assertEqual(summary['status'], 'pending')
+        self.assertEqual(self.update('PERSON_B', '阿哲的新聊天')['legacy_cleaned'], 0)
+        self.assertEqual(self.memory.profile('PERSON_B')['claims'], [summary])
+
+    def test_duplicate_chat_commits_legacy_cleanup_once(self):
+        self.update('PERSON_B', '阿哲的已记录聊天')
+        self.seed_foreign_only_claims()
+        self.runtime.context('PERSON_B')
+        revision = self.revision('PERSON_B')
+        receipt = self.update('PERSON_B', '阿哲的已记录聊天')
+        self.assertTrue(receipt['duplicate'])
+        self.assertEqual(receipt['round'], 1)
+        self.assertEqual(receipt['legacy_cleaned'], 1)
+        self.assertEqual(receipt['revision'], revision + 1)
+        self.assert_foreign_claim_deleted(revision)
+        repeated = self.update('PERSON_B', '阿哲的已记录聊天')
+        self.assertEqual(repeated['legacy_cleaned'], 0)
+        self.assertEqual(repeated['revision'], revision + 1)
+        self.assertEqual(self.revision('PERSON_B'), revision + 1)
 
     def test_export_and_backup_keep_empty_cache_and_can_restore(self):
         self.update('PERSON_A', '小林喜欢散步', self.op('[偏好] 喜欢散步'))

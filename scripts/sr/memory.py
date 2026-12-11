@@ -20,6 +20,19 @@ PROFILE_HEADERS = {PROFILE_HEADER, '[SOCIAL-REPLY PROFILE v2.3]'}
 PROFILE_END = '[/SOCIAL-REPLY PROFILE]'
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
+OWNED_SOURCE_SQL = 's.person_id=c.person_id AND s.sent=1'
+OWNED_EVIDENCE_SQL = f"""
+    EXISTS (
+        SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id
+        WHERE cs.claim_id=c.id AND {OWNED_SOURCE_SQL}
+    )
+"""
+VALID_CLAIM_SQL = f"""
+    ({OWNED_EVIDENCE_SQL} OR (
+        c.evidence_type='unknown' AND c.confidence='unknown' AND c.status='pending'
+        AND NOT EXISTS (SELECT 1 FROM claim_sources cs WHERE cs.claim_id=c.id)
+    ))
+"""
 # Match the prefix first, then redact the entire remainder of the conclusion.
 LOCAL_PATH = re.compile(
     r"""
@@ -62,9 +75,8 @@ def change_summary(changes):
 class DuplicateChat(Exception):
     """Leave the write transaction without advancing its revision."""
 
-    def __init__(self, source_id, round_number):
-        self.source_id = source_id
-        self.round_number = round_number
+    def __init__(self, receipt):
+        self.receipt = receipt
 
 
 class CardCheckError(Error):
@@ -192,21 +204,24 @@ class Memory:
         if type(expected) is not int:
             raise Error('expected person revision required')
         with self.s.write('person:'+identifier,expected) as db:
+            legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
             self._validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status)
             existing = self._claim_by_content(db, identifier, content)
             if existing and preserve_existing:
-                return {'claim_id': existing['id'], 'preserved_existing': True}
+                return {'claim_id': existing['id'], 'preserved_existing': True, 'legacy_cleaned': legacy_cleaned}
             if existing and claim_id is None:
                 claim_id = existing['id']
             if claim_id:
                 previous = self._claim_by_id(db, identifier, claim_id)
                 if claim_dimension(previous['content']) == '边界':
                     raise Error('use profile-update with a direct statement to change a tagged boundary')
-            elif db.execute('SELECT count(*) FROM claims WHERE person_id=?', (identifier,)).fetchone()[0] >= MAX_CLAIMS:
+            elif db.execute(f'SELECT count(*) FROM claims c WHERE c.person_id=? AND {VALID_CLAIM_SQL}',
+                            (identifier,)).fetchone()[0] >= MAX_CLAIMS:
                 raise Error('compact profile limit reached; consolidate before adding')
             claim_id = self._write_claim(db, identifier, claim_id, content, source_refs,
                                          evidence_type, confidence, reason, status)
-        return {'claim_id':claim_id,'revision':self.s.revision('person:'+identifier)}
+        return {'claim_id':claim_id,'revision':self.s.revision('person:'+identifier),
+                'legacy_cleaned':legacy_cleaned}
 
     def _validate_claim(self, db, identifier, source_refs, evidence_type, confidence, reason, status):
         if evidence_type not in TYPES or confidence not in {'high','medium','low','unknown'} or reason not in REASONS:
@@ -238,15 +253,34 @@ class Memory:
 
     @staticmethod
     def _claim_by_content(db, identifier, content):
-        return db.execute('SELECT * FROM claims WHERE person_id=? AND content=?',
+        return db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.content=? AND {VALID_CLAIM_SQL}',
                           (identifier, content)).fetchone()
 
     @staticmethod
     def _claim_by_id(db, identifier, claim_id):
-        row = db.execute('SELECT * FROM claims WHERE person_id=? AND id=?', (identifier, claim_id)).fetchone()
+        row = db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.id=? AND {VALID_CLAIM_SQL}',
+                         (identifier, claim_id)).fetchone()
         if row is None:
             raise Error('claim does not belong to person')
         return row
+
+    @staticmethod
+    def _clean_legacy_claims(db, identifier):
+        # Check eligibility before unlinking, so a pending legacy claim cannot become an approved summary.
+        removed = db.execute(
+            f'DELETE FROM claims WHERE id IN (SELECT c.id FROM claims c '
+            f'WHERE c.person_id=? AND NOT {VALID_CLAIM_SQL})', (identifier,),
+        ).rowcount
+        unlinked = db.execute(
+            f"""
+            DELETE FROM claim_sources WHERE (claim_id,source_id) IN (
+                SELECT cs.claim_id,cs.source_id FROM claims c JOIN claim_sources cs ON cs.claim_id=c.id
+                LEFT JOIN sources s ON s.id=cs.source_id AND {OWNED_SOURCE_SQL}
+                WHERE c.person_id=? AND s.id IS NULL
+            )
+            """, (identifier,),
+        ).rowcount
+        return removed, unlinked
 
     @staticmethod
     def _write_claim(db, identifier, claim_id, content, source_refs, evidence_type, confidence, reason, status):
@@ -280,10 +314,18 @@ class Memory:
             with self.s.write('person:' + identifier, expected) as db:
                 if not db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone():
                     raise Error('unknown person; explicit creation required')
+                legacy_cleaned, legacy_unlinked = self._clean_legacy_claims(db, identifier)
                 duplicate = self._find_source(db, identifier, 'chat', digest)
                 round_number, _ = self._chat_round(db, identifier)
                 if duplicate:
-                    raise DuplicateChat(duplicate['id'], round_number)
+                    repaired = bool(legacy_cleaned or legacy_unlinked)
+                    receipt = {'source_id': duplicate['id'], 'duplicate': True, 'revision': expected + repaired,
+                               'round': round_number, 'changes': changes, 'legacy_cleaned': legacy_cleaned,
+                               'summary': '重复聊天，已清理旧数据' if repaired else '重复聊天，无变化',
+                               'unlinked_source_ids': []}
+                    if repaired:
+                        return receipt
+                    raise DuplicateChat(receipt)
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 changed_ids = set()
                 for op in ops:
@@ -306,11 +348,10 @@ class Memory:
                     unlinked_source_ids.extend(unlinked)
                 self._check_profile_capacity(db, identifier)
         except DuplicateChat as duplicate:
-            return {'source_id': duplicate.source_id, 'duplicate': True, 'revision': expected,
-                    'round': duplicate.round_number, 'changes': changes, 'summary': '重复聊天，无变化',
-                    'unlinked_source_ids': []}
+            return duplicate.receipt
         return {'source_id': source_id, 'duplicate': False, 'revision': expected + 1,
                 'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes),
+                'legacy_cleaned': legacy_cleaned,
                 'unlinked_source_ids': list(dict.fromkeys(unlinked_source_ids))}
 
     @staticmethod
@@ -391,7 +432,11 @@ class Memory:
         refs = [*(source_refs or []), source_id]
         if merged or source_refs is None:
             refs.extend(row['source_id'] for ref in [existing_id, *merge_from] if ref is not None
-                        for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (ref,)))
+                        for row in db.execute(
+                            f'SELECT cs.source_id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
+                            f'JOIN sources s ON s.id=cs.source_id WHERE cs.claim_id=? AND {OWNED_SOURCE_SQL}',
+                            (ref,),
+                        ))
         refs = list(dict.fromkeys(refs))
         unlinked = []
         if len(refs) > MAX_SOURCE_REFS:
@@ -423,7 +468,8 @@ class Memory:
     def _check_profile_capacity(db, identifier):
         counts = dict.fromkeys((*DIMENSIONS, UNCLASSIFIED), 0)
         total = revoked = 0
-        for row in db.execute('SELECT content,status FROM claims WHERE person_id=?', (identifier,)):
+        for row in db.execute(f'SELECT c.content,c.status FROM claims c WHERE c.person_id=? AND {VALID_CLAIM_SQL}',
+                              (identifier,)):
             total += 1
             revoked += row['status'] == 'revoked'
             if row['status'] in {'active', 'pending'}:
@@ -468,24 +514,16 @@ class Memory:
         if not rows:
             raise Error('unknown person')
         claims = self.s.query(
-            """
+            f"""
             SELECT c.id,c.content,c.evidence_type,c.confidence,c.status,c.reason,c.updated_at
             FROM claims c
-            WHERE c.person_id=? AND (
-                EXISTS (
-                    SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id
-                    WHERE cs.claim_id=c.id AND s.person_id=c.person_id AND s.sent=1
-                ) OR (
-                    c.evidence_type='unknown' AND c.confidence='unknown' AND c.status='pending'
-                    AND NOT EXISTS (SELECT 1 FROM claim_sources cs WHERE cs.claim_id=c.id)
-                )
-            )
+            WHERE c.person_id=? AND {VALID_CLAIM_SQL}
             ORDER BY c.id LIMIT ?
             """, (identifier, MAX_CLAIMS))
         refs = self.s.query(
             'SELECT cs.claim_id,cs.source_id,s.event_group,s.created_at FROM claim_sources cs '
             'JOIN claims c ON c.id=cs.claim_id JOIN sources s ON s.id=cs.source_id '
-            'WHERE c.person_id=? AND s.person_id=c.person_id AND s.sent=1 ORDER BY cs.claim_id,cs.source_id',
+            f'WHERE c.person_id=? AND {OWNED_SOURCE_SQL} ORDER BY cs.claim_id,cs.source_id',
             (identifier,))
         by_claim = {}
         for ref in refs:
@@ -536,10 +574,9 @@ class Memory:
 
     @staticmethod
     def _has_owned_evidence(db, claim):
+        # A claim linked to the source being removed cannot already be a source-less summary.
         return db.execute(
-            'SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id '
-            'WHERE cs.claim_id=? AND s.person_id=? AND s.sent=1 LIMIT 1',
-            (claim['id'], claim['person_id']),
+            f'SELECT 1 FROM claims c WHERE c.id=? AND {OWNED_EVIDENCE_SQL}', (claim['id'],),
         ).fetchone() is not None
 
     def _remove_unsupported_claims(self, db, orphans, current_owner):
@@ -556,6 +593,12 @@ class Memory:
         identifier=row[0]
         kept = []
         with self.s.write('person:'+identifier if identifier else 'knowledge') as db:
+            legacy_cleaned = 0
+            if identifier is not None:
+                legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
+            existing = None
+            if retain_anonymized is not None and identifier is not None:
+                existing = self._claim_by_content(db, identifier, retain_anonymized)
             affected = db.execute(
                 'SELECT c.id,c.person_id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
                 'WHERE cs.source_id=?', (source_id,),
@@ -570,19 +613,19 @@ class Memory:
                     orphans.append(claim)
             owned_orphans = [claim['id'] for claim in orphans if claim['person_id'] == identifier]
             if retain_anonymized is not None and owned_orphans:
-                existing = self._claim_by_content(db, identifier, retain_anonymized)
                 summary_id = existing['id'] if existing else owned_orphans[0]
                 if summary_id in owned_orphans:
                     validate_claim_scope(identifier, retain_anonymized)
-                    # Legacy records may still point to foreign or unsent evidence.
-                    db.execute('DELETE FROM claim_sources WHERE claim_id=?', (summary_id,))
                     db.execute("UPDATE claims SET content=?,evidence_type='unknown',confidence='unknown',status='pending',updated_at=? WHERE id=?",(retain_anonymized,now(),summary_id))
                     orphans = [claim for claim in orphans if claim['id'] != summary_id]
-                kept.append(summary_id)
+                    kept.append(summary_id)
+                elif not self._has_owned_evidence(db, existing):
+                    kept.append(summary_id)
             self._remove_unsupported_claims(db, orphans, identifier)
             from .knowledge import Knowledge
             Knowledge(self.s).purge_source(db,source_id)
         return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans],'claims_retained':kept,
+                'legacy_cleaned':legacy_cleaned,
                 'boundary':'local managed records only; external originals and platform backups are outside this operation'}
 
     def delete_person(self, identifier, expected):
