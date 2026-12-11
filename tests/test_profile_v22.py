@@ -265,6 +265,33 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(claims_by_id[old_claim]['dimension'], '未分栏')
         self.assertIn('无标签旧结论', [claim['content'] for claim in profile['claims']])
 
+    def test_temporal_boundary_protection_requires_a_verified_field_or_no_label(self):
+        source = self.memory.source('PERSON_A', 'chat', '旧聊天记录')['source_id']
+        legacy = self.command('claim-upsert', {
+            'identifier': 'PERSON_A', 'expected': self.revision(), 'source_refs': [source],
+            'content': '最近不要打电话', 'evidence_type': 'statement', 'confidence': 'high',
+            'reason': 'boundary',
+        })
+        self.assertEqual(legacy.returncode, 0)
+        unverified = '[边界] 最近不想被邀约'
+        self.memory.claim('PERSON_A', unverified, [source], 'inference', 'low', 'boundary', self.revision())
+        other_field = '[偏好] 最近想多打字'
+        self.update('对方：这周不要叫我宝宝', [
+            self.op('[边界] 这周不要叫我宝宝', evidence_type='statement', confidence='high', reason='stable_fact'),
+            self.op(other_field, reason='boundary'),
+        ])
+
+        runtime = Runtime(self.store)
+        for cache_hit in (False, True):
+            context = runtime.context('PERSON_A')
+            self.assertEqual(context['cache_hit'], cache_hit)
+            claims = {claim['content']: claim for claim in context['profile']['claims']}
+            self.assertEqual(claims[unverified]['dimension'], '未分栏')
+            self.assertNotIn('boundary_requires_explicit_change', claims[unverified]['temporal'])
+            self.assertNotIn('boundary_requires_explicit_change', claims[other_field]['temporal'])
+            self.assertTrue(claims['[边界] 这周不要叫我宝宝']['temporal']['boundary_requires_explicit_change'])
+            self.assertTrue(claims['最近不要打电话']['temporal']['boundary_requires_explicit_change'])
+
     def test_rewrite_and_merge_preserve_independent_source_associations(self):
         first = self.update('一', [self.op('[反应] 不接梗')])
         second = self.update('二', [self.op('[反应] 工作压力大时只回单字')])
@@ -348,46 +375,61 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertTrue(card.endswith('[/SOCIAL-REPLY PROFILE]\n'))
         self.assertIn('- (fact|medium) 接住了梗 [×1，最近 2025-01-02]', card)
         self.assertIn('- (statement|high) 旧条目 [×1，最近 2025-01-01]', card)
-        self.assertIn('资料在 [路径已省略]，下周再看', card)
-        for token in (str(self.root), 'source.txt', 'raw-chat-marker', '原文不应导出'):
+        self.assertIn('资料在 [路径已省略] [×1', card)
+        for token in (str(self.root), 'source.txt', '下周再看', 'raw-chat-marker', '原文不应导出'):
             self.assertNotIn(token, card)
 
-    def test_card_redacts_only_path_fragments_and_keeps_everyday_slashes(self):
+    def test_card_requires_a_path_prefix_and_keeps_everyday_slashes(self):
         posix = '/' + '/'.join(('home', 'x', 'y'))
         drive = '\\'.join(('C:', 'Users', 'a'))
         unc = '\\\\' + '\\'.join(('server', 'share', 'notes.txt'))
-        local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, '../' + 'notes.txt')
-        normal = ('咖啡/奶茶', '周末/假期常回老家', '这里保留 /单段', 'https:' + '//example.com/notes')
-        texts = [*normal, *(f'资料在 {path}，后来移走了' for path in local_paths)]
-        for first in range(0, len(texts), 5):
-            self.update(f'显示条目{first}', [self.op(f'[反应] {text}') for text in texts[first:first + 5]])
+        slash_unc = '//' + '/'.join(('server', 'share', 'notes.txt'))
+        local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, slash_unc, '../' + 'notes.txt')
+        normal = ('咖啡/奶茶', '周末/假期常回老家', '看了 A/B 两场', '这里保留 /单段',
+                  'https:' + '//example.com/notes', 'profile:' + '//example.com/notes')
+        for field, texts in (('偏好', normal), ('反应', [f'资料在 {path}，后来移走了' for path in local_paths])):
+            for first in range(0, len(texts), 5):
+                self.update(f'显示{field}条目{first}', [
+                    self.op(f'[{field}] {text}') for text in texts[first:first + 5]
+                ])
         card = self.memory.profile_card('PERSON_A')
         for text in normal:
             self.assertIn(f'{text} [×1', card)
-        self.assertEqual(card.count('资料在 [路径已省略]，后来移走了'), len(local_paths))
+        self.assertEqual(card.count('资料在 [路径已省略] [×1'), len(local_paths))
+        self.assertNotIn('后来移走了', card)
         for path in local_paths:
             self.assertNotIn(path, card)
 
-    def test_card_redacts_space_containing_paths_to_the_next_delimiter(self):
-        drive = '\\'.join(('C:', 'Users', 'My Name', 'notes.txt'))
-        unc = '\\\\' + '\\'.join(('server', 'share', 'My Docs', 'a.txt'))
-        uri = 'file:' + '///' + '/'.join(('C:', 'Some Files', 'index.txt'))
-        self.update('带空格的路径及日常描述', [
-            self.op(f'[反应] 资料在 {drive} 后来移动了'),
-            self.op(f'[反应] 备份在「{unc}」(保留说明)'),
-            self.op(f'[反应] 还有 {uri}\nNext line stays'),
-            self.op('[反应] 咖啡/奶茶'),
-            self.op('[反应] 看了 A/B 两场'),
-        ])
-        card = self.memory.profile_card('PERSON_A')
-        for token in ('Users', 'My Name', 'notes.txt', 'server', 'share', 'My Docs', 'a.txt',
-                      'Some Files', 'index.txt'):
+    def test_card_redacts_paths_to_the_end_of_the_conclusion(self):
+        drive_c = 'C:' + '\\'
+        drive_d = 'D:' + '\\'
+        uri = 'file:' + '///Users/张三/My Docs/a.txt'
+        unc = '\\\\' + r'server\share\我的文档\a.txt'
+        examples = (
+            ('路径:', drive_c + r'Users\My Name\notes.txt'),
+            ('', drive_c + r'用户\张三\聊天记录.txt'),
+            ('', drive_d + r'资料\a.txt'),
+            ('', drive_c + r'Users\My Name。tmp\notes.txt'),
+            ('', uri),
+            ('', unc),
+            ('备份：', drive_d + r'资料\a.txt'),
+            ('文件在 ', drive_c + r'Users\My Name。tmp\notes.txt'),
+            ('另有 ', uri + '\n下一行同样省略'),
+            ('副本在「', unc + '」(后续说明)'),
+        )
+        for first in range(0, len(examples), 5):
+            self.update(f'需要遮盖的路径{first}', [
+                self.op(f'[反应] {prefix}{body}') for prefix, body in examples[first:first + 5]
+            ])
+        result = self.command('profile-card', {'identifier': 'PERSON_A'})
+        self.assertEqual(result.returncode, 0)
+        card = result.stdout
+        for token in ('Users', 'My Name', 'tmp', 'notes.txt', '用户', '张三', '聊天记录.txt',
+                      '资料', 'a.txt', 'My Docs', 'server', 'share', '我的文档', '下一行同样省略', '后续说明'):
             self.assertNotIn(token, card)
-        self.assertIn('资料在 [路径已省略] 后来移动了', card)
-        self.assertIn('备份在「[路径已省略]」(保留说明)', card)
-        self.assertIn('还有 [路径已省略] Next line stays', card)
-        self.assertIn('咖啡/奶茶', card)
-        self.assertIn('看了 A/B 两场', card)
+        self.assertEqual(card.count('[路径已省略]'), len(examples))
+        for prefix, _ in examples:
+            self.assertIn(f'- (fact|medium) {prefix}[路径已省略] [×1', card)
 
     def test_context_groups_share_claims_and_meet_budget_after_temporal_checks(self):
         self.update('示例对话', [

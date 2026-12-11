@@ -4,7 +4,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from . import __version__
 from .integrity import Error, CONFIG_KEYS, canonical, sha, validate_configuration
-from .memory import DIMENSIONS, UNCLASSIFIED, Memory
+from .memory import DIMENSIONS, UNCLASSIFIED, Memory, claim_dimension
 from .knowledge import Knowledge, TOPICS
 
 CONTEXT_BUDGET = 64 * 1024
@@ -51,7 +51,8 @@ class Runtime:
                                         state='expired' if today>until else ('within_scope' if explicit else 'context_check'),
                                         needs_reconfirmation=(today>until or not explicit))
                 except (ValueError,TypeError):pass
-                if claim.get('reason') == 'boundary' or claim.get('dimension') == '边界':
+                if (claim['dimension'] == '边界' or
+                        (claim['reason'] == 'boundary' and claim_dimension(content) == UNCLASSIFIED)):
                     temporal['boundary_requires_explicit_change'] = True
                 claim['temporal']=temporal
 

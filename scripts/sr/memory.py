@@ -14,14 +14,13 @@ DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
 PATH_SEGMENT = r"""[^\s/\\<>"'|,;:!?()\[\]{}，。；、：（）【】？！“”‘’]+"""
-PATH_TAIL = rf"{PATH_SEGMENT}(?:[/\\]{PATH_SEGMENT})*[/\\]?"
-HAN = r"\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ffff\U00030000-\U000323af"
-WINDOWS_PATH_TAIL = rf"""[^{HAN}\r\n"'()<>\[\]{{}}（）【】［］｛｝「」『』《》〈〉“”‘’，。；、：？！]*(?<![ \t])"""
+# Match the prefix first, then redact the entire remainder of the conclusion.
 LOCAL_PATH = re.compile(
-    rf"(?:(?i:file://)"
-    rf"|(?<![A-Za-z0-9:/\\])(?:[A-Za-z]:[/\\]|(?:\\\\|//){PATH_SEGMENT}[/\\])){WINDOWS_PATH_TAIL}"
-    rf"|(?:(?<![A-Za-z0-9:/\\])\.{{1,2}}[/\\]{PATH_TAIL}"
-    rf"|(?<!\S)/{PATH_SEGMENT}/{PATH_TAIL})(?<!\.)"
+    rf"(?:(?<![A-Za-z0-9_])(?i:file://)"
+    rf"|(?<![A-Za-z0-9_/\\])(?:[A-Za-z]:[/\\]|\\\\(?=[^\s/\\])|\.{{1,2}}/)"
+    rf"|(?<![A-Za-z0-9_:/\\])//{PATH_SEGMENT}/{PATH_SEGMENT}"
+    rf"|(?<!\S)/{PATH_SEGMENT}/{PATH_SEGMENT}).*\Z",
+    re.DOTALL,
 )
 
 
