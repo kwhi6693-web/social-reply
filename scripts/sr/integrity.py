@@ -266,7 +266,9 @@ def validate_configuration(data):
     return data
 
 class Store:
-    def __init__(self, root, create=False):
+    def __init__(self, root, create=False, *, read_only=False):
+        if create and read_only:
+            raise Error('read-only storage cannot be created')
         self.root = private_path(root)
         self.path = self.root / 'social-reply.sqlite3'
         self.reads = 0
@@ -279,12 +281,14 @@ class Store:
             raise Error('symlink database rejected')
         existed=self.path.exists()
         try:
-            self.db = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+            target = self.path.as_uri() + '?mode=ro' if read_only else self.path
+            self.db = sqlite3.connect(target, uri=read_only, timeout=2, isolation_level=None)
             self.db.row_factory = sqlite3.Row
             if existed:validate_schema(self.db)
             self.db.execute('PRAGMA foreign_keys=ON')
-            self.db.execute('PRAGMA secure_delete=ON')
-            self.db.execute('PRAGMA journal_mode=DELETE')
+            if not read_only:
+                self.db.execute('PRAGMA secure_delete=ON')
+                self.db.execute('PRAGMA journal_mode=DELETE')
             if create and not existed:
                 self._schema()
                 os.chmod(self.path, 0o600)
@@ -363,19 +367,21 @@ class Store:
             if expected is not None and self.revision(scope) != expected:
                 raise Conflict('version changed; reread and merge')
             yield self.db
-            self.db.execute('INSERT INTO revisions VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET value=value+1', (scope,))
-            affected = scope.split(':', 1)[-1]
-            if scope.startswith(('person:','config:','extension:')) and affected != 'global':
-                self.db.execute('DELETE FROM cache WHERE person_id=?', (affected,))
-            elif scope in {'core','config:global','extension:global'}:
-                self.db.execute('DELETE FROM cache')
-            if affected == 'SELF':
-                self.db.execute('DELETE FROM cache')
+            self.advance_revision(scope)
             self.db.execute('COMMIT')
         except Exception:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
             raise
+
+    def advance_revision(self, scope):
+        """Record another affected scope inside the active write transaction."""
+        self.db.execute('INSERT INTO revisions VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET value=value+1', (scope,))
+        affected = scope.split(':', 1)[-1]
+        if affected == 'SELF' or scope in {'core', 'config:global', 'extension:global'}:
+            self.db.execute('DELETE FROM cache')
+        elif scope.startswith(('person:', 'config:', 'extension:')) and affected != 'global':
+            self.db.execute('DELETE FROM cache WHERE person_id=?', (affected,))
 
     def get_config(self, scope):
         rows = self.query('SELECT data FROM config WHERE scope=?', (scope,))
@@ -421,6 +427,9 @@ class Store:
         try:
             with contextlib.closing(sqlite3.connect(temporary)) as copy:
                 self.db.backup(copy)
+                copy.execute('PRAGMA secure_delete=ON')
+                with copy:
+                    copy.execute('DELETE FROM cache')
                 if copy.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise Error('export integrity failure')
             os.chmod(temporary, 0o600)
