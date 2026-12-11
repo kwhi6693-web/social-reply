@@ -46,7 +46,11 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 Current public version: **v2.2.0**.
 
-In the pre-release App test, ChatGPT, Claude, and Gemini each completed the eight new profile scenarios and passed the overall check. ChatGPT and Gemini cross-reviewed the Claude answers and flagged one instance of an embedded instruction appearing in the profile and one single-sentence violation. The v2.2.0 rules address both. The 19 legacy scenarios showed no behavior regression. One single-sentence issue in Claude’s S13 reply was also addressed in the rules. The final rule revisions have not undergone a full App retest.
+In pre-release testing, ChatGPT, Claude, and Gemini each passed the checks for all eight new profile scenarios. ChatGPT and Gemini cross-reviewed Claude’s answers, and Claude reviewed the ChatGPT and Gemini answers. Reviewers found one instance of Claude putting an embedded instruction into a profile. This version tightens the rule against it.
+
+For the 19 legacy scenarios, Claude passed 18 of 19 in cross-review. This version clarifies the one-sentence requirement flagged in S13. The ChatGPT and Gemini answers received manual spot checks only, with no formal review. The spot checks found two known issues. ChatGPT prefixed its S08 reply with a style label, and Gemini added analysis before its one-sentence reply in S03. This round did not include a scenario-by-scenario comparison with v2.1.0.
+
+The revised rules have not yet been fully retested in the three apps.
 
 Historical validation for v2.0.2 included 52 offline tool-entry calls and 58 fully recorded tool-entry calls in anonymous acceptance work on ChatGPT Work. The repository runs a local unit test suite in CI. A v2.1.0 knowledge-base pilot was compared with the previous version on 19 anonymous scenarios across the same three Apps.
 
