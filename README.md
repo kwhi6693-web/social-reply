@@ -5,7 +5,7 @@
 > Express what you mean. Send a reply that sounds like you.
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.1.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.2.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,11 +44,19 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 ## 🧪 Validation and compatibility
 
-Current public version: **v2.1.0**. The stable release designation does not expand the validation scope below. Existing evidence includes the full local unit test suite (see CI for the current count), 52 offline tool-entry calls, and 58 fully recorded tool-entry calls in anonymous acceptance work on a real ChatGPT Work host. These are different kinds of evidence, not an equivalent number of model-reply tests. v2.1.0 replaces the knowledge base, so reply behavior changes; the records above come from v2.0.2. A pilot version of the new knowledge base was compared against the old one on 19 anonymous scenarios in ChatGPT, Claude, and Gemini; the complete 39-card version has not yet been retested on a real host.
+Current public version: **v2.2.0**.
+
+Under the pre-release checks, ChatGPT and Gemini each passed all eight new profile scenarios. Claude passed seven of eight and recorded an embedded instruction in the profile in M14. ChatGPT and Gemini cross-reviewed Claude’s answers, and Claude reviewed the ChatGPT and Gemini answers. Reviewers also flagged that Claude and Gemini described replies as immediate in S1 even though the messages lacked individual timestamps. The checks at the time did not cover that issue. This version tightens the rules for both issues and adds corresponding checks.
+
+For the 19 legacy scenarios, Claude passed 18 of 19 in cross-review. This version clarifies the one-sentence requirement flagged in S13. The ChatGPT and Gemini answers received manual spot checks only, with no formal review. The spot checks found two known issues. ChatGPT prefixed its S08 reply with a style label, and Gemini added analysis before its one-sentence reply in S03. This round did not include a scenario-by-scenario comparison with v2.1.0.
+
+The revised rules have not yet been fully retested in the three apps.
+
+Historical validation for v2.0.2 included 52 offline tool-entry calls and 58 fully recorded tool-entry calls in anonymous acceptance work on ChatGPT Work. The repository runs a local unit test suite in CI. A v2.1.0 knowledge-base pilot was compared with the previous version on 19 anonymous scenarios across the same three Apps.
 
 On an already installed host, bounded reply samples, anonymous profile reads and memory correction, custom rules, core theory, and extension switches have been exercised. Automatic selection has limited sample evidence; it does not establish that every message triggers the Skill or loads a particular version.
 
-**Still unverified:** first ZIP installation in an independent clean host, complete version binding for automatic body loading, actual model token usage and first-effective-reply/full-generation latency, long-term cross-device persistence, and real host installation and interaction on each operating system. The local Python tools pass CI on Linux, macOS, and Windows, and the v2.1.0 release package includes these cross-platform fixes. The CI badge shows the repository's real workflow status; a workflow file alone does not prove that CI ran successfully.
+**Still unverified:** first ZIP installation in an independent clean host, complete version binding for automatic body loading, actual model token usage and first-effective-reply/full-generation latency, long-term cross-device persistence, and real host installation and interaction on each operating system. The local Python tools pass CI on Linux, macOS, and Windows, with cross-platform fixes first shipped in v2.1.0. The CI badge shows the repository's real workflow status; a workflow file alone does not prove that CI ran successfully.
 
 Text replies require a model host supporting Agent Skills; screenshots require vision. Private data tools require Python 3.10+ and authorized file access. Tools manage data; the host model generates replies. Local preparation speed is not model generation speed.
 
@@ -66,7 +74,7 @@ Anonymous examples do not require a relationship stage. The first execution must
 
 ## 📦 Installation and data packages
 
-Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.1.0). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
+Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.0). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
 
 It is designed for agents that support the Agent Skills open standard (see [agentskills.io](https://agentskills.io) for the standard and client list; not every listed agent has been tested, see “Validation and compatibility” above). Ordinary replies only need the host to load the skill; the local data tools also require a host that allows running Python 3.10+ and accessing the directory you authorize. To install, import the ZIP with your agent’s install or upload skill feature, or place the social-reply folder from the release in its skills directory, then reload. The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
 
