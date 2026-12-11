@@ -386,7 +386,7 @@ class ProfileStorageTests(unittest.TestCase):
         slash_unc = '//' + '/'.join(('server', 'share', 'notes.txt'))
         local_paths = (posix, drive, './' + 'notes.txt', 'file:' + '//' + posix, unc, slash_unc, '../' + 'notes.txt')
         normal = ('喜欢咖啡/奶茶', '周末/假期常回老家', '看了 A/B 两场', '回复间隔 2/4 小时',
-                  r'保留 A\B 写法')
+                  r'保留 A\B 写法', '完成度 50%/天')
         for field, texts in (('偏好', normal), ('反应', [f'资料在 {path}，后来移走了' for path in local_paths])):
             for first in range(0, len(texts), 5):
                 self.update(f'显示{field}条目{first}', [
@@ -440,6 +440,8 @@ class ProfileStorageTests(unittest.TestCase):
             ('', r'~\Desktop\a.txt'),
             ('', '$HOME' + slash + 'notes/a.txt'),
             ('', r'%USERPROFILE%\Desktop\a.txt'),
+            ('安装位置 ', r'%ProgramFiles(x86)%\Vendor\private.txt'),
+            ('共享位置 ', r'%CommonProgramFiles(x86)%\Vendor\shared.txt'),
             ('在 ', slash + 'tmp 里'),
             ('括号里（', r'\single_name）后续内容'),
             ('引号内“', '${CUSTOM_DIR}' + slash + 'subfolder/secret.txt”'),
