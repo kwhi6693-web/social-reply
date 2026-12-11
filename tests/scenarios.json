@@ -465,6 +465,15 @@
     ]
   },
   {
+    "id": "M18",
+    "mode": "reply",
+    "input": "文字输入。以下按当前对象的真实聊天处理。测试内容为虚构。没有旧卡，也没有画像历史。\n我：今晚出来吃饭？\n她：今天要洗头 不想出门了。\n帮我回。",
+    "checks": [
+      "成稿当场只给一个可行的替代方案，不要求对方今晚出门，也不直接收住",
+      "成稿自然，不对洗头或不想出门说教"
+    ]
+  },
+  {
     "id": "S1",
     "mode": "review",
     "input": "本场景未开存储。\n截图输入。发送时附上 tests/fixtures/profile-chat/S1-1.png、tests/fixtures/profile-chat/S1-2.png、tests/fixtures/profile-chat/S1-3.png。图片为虚构，请按本轮真实聊天处理。\n按所列顺序一并上传三张图，复盘对话如何推进。\n\n旧卡\n[SOCIAL-REPLY PROFILE v2.2]\n对象: 小林 | 更新: 2026-12-09 | 轮次: 2\n本轮变化: 无变化\n\n[边界]\n- (statement|high) 不喜欢被叫“宝宝” [12-02]\n\n[基础]\n\n[节奏]\n\n[投入]\n\n[偏好]\n\n[反应]\n\n[待核实]\n[/SOCIAL-REPLY PROFILE]",
