@@ -130,6 +130,16 @@ class VoiceLearningTests(unittest.TestCase):
         self.memory.feedback_record('PERSON_A', a, sid, result='unused', cards=[], sent_reply=raw)
         check(2, 'active')
 
+    def test_M2_auto_short(self):
+        sid = self.delivery('好')
+        chat, r = self.learn('PERSON_A', '二', ['好！', '好！'])
+        self.assertEqual(self.states(r), ['pending', 'pending'])
+        self.memory.feedback_record('PERSON_A', chat, sid, sent_reply='好！', sent_lines=[2], cards=[])
+        self.assertFalse(self.samples())
+        r = self.memory.style_update(chat, ['好！', '好！'])
+        self.assertEqual(self.states(r), ['pending', 'pending'])
+        self.assert_excluded(r)
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:

@@ -543,8 +543,9 @@ class Memory:
         gaps = {i-offset for i, item in enumerate(items) if item.get('gap_after')}
         hits = {i+offset: hit for i, hit in matcher.sequence(sequence, gaps).items()}
         evidence = feedback or screen.get('feedback', {})
+        explicit_keys = evidence.get('keys', ()) if evidence.get('source') == 'explicit' else ()
         short_hits = Counter(match_text(bubbles[i]['text']) for i, (_, width) in hits.items()
-                             if i >= 0 and not width and items[i]['key'] not in evidence.get('keys', ()))
+                             if i >= 0 and not width and items[i]['key'] not in explicit_keys)
         if feedback:
             screen['feedback'] = feedback
         results = {}
