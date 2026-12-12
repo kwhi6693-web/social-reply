@@ -384,6 +384,9 @@ class VoiceLearningTests(unittest.TestCase):
         _, r = self.learn('PERSON_A', '二', [sent + '我先去超市买点饮料和吃的再顺路去书店接你回家之后一起吃晚饭吧'])
         self.assertEqual(self.states(r), ['edited'])
         self.assertNotIn(sent, canonical(self.samples()))
+        self.assertEqual([(m['kind'], m['text']) for row in self.samples()
+                          for m in json.loads(row['content'])['messages']],
+                         [('edited', '我先去超市买点饮料和吃的再顺路去书店接你回家之后一起吃晚饭吧')])
 
     def test_A35_short_duplicate_without_feedback_is_ambiguous(self):
         self.delivery('嗯')
@@ -427,6 +430,7 @@ class VoiceLearningTests(unittest.TestCase):
         _, r = self.learn('PERSON_A', '二', ['我们周末去看电影我们周末去看电影'])
         self.assertFalse(self.samples())
         self.assertNotEqual(self.states(r), ['self'])
+        self.assertEqual(self.states(r), ['pending'])
 
     def test_A38_edited_overlap_uses_original_delivery(self):
         sid = self.delivery('明天一起去散步')
@@ -580,6 +584,9 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(receipt['samples'], dict(chats=0, messages=0))
         self.assertFalse(receipt['show_notice'])
         self.assertTrue(all(s.startswith('ai-') for s in self.states(receipt)))
+        self.assertEqual(len(receipt['messages']), len(words))
+        self.assertEqual(self.states(receipt), ['ai-confirmed'] * 3 + ['ai-inferred'] +
+                         ['ai-confirmed'] * 4 + ['ai-inferred'] * 2)
         sample = json.loads(self.samples()[0]['content'])
         self.assertEqual([m['text'] for m in sample['messages']], ['？！'])
 
@@ -676,6 +683,9 @@ class VoiceLearningTests(unittest.TestCase):
                                     sent_reply='看电影顺便带上我的新相机和三脚架还有背包')
         self.assertNotIn('看电影', canonical(self.samples()))
         self.assertIn('顺便带上', canonical(self.samples()))
+        self.assertEqual([(m['kind'], m['text']) for row in self.samples()
+                          for m in json.loads(row['content'])['messages']],
+                         [('edited', '顺便带上我的新相机和三脚架还有背包')])
 
     def test_R01_R02_R03_R04_R05_R06(self):
         self.delivery(*['，，'.join(['重复'] * n) for n in [32, 33, 100, 200, 300, 400]])
