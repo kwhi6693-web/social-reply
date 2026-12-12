@@ -77,6 +77,21 @@ class VoiceLearningTests(unittest.TestCase):
             self.doCleanups()
             self.setUp()
 
+    def test_H2_delete_home(self):
+        own = [dict(speaker='我', text=w, id=w) for w in '甲乙丙丁戊']
+        first = self.save('PERSON_A', 'A', own[:4])
+        wide = self.save('PERSON_A', 'B', own)
+        ops = [dict(content='[风格:句长] 短句')]
+        self.memory.style_update(wide, list('甲乙丙丁戊'), ops=ops)
+        self.memory.delete_source(first)
+        before = self.samples()
+        self.assertEqual(self.voice()['samples'], dict(chats=2, messages=5))
+        self.assertEqual(self.voice()['global'], {'length': '短句'})
+        self.memory.style_update(wide, list('甲乙丙丁戊'), ops=ops)
+        self.assertEqual(before, self.samples())
+        self.memory.delete_source(wide)
+        self.assertFalse(self.samples())
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:

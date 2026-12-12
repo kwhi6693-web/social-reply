@@ -891,7 +891,7 @@ class Memory:
             outcome, message = results[i]
             item = items[i]
             sid = seen.get(item['key'])
-            if sid and samples[sid]['chat_source_id'] != source:
+            if sid and (samples[sid]['chat_source_id'] != source or item.get('home', token) != token):
                 outcome['duplicate'] = True
                 if outcome['state'] in ('self', 'edited'):
                     evidence.add(sid)
@@ -899,7 +899,10 @@ class Memory:
             if not message:
                 continue
             home = item.get('home', token)
-            target = screens.sources.get(home, source)
+            target = screens.sources.get(home)
+            if target is None:
+                # Never manufacture a new event for an orphaned crop.
+                continue
             line = i
             if target != source:
                 line = next(j for j, original in enumerate(screens.get(home)['items'])
@@ -1829,12 +1832,45 @@ class Memory:
                     removed.extend(claims)
         return general, rebuilt, removed
 
-    @staticmethod
-    def _delete_style_samples(db, chat_source_ids):
-        return db.executemany(
-            "DELETE FROM sources WHERE COALESCE(person_id,'')='SELF' AND kind='style-sample' AND digest=?",
-            ((sha(source_id),) for source_id in chat_source_ids),
-        ).rowcount
+    def _detach_chat_samples(self, db, owner, source, deleting_person=False):
+        """Keep each surviving instance on a live crop with its original event."""
+        affected = [(sid, sample) for sid, sample in self._style_samples(db).items()
+                    if sample['person_id'] == owner and
+                    (deleting_person or sample['chat_source_id'] == source)]
+        if not affected:
+            return 0
+        live = {}
+        if not deleting_person:
+            mac = scoped_mac(db, owner)
+            screens = self._origins(db, owner)
+            for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' AND id<>? "
+                                  "AND sent=1 AND NOT EXISTS (SELECT 1 FROM sources f WHERE "
+                                  "f.kind='style-off-fingerprint' AND f.event_group=sources.id) ORDER BY id",
+                                  (owner, source)):
+                screen = screens.get(mac('chat/' + row[0]), {})
+                for line, item in enumerate(screen.get('items', ())):
+                    if not item.get('ambiguous'):
+                        live.setdefault(item['key'], (row[0], line))
+        for sid, sample in affected:
+            groups = {}
+            for message in sample['messages']:
+                location = live.get(message.get('instance'))
+                if location:
+                    target, line = location
+                    groups.setdefault(target, []).append(dict(message, line=line))
+            if not groups:
+                db.execute('DELETE FROM sources WHERE id=?', (sid,))
+                continue
+            for index, (target, messages) in enumerate(groups.items()):
+                payload = canonical(dict(person_id=owner, chat_source_id=target, messages=messages))
+                if not index:
+                    db.execute('UPDATE sources SET content=? WHERE id=?', (payload, sid))
+                else:
+                    extra = self._insert_source(db, 'SELF', 'style-sample', payload, sha(uuid.uuid4().hex),
+                                                sample['event_group'])
+                    db.execute('INSERT INTO claim_sources SELECT claim_id,? FROM claim_sources WHERE source_id=?',
+                               (extra, sid))
+        return len(affected)
 
     def delete_source(self, source_id, retain_anonymized=None):
         if retain_anonymized is not None:
@@ -1859,7 +1895,7 @@ class Memory:
                 'WHERE cs.source_id=? AND c.reason<>? ORDER BY c.id', (source_id, STYLE_REASON),
             ).fetchall()
             removed_keys = self._delete_bound_feedback(db, identifier, source_id, row['event_group'])
-            derived = self._delete_style_samples(db, [source_id]) if row['kind'] == 'chat' else 0
+            derived = self._detach_chat_samples(db, identifier, source_id) if row['kind'] == 'chat' else 0
             if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
                 raise Error('source not found; nothing deleted')
             styles_removed = []
@@ -1907,9 +1943,7 @@ class Memory:
             db.execute('DELETE FROM extension_history WHERE scope=?',(identifier,))
             db.execute('DELETE FROM extensions WHERE scope=?',(identifier,))
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
-            chat_ids = [row[0] for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' ORDER BY id",
-                                                    (identifier,))]
-            derived = self._delete_style_samples(db, chat_ids)
+            derived = self._detach_chat_samples(db, identifier, None, deleting_person=True)
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
             if derived and identifier != 'SELF':
                 self._refresh_style_claims(db, self._style_samples(db))
