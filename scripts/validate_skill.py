@@ -30,6 +30,7 @@ SYNTHETIC_SCREENSHOTS = {
 
 ALLOWED = {
     "docs/design-baseline-v2.3.md",
+    "docs/plan-v2.3-style-strengthening.md",
     *SYNTHETIC_SCREENSHOTS,
     "SKILL.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "LICENSE", ".gitignore", ".gitattributes",
     ".github/workflows/validate.yml", "agents/openai.yaml",
@@ -44,7 +45,7 @@ ALLOWED = {
     "scripts/social_reply.py", "scripts/benchmark.py", "scripts/sr/__init__.py",
     "scripts/sr/integrity.py", "scripts/sr/memory.py", "scripts/sr/feedback.py", "scripts/sr/knowledge.py", "scripts/sr/runtime.py", "scripts/sr/voice.py",
     "scripts/eval_pack.py", "tests/eval_suite.json", "tests/test_eval_pack.py",
-    "tests/test_release.py", "tests/test_v2.py", "tests/test_profile_v22.py", "tests/test_isolation.py", "tests/test_feedback.py", "tests/test_voice_learning.py",
+    "tests/test_release.py", "tests/test_v2.py", "tests/test_profile_v22.py", "tests/test_isolation.py", "tests/test_feedback.py", "tests/test_voice_learning.py", "tests/test_origin_sequences.py",
     "tests/test_doc_code_sync.py", "tests/test_experience.py", "tests/scenarios.json",
 }
 PATTERNS = {
