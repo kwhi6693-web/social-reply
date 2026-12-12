@@ -39,27 +39,28 @@ class Fact:
 class OriginSequences(unittest.TestCase):
     def test_five_rules(self):
         rng = random.Random(8795886)
-        with tempfile.TemporaryDirectory() as directory:
-            self.store = Store(Path(directory).resolve() / 'private', create=True)
-            self.addCleanup(self.store.close)
-            self.memory = Memory(self.store)
-            self.memory.person(OWNER)
-            # SQLite backups isolate sequences and replay the same saved sources.
-            self.db = sqlite3.connect(':memory:', isolation_level=None)
-            self.db.row_factory = sqlite3.Row
-            self.db.execute('PRAGMA foreign_keys=ON')
-            initial = self.store.db
-            self.addCleanup(initial.close)
-            self.store.db = self.db
-            saved = sqlite3.connect(':memory:')
-            self.addCleanup(saved.close)
-            for n in range(2000):
-                with self.subTest(sequence=n):
-                    initial.backup(self.db)
-                    self.db.execute('PRAGMA reverse_unordered_selects=' + str(n % 2))
-                    self.facts, self.events, self.labels, self.order = {}, {}, {}, []
-                    self.selected, self.live, self.enabled = set(), set(), True
-                    self.run_sequence(rng, saved)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.store = Store(Path(temporary.name).resolve() / 'private', create=True)
+        self.addCleanup(self.store.close)
+        self.memory = Memory(self.store)
+        self.memory.person(OWNER)
+        # SQLite backups isolate sequences and replay the same saved sources.
+        self.db = sqlite3.connect(':memory:', isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA foreign_keys=ON')
+        initial = self.store.db
+        self.addCleanup(initial.close)
+        self.store.db = self.db
+        saved = sqlite3.connect(':memory:')
+        self.addCleanup(saved.close)
+        for n in range(2000):
+            with self.subTest(sequence=n):
+                initial.backup(self.db)
+                self.db.execute('PRAGMA reverse_unordered_selects=' + str(n % 2))
+                self.facts, self.events, self.labels, self.order = {}, {}, {}, []
+                self.selected, self.live, self.enabled = set(), set(), True
+                self.run_sequence(rng, saved)
 
     def save(self, group, facts, labels=(), anchor=None):
         bubbles = [dict(speaker='我', id=f.key, text=f.raw) for f in facts]
