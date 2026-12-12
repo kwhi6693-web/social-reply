@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import uuid
+from typing import NamedTuple, Optional
 from .integrity import (Error, voice_key, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FIELDS, STYLE_REASON, canonical, now,
                         person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
@@ -161,6 +162,14 @@ def _off_text_bodies(content):
         yield '\n'.join(block).strip()
 
 
+class InstanceLocation(NamedTuple):
+    key: Optional[str]
+    home: str
+    storage: str
+    line: Optional[int]
+    event: Optional[str]
+
+
 class OriginScreens:
     """One owner, one write transaction. Decode each relevant snapshot at most once."""
 
@@ -169,6 +178,7 @@ class OriginScreens:
         self.loaded = {}
         self.sources = {}  # keyed chat digest -> live source ID, never persisted
         self.transitions = set()
+        self.lines = {}
 
     def get(self, key, default=None):
         if key not in self.raw:
@@ -176,6 +186,28 @@ class OriginScreens:
         if key not in self.loaded:
             self.loaded[key] = json.loads(self.raw[key])
         return self.loaded[key]
+
+    def locate(self, token, line):
+        """Resolve a local line via its own screenshot, never the retry's line number."""
+        screen = self.get(token)
+        if not screen or not 0 <= line < len(screen['items']):
+            return InstanceLocation(None, token, token, line, None)
+        item = screen['items'][line]
+        key = item['key']
+        home = item.get('home', token)
+        original = self.get(home, {})
+        moved = original.get('moved', {}).get(key)
+        if moved:
+            return InstanceLocation(key, home, moved['target'], moved['line'], moved['event'])
+        if home != token:
+            if home not in self.lines:
+                self.lines[home] = {old['key']: i for i, old in enumerate(original.get('items', ()))}
+            line = self.lines[home].get(key)
+        return InstanceLocation(key, home, home, line, None)
+
+    def sample_key(self, mac, sample, message):
+        return message.get('instance') or self.locate(
+            mac('chat/' + sample['chat_source_id']), message['line']).key
 
     def related(self, signatures, event=None):
         # Exact hex tokens are only a prefilter. Both body and ID are necessary:
@@ -318,8 +350,25 @@ class Memory:
         return added
 
     def _origins(self, db, owner):
-        return OriginScreens(db.execute(
+        screens = OriginScreens(db.execute(
             "SELECT digest,content FROM sources WHERE person_id=? AND kind='style-origin' ORDER BY digest,id", (owner,)))
+        # Before matching a wider crop, index the original transcript of old
+        # line-only samples. Otherwise retry order decides which event owns them.
+        # A local line remains local until align() finds independent evidence.
+        legacy = set()
+        for row in db.execute("""SELECT content FROM sources WHERE person_id='SELF' AND kind='style-sample'
+                                  AND instr(content, '"instance":')=0"""):
+            sample = json.loads(row[0])
+            if sample['person_id'] == owner:
+                legacy.add(sample['chat_source_id'])
+        if legacy:
+            mac = scoped_mac(db, owner)
+            for row in db.execute("SELECT id,content FROM sources WHERE person_id=? AND kind='chat' "
+                                  "AND sent=1 AND digest LIKE 'bubbles:%' ORDER BY created_at,id", (owner,)):
+                if row['id'] in legacy and mac('chat/' + row['id']) not in screens.raw:
+                    self._remember_screen(db, owner, row['id'], json.loads(row['content'])['bubbles'],
+                                          screens, legacy=True)
+        return screens
 
     def _remember_screen(self, db, owner, source, bubbles, screens, legacy=False):
         mac = scoped_mac(db, owner)
@@ -378,6 +427,7 @@ class Memory:
             elif candidates[i] and not item.get('ambiguous'):
                 previous = prior[next(iter(candidates[i]))]
                 item['key'] = previous['key']
+                item['aligned'] = True
                 item['stable'] = item['stable'] or previous['stable']
                 for field in ('home', 'reply', *ORIGIN_FIELDS):
                     if field in previous:
@@ -475,11 +525,9 @@ class Memory:
                 # when another suggestion is delivered before the next crop.
                 if replay:
                     continue
-                # A prefix followed by a modified continuation cannot be
-                # released as an independent self message under a newer anchor.
-                left = joined[:-len(match_text(bubbles[j]['text']))]
-                mixed = matcher.overlaps_tail(left, joined[len(left):])
-                partial = any(joined in text for text, _ in matcher.candidates)
+                continuation = match_text(bubbles[j]['text'])
+                left = joined[:-len(continuation)]
+                mixed, partial = matcher.historical_fragment(left, continuation)
                 if not matcher.complete or mixed or partial:
                     for k in range(i, j+1):
                         items[k]['candidate'] = event
@@ -549,7 +597,7 @@ class Memory:
         if feedback:
             screen['feedback'] = feedback
         results = {}
-        homes = {it['home'] for it in items if it.get('home', token) != token}
+        homes = {screens.locate(token, i).storage for i in range(len(items))} - {token}
         screens.sources[token] = source
         if homes:
             for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' ORDER BY id",
@@ -607,7 +655,7 @@ class Memory:
             if value:
                 sample = dict(line=i, text=value, kind='punctuation' if state.startswith('ai-') else kind,
                               instance=item['key'])
-                if screen.get('legacy'):
+                if screen.get('legacy') and not item.get('aligned'):
                     sample.pop('instance')
             results[i] = outcome, sample
         changed = False
@@ -624,7 +672,7 @@ class Memory:
                     if updated and old_item.get('state') not in ('off', 'ai-confirmed'):
                         if old_item.get('state') in ('self', 'edited') and updated['state'] == 'pending':
                             old_item['requested'] = True
-                        for field in ('stable', *ORIGIN_FIELDS):
+                        for field in ('stable', 'aligned', *ORIGIN_FIELDS):
                             if field in updated:
                                 old_item[field] = updated[field]
             encoded = canonical(old_screen)
@@ -793,7 +841,7 @@ class Memory:
             updates[label] = (f"[{label}] {' '.join(description.split())}", refs)
         return updates
 
-    def _write_style_ops(self, db, updates, sample_ids, samples, selected):
+    def _write_style_ops(self, db, updates, sample_ids, samples, selected, screens, mac):
         existing = {claim_label(row['content']): row for row in self._style_claims(db)}
         changed = False
         for label, (content, sources) in sorted(updates.items()):
@@ -830,7 +878,7 @@ class Memory:
                     if reset:
                         support.discard(cid)
                     if msg['kind'] in ('self', 'edited') and (sid in sources or
-                            (sid in sample_ids and msg.get('instance', (sample['chat_source_id'], msg['line'])) in selected)):
+                            (sid in sample_ids and screens.sample_key(mac, sample, msg) in selected)):
                         support.add(cid)
                     if sorted(support) != msg.get('support', []):
                         msg['support'] = sorted(support)
@@ -885,16 +933,19 @@ class Memory:
             return True
         return False
 
-    def _correct_samples(self, db, owner, samples, source, results, screens):
+    def _write_samples(self, db, owner, samples, source, results, screens, selected=()):
+        """Single admission point for replacements, restorations and explicit selections."""
+        # Only admitted entries may reach either an occupied slot or a new row.
+        admitted = results if self.style_switches()['style_learning'] else {}
         mac = scoped_mac(db, owner)
-        current = screens.get(mac('chat/' + source))['items']
+        token = mac('chat/' + source)
+        current = screens.get(token)['items']
         by_key = {current[i]['key']: pair for i, pair in results.items()}
         removed = set()
         changed = False
         gained_body = False
         claims = {r['id']: mac(r['content']) for r in self._style_claims(db)}
-        token = mac('chat/' + source)
-        homes = {it['key']: it.get('home', token) for it in current}
+        homes = {it['key']: screens.locate(token, i).home for i, it in enumerate(current)}
         dirty = set()
         for sid, sample in list(samples.items()):
             if sample['person_id'] != owner:
@@ -902,11 +953,7 @@ class Memory:
             kept = []
             for msg in sample['messages']:
                 line = msg['line']
-                key = msg.get('instance')
-                if not key:
-                    screen = screens.get(mac('chat/' + sample['chat_source_id']))
-                    if screen and 0 <= line < len(screen['items']):
-                        key = screen['items'][line]['key']
+                key = screens.sample_key(mac, sample, msg)
                 if key not in by_key:
                     kept.append(msg)
                     continue
@@ -917,9 +964,17 @@ class Memory:
                     screen.setdefault('suspended', {})[key] = dict(
                         body=mac(msg['text']), claims={c: claims[c] for c in msg['support'] if c in claims})
                     dirty.add(home)
+                if replacement and not admitted:
+                    # A correction may retract a body while disabled. Never substitute
+                    # a different body, even in an already occupied punctuation slot.
+                    if (msg['kind'], msg['text']) == (replacement['kind'], replacement['text']):
+                        kept.append(msg)
+                    continue
                 if replacement:
                     gained_body |= msg['kind'] == 'punctuation' and replacement['kind'] in ('self', 'edited')
                     updated = dict(replacement, line=line, support=[])
+                    if 'instance' in msg:
+                        updated['instance'] = key
                     if msg['text'] == updated['text'] and msg['kind'] == updated['kind']:
                         updated['support'] = msg.get('support', [])
                     kept.append(updated)
@@ -933,38 +988,50 @@ class Memory:
             changed = True
             if kept:
                 sample['messages'] = kept
-                payload = {k: v for k, v in sample.items() if k != 'event_group'}
-                db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), sid))
+                self._store_sample(db, sid, sample)
             else:
                 db.execute('DELETE FROM sources WHERE id=?', (sid,))
                 del samples[sid]
                 removed.add(sid)
         # Corrections can restore a previously requested instance even if
         # there was no text row to replace (pending / short AI inference).
-        restored = [i for i, (_, message) in results.items() if message and current[i].get('requested')
-                    and current[i]['key'] in screens.transitions]
-        if restored and self.style_switches()['style_learning']:
-            saved, evidence = self._save_selected(db, owner, source, screens, samples, results, restored)
+        restored = []
+        for i, (outcome, message) in results.items():
+            key = current[i]['key']
+            home = homes[key]
+            proofs = screens.get(home).get('suspended', {})
+            if outcome['state'] in ('off', 'ai-confirmed') and key in proofs:
+                del proofs[key]
+                dirty.add(home)
+            elif i in admitted and message and current[i].get('requested') and (
+                    key in screens.transitions or key in proofs):
+                restored.append(i)
+        if restored:
+            saved, evidence = self._save_selected(db, owner, source, screens, samples, admitted, restored)
             changed |= saved
             gained_body |= bool(saved and evidence)
-            for i in restored:
-                key = current[i]['key']
-                home = homes[key]
-                prior = screens.get(home).get('suspended', {}).pop(key, None)
-                if not prior:
-                    continue
-                dirty.add(home)
-                for sid, sample in samples.items():
-                    for message in sample['messages']:
-                        if (message.get('instance') != key or message['kind'] not in ('self', 'edited')
-                                or mac(message['text']) != prior['body']):
-                            continue
-                        refs = {c for c, digest in prior['claims'].items() if claims.get(c) == digest}
-                        message['support'] = sorted(set(message['support']) | refs)
-                        self._store_sample(db, sid, sample)
-                        db.executemany('INSERT OR IGNORE INTO claim_sources VALUES(?,?)',
-                                       [(c, sid) for c in sorted(refs)])
-                        changed = True
+            # Only consume a proof after finding the actual saved body. Index
+            # by instance, since several restored lines can share one sample.
+            restored_keys = {current[i]['key'] for i in restored}
+            for sid in evidence:
+                sample = samples[sid]
+                for message in sample['messages']:
+                    key = screens.sample_key(mac, sample, message)
+                    if key not in restored_keys or message['kind'] not in ('self', 'edited'):
+                        continue
+                    home = homes[key]
+                    prior = screens.get(home).get('suspended', {}).pop(key, None)
+                    if not prior:
+                        continue
+                    dirty.add(home)
+                    changed = True
+                    if mac(message['text']) != prior['body']:
+                        continue
+                    refs = {c for c, digest in prior['claims'].items() if claims.get(c) == digest}
+                    message['support'] = sorted(set(message['support']) | refs)
+                    self._store_sample(db, sid, sample)
+                    db.executemany('INSERT OR IGNORE INTO claim_sources VALUES(?,?)',
+                                   [(c, sid) for c in sorted(refs)])
         for home in dirty:
             db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
                        (canonical(screens.get(home)), owner, home))
@@ -972,58 +1039,63 @@ class Memory:
             self._refresh_style_claims(db, samples)
         if gained_body:
             self._first_notice()
-        return changed, removed
+        saved, evidence = False, []
+        if admitted and selected:
+            saved, evidence = self._save_selected(db, owner, source, screens, samples, admitted, selected)
+        return changed, removed, saved, evidence
 
     def _save_selected(self, db, owner, source, screens, samples, results, requested):
         """Store an instance on its original chat, even when the wider crop is processed first."""
-        token = scoped_mac(db, owner)('chat/' + source)
-        items = screens.get(token)['items']
-        seen = {m['instance']: sid for sid, sample in samples.items() if sample['person_id'] == owner
-                for m in sample['messages'] if 'instance' in m}
+        mac = scoped_mac(db, owner)
+        token = mac('chat/' + source)
+        seen = {screens.sample_key(mac, sample, m): sid
+                for sid, sample in samples.items() if sample['person_id'] == owner for m in sample['messages']}
         additions, evidence = {}, set()
         for i in requested:
             outcome, message = results[i]
-            item = items[i]
-            sid = seen.get(item['key'])
-            if sid and (samples[sid]['chat_source_id'] != source or item.get('home', token) != token):
-                outcome['duplicate'] = True
+            key, home, storage, line, event = screens.locate(token, i)
+            sid = seen.get(key)
+            if sid:
+                if samples[sid]['chat_source_id'] != source or home != token:
+                    outcome['duplicate'] = True
                 if outcome['state'] in ('self', 'edited'):
                     evidence.add(sid)
                 continue
             if not message:
                 continue
-            home = item.get('home', token)
-            target = source if home == token else screens.sources.get(home)
-            if target is None:
-                # Never manufacture a new event for an orphaned crop.
+            target = source if storage == token else screens.sources.get(storage)
+            if target is None or line is None:
                 continue
-            line = i
-            if target != source:
-                line = next(j for j, original in enumerate(screens.get(home)['items'])
-                            if original['key'] == item['key'])
-            additions.setdefault(target, {})[line] = dict(message, line=line)
+            additions.setdefault((target, home, event), {})[line] = dict(message, line=line)
 
         changed = False
-        for target, entries in sorted(additions.items()):
-            digest = sha(target)
+        for (target, home, event), entries in sorted(additions.items()):
+            digest = sha(target) if event is None else sha(canonical([target, home]))
             existing = self._find_source(db, 'SELF', 'style-sample', digest)
-            old = samples[existing[0]]['messages'] if existing else []
+            sid = existing[0] if existing else None
+            if event is not None and not sid:
+                # An active sibling may already have moved with its old source
+                # digest. Rejoin it just as if confirmation preceded deletion.
+                sid = next((ref for ref, sample in samples.items()
+                            if sample['chat_source_id'] == target and sample['event_group'] == event
+                            and any(screens.locate(mac('chat/' + target), m['line']).home == home
+                                    for m in sample['messages'])), None)
+            old = samples[sid]['messages'] if sid else []
             by_line = {m['line']: m for m in old}
             for line, entry in entries.items():
                 entry['support'] = by_line.get(line, {}).get('support', [])
             by_line.update(entries)
             kept = [by_line[i] for i in sorted(by_line)]
             payload = dict(chat_source_id=target, person_id=owner, messages=kept)
-            if existing:
-                sid = existing[0]
+            if sid:
                 if kept != old:
-                    db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), sid))
                     samples[sid]['messages'] = kept
+                    self._store_sample(db, sid, samples[sid])
             else:
                 if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
                     raise Error('SELF was deleted; explicit recreation is required')
                 db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
-                group = self._owned_chat(db, owner, target)['event_group']
+                group = event if event is not None else self._owned_chat(db, owner, target)['event_group']
                 sid = self._insert_source(db, 'SELF', 'style-sample', canonical(payload), digest, group)
                 samples[sid] = dict(payload, event_group=group)
             changed |= kept != old
@@ -1071,19 +1143,20 @@ class Memory:
                 bubbles = json.loads(chat['content'])['bubbles']
                 requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
                 screens = self._origins(db, owner)
-                screen = screens.get(scoped_mac(db, owner)('chat/' + chat_source_id))
+                mac = scoped_mac(db, owner)
+                token = mac('chat/' + chat_source_id)
+                screen = screens.get(token)
                 if screen:
                     for index in requested:
                         if screen['items'][index].get('state') in ('pending', 'ai-inferred'):
                             screen['items'][index]['requested'] = True
                 results, recorded = self._classify_screen(db, owner, chat_source_id, bubbles, screens)
-                pruned, removed = self._correct_samples(db, owner, samples, chat_source_id, results, screens)
+                pruned, removed, changed, evidence = self._write_samples(
+                    db, owner, samples, chat_source_id, results, screens, requested)
                 updates = {label: (content, [ref for ref in sources if ref not in removed])
                            for label, (content, sources) in updates.items()}
                 stats = sample_stats(samples.values())
                 receipt.update(samples=stats, ready=style_ready(stats), removed_source_refs=sorted(refs & removed))
-                changed, evidence = self._save_selected(
-                    db, owner, chat_source_id, screens, samples, results, requested)
                 receipt['messages'] = [results[i][0] for i in requested]
                 refs = {m['suggestion_source_id'] for m in receipt['messages'] if 'suggestion_source_id' in m}
                 if len(refs) == 1:
@@ -1096,7 +1169,7 @@ class Memory:
                 sample_id = evidence[0]
                 claims_changed = self._write_style_ops(
                     db, updates, evidence, samples,
-                    {results[i][1].get('instance', (chat_source_id, i)) for i in requested if results[i][1]})
+                    {screens.locate(token, i).key for i in requested if results[i][1]}, screens, mac)
                 # A retry can also repair a pre-upgrade, order-dependent status.
                 before_refresh = db.total_changes
                 self._refresh_style_claims(db, samples)
@@ -1158,7 +1231,8 @@ class Memory:
         if not matches and result in USED_RESULTS:
             uncertain = [item['key'] for item in items if item.get('reply') == screen['anchor']]
         if uncertain:
-            protected = {m.get('instance') for sample in self._style_samples(db).values()
+            mac = scoped_mac(db, owner)
+            protected = {screens.sample_key(mac, sample, m) for sample in self._style_samples(db).values()
                          if sample['person_id'] == owner for m in sample['messages']}
             uncertain = [key for key in uncertain if key not in protected]
         evidence = dict(source='explicit' if explicit else 'auto', result=result, keys=keys,
@@ -1171,7 +1245,7 @@ class Memory:
         if prior == evidence:
             return False
         results, changed = self._classify_screen(db, owner, source, bubbles, screens, evidence)
-        corrected, _ = self._correct_samples(db, owner, self._style_samples(db), source, results, screens)
+        corrected, _, _, _ = self._write_samples(db, owner, self._style_samples(db), source, results, screens)
         if corrected:
             self.s.advance_revision('person:SELF')
         if changed and explicit and keys and prior and prior['source'] == 'auto':
@@ -1599,7 +1673,7 @@ class Memory:
                     results, _ = self._classify_screen(db, identifier, source_id, bubbles, screens)
                     token = scoped_mac(db, identifier)('chat/' + source_id)
                     if any(item.get('home') != token for item in screen['items']):
-                        corrected, _ = self._correct_samples(
+                        corrected, _, _, _ = self._write_samples(
                             db, identifier, self._style_samples(db), source_id, results, screens)
                         if corrected:
                             self.s.advance_revision('person:SELF')
@@ -1941,27 +2015,60 @@ class Memory:
         affected = [(sid, sample) for sid, sample in self._style_samples(db).items()
                     if sample['person_id'] == owner and
                     (deleting_person or sample['chat_source_id'] == source)]
-        if not affected:
-            return 0
+        if deleting_person:
+            db.executemany('DELETE FROM sources WHERE id=?', [(sid,) for sid, _ in affected])
+            return len(affected)
+        screens = self._origins(db, owner)
+        if not screens.raw:
+            db.executemany('DELETE FROM sources WHERE id=?', [(sid,) for sid, _ in affected])
+            return len(affected)
+        mac = scoped_mac(db, owner)
+        token = mac('chat/' + source)
+        original = screens.get(token, {})
         live = {}
-        if not deleting_person:
-            mac = scoped_mac(db, owner)
-            screens = self._origins(db, owner)
-            for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' AND id<>? "
-                                  "AND sent=1 AND NOT EXISTS (SELECT 1 FROM sources f WHERE "
-                                  "f.kind='style-off-fingerprint' AND f.event_group=sources.id) ORDER BY id",
-                                  (owner, source)):
-                screen = screens.get(mac('chat/' + row[0]), {})
-                for line, item in enumerate(screen.get('items', ())):
-                    if not item.get('ambiguous'):
-                        live.setdefault(item['key'], (row[0], line))
+        for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' AND id<>? "
+                              "AND sent=1 AND NOT EXISTS (SELECT 1 FROM sources f WHERE "
+                              "f.kind='style-off-fingerprint' AND f.event_group=sources.id) ORDER BY created_at,id",
+                              (owner, source)):
+            target = mac('chat/' + row[0])
+            for line, item in enumerate(screens.get(target, {}).get('items', ())):
+                if not item.get('ambiguous') and item.get('state') != 'off':
+                    live.setdefault(item['key'], (row[0], line))
+        # A withdrawn instance has no sample row. Move its storage binding
+        # independently, preserving the original chat event until the last crop.
+        group = self._owned_chat(db, owner, source)['event_group']
+        lost = set()
+        for i, item in enumerate(original.get('items', ())):
+            key, home, storage, _, event = screens.locate(token, i)
+            if storage != token or item.get('state') in ('ai-confirmed', 'off'):
+                continue
+            origin = screens.get(home)
+            if key in live:
+                target, line = live[key]
+                origin.setdefault('moved', {})[key] = dict(
+                    target=mac('chat/' + target), line=line, event=group if event is None else event)
+            else:
+                lost.add(key)
+                origin.get('moved', {}).pop(key, None)
+                origin.get('suspended', {}).pop(key, None)
+        if lost:
+            for _, screen in screens.related(lost):
+                for item in screen['items']:
+                    if item['key'] in lost:
+                        item.pop('requested', None)
+        for digest, screen in screens.loaded.items():
+            encoded = canonical(screen)
+            if encoded != screens.raw[digest]:
+                db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
+                           (encoded, owner, digest))
         for sid, sample in affected:
             groups = {}
             for message in sample['messages']:
-                location = live.get(message.get('instance'))
+                key = screens.sample_key(mac, sample, message)
+                location = live.get(key)
                 if location:
                     target, line = location
-                    groups.setdefault(target, []).append(dict(message, line=line))
+                    groups.setdefault(target, []).append(dict(message, line=line, instance=key))
             if not groups:
                 db.execute('DELETE FROM sources WHERE id=?', (sid,))
                 continue

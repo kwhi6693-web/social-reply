@@ -324,19 +324,34 @@ class ReplyMatcher:
             covered[start:end] = b'1' * (end-start)
         return True
 
-    def overlaps_tail(self, left, continuation):
-        """A pending prefix may be followed by an edited continuation."""
+    def historical_fragment(self, left, continuation):
+        """Return (possible continuation, exact fragment), including overlapping offsets."""
+        possible = False
         for text, _ in self.candidates:
-            if not text.startswith(left) or len(text) <= len(left):
-                continue
-            tail = text[len(left):]
-            self.budget -= len(tail) * len(continuation)
-            if self.budget < 0 or continuation.startswith(tail[0]):
-                return True
-            block = SequenceMatcher(None, tail, continuation, autojunk=False).find_longest_match()
-            if block.size >= 3 or (block.size >= 2 and block.size * 2 >= len(tail)):
-                return True
-        return False
+            offset = 0
+            while offset <= len(text) - len(left):
+                self.budget -= len(text) - offset + len(left)
+                if self.budget < 0:
+                    return True, False
+                start = text.find(left, offset)
+                if start < 0:
+                    break
+                offset = start + 1
+                end = start + len(left)
+                if end == len(text):
+                    continue
+                self.budget -= (len(text) - end) * len(continuation)
+                if self.budget < 0:
+                    return True, False
+                tail = text[end:]
+                if tail.startswith(continuation):
+                    return True, True
+                if possible or continuation[0] == tail[0]:
+                    possible = True
+                    continue
+                block = SequenceMatcher(None, tail, continuation, autojunk=False).find_longest_match()
+                possible = block.size >= 3 or (block.size >= 2 and block.size * 2 >= len(tail))
+        return possible, False
 
     def difference(self, raw, off, force=False, approved=()):
         body, positions, _ = projection(raw)
