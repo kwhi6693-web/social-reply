@@ -62,6 +62,21 @@ class VoiceLearningTests(unittest.TestCase):
     def samples(self):
         return self.store.query("SELECT id,content,event_group,sent,person_id FROM sources WHERE kind='style-sample'")
 
+    def test_H1_history(self):
+        for n, tail in enumerate(('先去看电影呀', '去先看电影呀', '看电影呀', '先去看电影吧')):
+            with self.subTest(tail=tail):
+                self.delivery('明天一起去看电影')
+                first, _ = self.learn('PERSON_A', '二', ['明天一起'])
+                self.suggest(first, '二', '吃饭吗', 2)
+                if n == 3:
+                    middle = self.chat('PERSON_A', '三', ['明天一起', '转场'])
+                    self.suggest(middle, '三', '早安', 3)
+                _, r = self.learn('PERSON_A', '四', ['明天一起', tail])
+                self.assertEqual(self.states(r), ['pending', 'pending'])
+                self.assert_excluded(r)
+            self.doCleanups()
+            self.setUp()
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:

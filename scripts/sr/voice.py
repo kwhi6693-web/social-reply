@@ -324,6 +324,20 @@ class ReplyMatcher:
             covered[start:end] = b'1' * (end-start)
         return True
 
+    def overlaps_tail(self, left, continuation):
+        """A pending prefix may be followed by an edited continuation."""
+        for text, _ in self.candidates:
+            if not text.startswith(left) or len(text) <= len(left):
+                continue
+            tail = text[len(left):]
+            self.budget -= len(tail) * len(continuation)
+            if self.budget < 0 or continuation.startswith(tail[0]):
+                return True
+            block = SequenceMatcher(None, tail, continuation, autojunk=False).find_longest_match()
+            if block.size >= 3 or (block.size >= 2 and block.size * 2 >= len(tail)):
+                return True
+        return False
+
     def difference(self, raw, off, force=False, approved=()):
         body, positions, _ = projection(raw)
         if not self.complete:

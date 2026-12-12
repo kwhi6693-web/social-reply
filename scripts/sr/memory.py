@@ -478,9 +478,7 @@ class Memory:
                 # A prefix followed by a modified continuation cannot be
                 # released as an independent self message under a newer anchor.
                 left = joined[:-len(match_text(bubbles[j]['text']))]
-                mixed = any(text.startswith(left) and len(text) > len(left)
-                            and joined.startswith(text[:len(left)+1])
-                            for text, _ in matcher.candidates)
+                mixed = matcher.overlaps_tail(left, joined[len(left):])
                 partial = any(joined in text for text, _ in matcher.candidates)
                 if not matcher.complete or mixed or partial:
                     for k in range(i, j+1):
