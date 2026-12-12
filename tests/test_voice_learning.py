@@ -166,6 +166,16 @@ class VoiceLearningTests(unittest.TestCase):
             self.doCleanups()
             self.setUp()
 
+    def test_H3_legacy_lines(self):
+        op = [dict(content='[风格:句长] 短句')]
+        self.learn('PERSON_A', 'A', list('甲乙丙'), ops=op)
+        b = self.chat('PERSON_A', 'B', ['丁', '戊'])
+        with self.store.write('person:SELF') as db:
+            db.execute("DELETE FROM sources WHERE kind='style-origin'")
+        self.memory.style_update(b, ['戊'])
+        self.memory.style_update(b, ['丁'], ops=op)
+        self.assertEqual(self.voice()['global'], {})
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:

@@ -734,9 +734,9 @@ class Memory:
 
     @staticmethod
     def _style_samples(db):
-        samples = {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
-                for row in db.execute("SELECT id,content,event_group FROM sources "
-                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY digest,id")}
+        rows = db.execute("SELECT id,content,event_group FROM sources "
+                          "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY digest,id")
+        samples = {row['id']: dict(json.loads(row['content']), event_group=row['event_group']) for row in rows}
 
         # Freeze pre-upgrade source-wide references before appending new messages.
         for sid, sample in samples.items():
@@ -830,7 +830,7 @@ class Memory:
                     if reset:
                         support.discard(cid)
                     if msg['kind'] in ('self', 'edited') and (sid in sources or
-                            (sid in sample_ids and msg.get('instance') in selected)):
+                            (sid in sample_ids and msg.get('instance', (sample['chat_source_id'], msg['line'])) in selected)):
                         support.add(cid)
                     if sorted(support) != msg.get('support', []):
                         msg['support'] = sorted(support)
@@ -1096,7 +1096,7 @@ class Memory:
                 sample_id = evidence[0]
                 claims_changed = self._write_style_ops(
                     db, updates, evidence, samples,
-                    {results[i][1].get('instance') for i in requested if results[i][1]})
+                    {results[i][1].get('instance', (chat_source_id, i)) for i in requested if results[i][1]})
                 # A retry can also repair a pre-upgrade, order-dependent status.
                 before_refresh = db.total_changes
                 self._refresh_style_claims(db, samples)
