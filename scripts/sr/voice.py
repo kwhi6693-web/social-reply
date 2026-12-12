@@ -63,6 +63,25 @@ class LegacyExclusions:
         self.mac = mac
         self.archived = {}
 
+    def embedded(self, words, separated=()):
+        """Look for whole off-period lines inside a longer delta, even after deletion.
+
+        Window hashes alone cannot establish that a substring is a whole line.
+        Exhausting the bounded search is uncertainty, never permission to sample.
+        """
+        if not self.archived:
+            return False
+        budget = 32768
+        for start in range(len(words)):
+            for end in range(start+1, len(words)+1):
+                budget -= 1
+                if budget < 0:
+                    return True
+                digest = self.mac(words[start:end])
+                if digest in self.archived and digest not in separated:
+                    return True
+        return False
+
     def excluded(self, words):
         if self.archived:
             digest = self.mac(words)
@@ -217,7 +236,8 @@ class ReplyMatcher:
     def __init__(self, records, originals, mac):
         self.mac = mac
         self.exact = {}
-        self.complete = bool(originals) and all(r['complete'] for r in records)
+        self.originals = bool(originals)
+        self.complete = self.originals and all(r['complete'] for r in records)
         self.budget = 2_000_000
         for r in records:
             for digest in [*r['runs'], r['whole']]:
@@ -275,8 +295,8 @@ class ReplyMatcher:
         return punctuation(raw, {body: variants})
 
     def _cover_fragments(self, body, covered):
-        # Whole chunks may move or come from different versions. A one-character
-        # chunk participates only in a combination, never as a character blacklist.
+        # Whole chunks can move between versions. Keep single-character
+        # deliveries tied to this reply, never to unrelated future events.
         intervals = []
         for fragment in sorted(self.fragments):
             self.budget -= len(body)
@@ -294,12 +314,17 @@ class ReplyMatcher:
                     continue
                 return False
             selected.append((start, end))
-        if len(selected) > 1:
-            for start, end in selected:
-                covered[start:end] = b'1' * (end-start)
+        # A complete single-character version plus a partial rewrite of
+        # another version has no reliable boundary (maintainer decision 10).
+        if len(selected) == 1:
+            start, end = selected[0]
+            if end-start == 1 and any(covered[:start] + covered[end:]):
+                return False
+        for start, end in selected:
+            covered[start:end] = b'1' * (end-start)
         return True
 
-    def difference(self, raw, off, force=False):
+    def difference(self, raw, off, force=False, approved=()):
         body, positions, _ = projection(raw)
         if not self.complete:
             return 'pending', None, ''
@@ -332,21 +357,107 @@ class ReplyMatcher:
             return 'pending', None, ''
         if all(covered):
             return 'ai-inferred' if len(body) < 3 else 'ai-confirmed', version, ''
+        if not any(covered) and off.embedded(normalized_words(raw)):
+            return 'pending', None, ''
         if not edited and not any(covered):
             return 'self', None, raw
         if not any(covered):
             return 'edited', version, ''
-        pieces = []
+        pieces, separated = [], set()
         for uncovered in re.finditer(b'\x00+', covered):
             a, b = uncovered.span()
             if (a and positions[a] == positions[a-1]) or (b < len(body) and positions[b] == positions[b-1]):
                 return 'pending', None, ''
             delta = raw[positions[a] if a else 0:positions[b] if b < len(body) else len(raw)].strip()
-            if delta and not off.excluded(normalized_words(delta)):
+            if not delta:
+                continue
+            words = normalized_words(delta)
+            if self.mac(delta) in approved:
                 pieces.append(delta)
+            elif off.excluded(words):
+                separated.add(self.mac(words))
+            elif off.embedded(words):
+                return 'pending', None, ''
+            else:
+                pieces.append(delta)
+        # An off line can straddle an AI match and its proposed delta.
+        # Do not trim a few characters off the line and learn the remainder.
+        if not approved and off.embedded(normalized_words(raw), separated):
+            return 'pending', None, ''
         if not pieces:
-            return 'off', version, ''
+            return 'pending', version, ''
         return 'edited', version, '\n'.join(pieces)
+
+
+def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unresolved,
+                  uncertain, has_anchor, in_reply, historical, hit, duplicate_short):
+    """Resolve one instance. Position and evidence are computed before transitions."""
+    old = item.get('state')
+    version = item.get('version')
+    body = match_text(raw)
+    prior = (old, version, raw if old == 'self' else '')
+    pending = ('pending', None, '')
+    if old in ('off', 'ai-confirmed'):
+        return prior
+    if closed and not old:
+        return 'off', None, ''
+    if item.get('ambiguous'):
+        return pending
+    if explicit == 'verbatim':
+        return 'ai-confirmed', version, ''
+    if not old and off.excluded(normalized_words(raw)):
+        return 'off', None, ''
+    if completion and completion[0] != 'pending':
+        return completion[0], completion[1], ''
+    if closed:
+        return prior
+    if completion and not explicit:
+        if old in ('self', 'edited') and not item.get('mixed'):
+            return prior
+        return pending
+    approved = item.get('approved', ()) if old == 'edited' else ()
+    if explicit == 'unused':
+        # A statement about one version cannot release a different delivery.
+        if old != 'self' and (not matcher.complete or off.embedded(normalized_words(raw))):
+            return pending
+        if len({v for _, v in matcher.candidates}) > 1:
+            others = [text for text, v in matcher.candidates if v != item.get('unused_version')]
+            for text in others:
+                matcher.budget -= len(text) * len(body)
+                if (matcher.budget < 0 or text in body or body in text or
+                        SequenceMatcher(None, text, body, autojunk=False).ratio() >= EDITED_THRESHOLD):
+                    return pending
+        return 'self', None, raw
+    if item.get('mixed'):
+        return pending
+    if explicit == 'edited':
+        if old == 'edited' and not matcher.originals:
+            return prior
+        return matcher.difference(raw, off, force=True, approved=approved)
+    if unresolved:
+        return pending
+    if old in ('self', 'edited') and not hit:
+        if old == 'edited' and matcher.complete:
+            return matcher.difference(raw, off, approved=approved)
+        return prior
+    if uncertain:
+        return pending
+    if not has_anchor:
+        return pending if off.embedded(normalized_words(raw)) else ('self', None, raw)
+    if in_reply is None or (not in_reply and old == 'pending'):
+        return pending
+    if not in_reply:
+        if historical or old == 'ai-inferred':
+            return 'ai-inferred', version, ''
+        return pending if off.embedded(normalized_words(raw)) else ('self', None, raw)
+    if hit:
+        version, width = hit
+        if not width and len(body) < 3 and duplicate_short:
+            return pending
+        return ('ai-confirmed' if len(body) >= 3 else 'ai-inferred'), version, ''
+    if old == 'ai-inferred':
+        return prior
+    return matcher.difference(raw, off)
 
 
 def verified_messages(bubbles, messages, limit):
@@ -365,16 +476,16 @@ def verified_messages(bubbles, messages, limit):
 
 
 def sample_stats(samples):
-    seen, groups = set(), set()
+    """Two independent projections of the same set of eligible instances."""
+    bodies, events = set(), set()
     for sample in samples:
+        owner = sample['person_id']
         for message in sample['messages']:
-            if message['kind'] == 'punctuation':
+            if message['kind'] not in ('self', 'edited') or not message['text'].strip():
                 continue
-            key = (sample['person_id'], normalized_words(message['text']))
-            if key not in seen:
-                seen.add(key)
-                groups.add(sample['event_group'])
-    return {'chats': len(groups), 'messages': len(seen)}
+            bodies.add((owner, normalized_words(message['text'])))
+            events.add((owner, sample['event_group']))
+    return {'chats': len(events), 'messages': len(bodies)}
 
 
 def style_ready(stats):

@@ -1,5 +1,6 @@
 """Profile & Memory: compact claims are separate from retained evidence."""
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import uuid
@@ -9,10 +10,11 @@ from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CL
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
                        USED_RESULTS, feedback_positions, card_ids, match_suggestion, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
-                    LegacyExclusions, ReplyMatcher, align, fingerprint, match_text, normalized_words,
+                    LegacyExclusions, ReplyMatcher, align, decide_origin, fingerprint, match_text, normalized_words,
                     ordered_evidence, render_voice, sample_stats, scoped_mac, select_voice, signatures,
                     style_ready, verified_messages)
 
+ORIGIN_FIELDS = ('state', 'explicit', 'version', 'candidate', 'mixed', 'approved', 'unused_version', 'requested')
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
@@ -165,6 +167,8 @@ class OriginScreens:
     def __init__(self, rows):
         self.raw = {row['digest']: row['content'] for row in rows}
         self.loaded = {}
+        self.sources = {}  # keyed chat digest -> live source ID, never persisted
+        self.transitions = set()
 
     def get(self, key, default=None):
         if key not in self.raw:
@@ -179,6 +183,7 @@ class OriginScreens:
         tokens = set(signatures)
         if event:
             tokens.add(event)
+        tokens = sorted(tokens)
         for key, raw in self.raw.items():
             if key == event or len(tokens) > 64 or any(t in raw for t in tokens):
                 yield key, self.get(key)
@@ -287,8 +292,18 @@ class Memory:
     @staticmethod
     def _insert_source(db, identifier, kind, content, digest, event_group, sent=True):
         source_id = 'S' + uuid.uuid4().hex
+        created = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        if kind in ('chat', 'suggestion'):
+            # Coarse system clocks can return the same instant for subsequent
+            # writes. Preserve delivery boundaries without SQLite row numbers.
+            previous = db.execute(
+                "SELECT max(created_at) FROM sources WHERE person_id IS ? AND kind IN ('chat','suggestion')",
+                (identifier,)).fetchone()[0]
+            if previous and previous >= created:
+                created = (datetime.fromisoformat(previous) + timedelta(microseconds=1)).isoformat(
+                    timespec='microseconds')
         db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?)',
-                   (source_id, identifier, kind, content, digest, event_group, int(sent), now()))
+                   (source_id, identifier, kind, content, digest, event_group, int(sent), created))
         return source_id
 
     def _save_fingerprints(self, db, owner, data):
@@ -304,7 +319,7 @@ class Memory:
 
     def _origins(self, db, owner):
         return OriginScreens(db.execute(
-            "SELECT digest,content FROM sources WHERE person_id=? AND kind='style-origin'", (owner,)))
+            "SELECT digest,content FROM sources WHERE person_id=? AND kind='style-origin' ORDER BY digest,id", (owner,)))
 
     def _remember_screen(self, db, owner, source, bubbles, screens, legacy=False):
         mac = scoped_mac(db, owner)
@@ -312,12 +327,14 @@ class Memory:
         if token in screens.raw:
             return screens.get(token)
         items = signatures(bubbles, mac, source)
+        for item in items:
+            item['home'] = token
         anchors = {}
-        for row in db.execute("SELECT content FROM sources WHERE person_id=? AND kind='style-fingerprint'", (owner,)):
+        for row in db.execute("SELECT content FROM sources WHERE person_id=? AND kind='style-fingerprint' ORDER BY digest,id", (owner,)):
             record = json.loads(row[0])
             if isinstance(record, dict):
                 anchors[record['anchor']] = record['round']
-        for row in db.execute("SELECT content FROM sources WHERE person_id=? AND kind='suggestion'", (owner,)):
+        for row in db.execute("SELECT content FROM sources WHERE person_id=? AND kind='suggestion' ORDER BY digest,id", (owner,)):
             data = json.loads(row[0])
             if data.get('chat_source_id'):
                 anchors[mac('chat/' + data['chat_source_id'])] = data['round']
@@ -362,7 +379,7 @@ class Memory:
                 previous = prior[next(iter(candidates[i]))]
                 item['key'] = previous['key']
                 item['stable'] = item['stable'] or previous['stable']
-                for field in ('state', 'explicit', 'reply', 'version', 'candidate'):
+                for field in ('home', 'reply', *ORIGIN_FIELDS):
                     if field in previous:
                         item[field] = previous[field]
         # Only the end of a known chat (or an aligned reply in another crop)
@@ -400,7 +417,7 @@ class Memory:
             return []
         lookup = {}
         for row in db.execute("SELECT id,content FROM sources WHERE person_id=? AND kind='chat' "
-                              "AND digest LIKE 'bubbles:%'", (owner,)):
+                              "AND digest LIKE 'bubbles:%' ORDER BY id", (owner,)):
             old = related.get(mac('chat/' + row['id']))
             if old:
                 for item, bubble in zip(old['items'], json.loads(row['content'])['bubbles']):
@@ -417,17 +434,18 @@ class Memory:
             prefix.insert(0, (key, lookup[key]))
         return prefix
 
-    def _complete_pending(self, db, owner, screens, items, bubbles, anchor, mac, matchers):
+    def _complete_pending(self, db, owner, screens, items, bubbles, mac, matchers):
         """Resolve a pending run against its original delivery before the new one."""
         resolved, predecessors = {}, {}
         for i, item in enumerate(items):
             event = item.get('candidate', item.get('reply'))
             replay = item.get('state') in ('ai-confirmed', 'ai-inferred') and 'candidate' in item
-            if (not event or event == anchor or (item.get('state') != 'pending' and not replay)
-                    or item.get('ambiguous') or i in resolved or bubbles[i]['speaker'] != '我'):
+            if not event or item.get('ambiguous') or i in resolved or bubbles[i]['speaker'] != '我':
                 continue
             matcher = matchers.get(event)
             if not matcher:
+                continue
+            if item.get('state') != 'pending' and not replay:
                 continue
             prefix = self._reply_prefix(db, owner, screens, event, item, mac) if i == 0 else []
             joined = ''.join(match_text(b['text']) for _, b in prefix)
@@ -457,10 +475,19 @@ class Memory:
                 # when another suggestion is delivered before the next crop.
                 if replay:
                     continue
-                if not matcher.complete or any(joined in text for text, _ in matcher.candidates):
+                # A prefix followed by a modified continuation cannot be
+                # released as an independent self message under a newer anchor.
+                left = joined[:-len(match_text(bubbles[j]['text']))]
+                mixed = any(text.startswith(left) and len(text) > len(left)
+                            and joined.startswith(text[:len(left)+1])
+                            for text, _ in matcher.candidates)
+                partial = any(joined in text for text, _ in matcher.candidates)
+                if not matcher.complete or mixed or partial:
                     for k in range(i, j+1):
                         items[k]['candidate'] = event
                         resolved[k] = ('pending', None)
+                        if mixed and not partial:
+                            items[k]['mixed'] = True
                 else:
                     break
         return resolved, predecessors
@@ -473,15 +500,19 @@ class Memory:
         off, legacy = LegacyExclusions(mac), LegacyExclusions(mac)
         pending = {item.get('candidate', item.get('reply')) for item in items
                    if item.get('state') == 'pending' or 'candidate' in item}
+        pending.update(item['reply'] for item in items if item.get('reply')
+                       and item.get('state') in ('edited', 'ai-inferred', 'ai-confirmed'))
         pending -= {None, anchor}
+        closed = False
         records, originals, historical = [], [], set()
-        past_records = {key: [] for key in pending}
-        past_originals = {key: [] for key in pending}
+        past_records = {key: [] for key in sorted(pending)}
+        past_originals = {key: [] for key in sorted(pending)}
         ref = None
-        for row in db.execute("SELECT kind,digest,content,id FROM sources WHERE person_id=? "
-                              "AND kind IN ('style-off-fingerprint','style-fingerprint','suggestion')", (owner,)):
+        for row in db.execute("SELECT kind,digest,content,id,event_group FROM sources WHERE person_id=? "
+                              "AND kind IN ('style-off-fingerprint','style-fingerprint','suggestion') ORDER BY kind,digest,id", (owner,)):
             data = json.loads(row['content'])
             if row['kind'] == 'style-off-fingerprint':
+                closed |= row['event_group'] == source
                 off.archived.update({key: set(value) for key, value in data.items()})
             elif row['kind'] == 'suggestion':
                 if not data.get('chat_source_id'):
@@ -502,9 +533,10 @@ class Memory:
                 historical.update([data['whole'], *data['runs']])
                 if data['anchor'] in pending:
                     past_records[data['anchor']].append(data)
-        past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in pending}
-        completions, predecessors = self._complete_pending(db, owner, screens, items, bubbles, anchor, mac, past)
+        past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in sorted(pending)}
         matcher = ReplyMatcher(records, originals, mac)
+        matchers = {**past, anchor: matcher}
+        completions, predecessors = self._complete_pending(db, owner, screens, items, bubbles, mac, matchers)
         edge = screen['edge']
         start = edge + 1 if edge is not None else 0
         prefix = self._reply_prefix(db, owner, screens, anchor, items[0], mac) if edge == -1 else []
@@ -518,71 +550,59 @@ class Memory:
         if feedback:
             screen['feedback'] = feedback
         results = {}
+        homes = {it['home'] for it in items if it.get('home', token) != token}
+        screens.sources[token] = source
+        if homes:
+            for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' ORDER BY id",
+                                  (owner,)):
+                home = mac('chat/' + row['id'])
+                if home in homes:
+                    screens.sources[home] = row['id']
         for i, (item, bubble) in enumerate(zip(items, bubbles)):
             if bubble['speaker'] != '我':
                 continue
             raw = bubble['text']
             body = match_text(raw)
             old = item.get('state')
-            version = item.get('version')
-            explicit = item.get('explicit')
-            if item['key'] in evidence.get('keys', ()) and evidence['source'] == 'explicit':
-                explicit = item['explicit'] = evidence['result']
-            value = ''
-            if old == 'off' or (off.excluded(normalized_words(raw)) and old not in ('self', 'edited')):
-                state = 'off'
-            elif old == 'ai-confirmed':
-                state = old
-            elif item.get('ambiguous'):
-                state = 'pending'
-            elif i in completions and not explicit:
-                state, version = completions[i]
-            elif old and item.get('reply') != anchor and old != 'pending':
-                # An earlier instance retains the decision made against its own delivery.
-                state = old
-                if state == 'self':
-                    value = raw
-            elif explicit == 'verbatim':
-                state = 'ai-confirmed'
-            elif explicit == 'unused':
-                state, value = 'self', raw
-            elif explicit == 'edited':
-                state, version, value = matcher.difference(raw, off, force=True)
-            elif item['key'] in evidence.get('unresolved', ()):
-                state = 'pending'
-            elif legacy.excluded(normalized_words(raw)) or screen['uncertain']:
-                state = 'pending'
-            elif not anchor:
-                state, value = 'self', raw
-            elif edge is None or (old == 'pending' and i <= edge):
-                state = 'pending'
-            elif i <= edge:
-                state = 'ai-inferred' if mac(body) in historical else 'self'
-                value = raw if state == 'self' else ''
-            elif i in hits:
-                version, width = hits[i]
-                if not width and len(body) < 3 and short_hits[body] > 1:
-                    state = 'pending'
-                else:
-                    state = 'ai-confirmed' if len(body) >= 3 else 'ai-inferred'
-            elif old == 'ai-inferred':
-                state = old
+            event = item.get('candidate', item.get('reply', anchor))
+            if (item['key'] in evidence.get('keys', ()) and evidence['source'] == 'explicit'
+                    and (event == anchor or evidence['result'] == 'verbatim')):
+                item['explicit'] = evidence['result']
+                if evidence['result'] == 'unused':
+                    item['unused_version'] = evidence.get('version')
+            delivery = matchers.get(event, matcher)
+            in_reply = None if edge is None else i > edge
+            state, version, value = decide_origin(
+                item, raw, delivery, off, closed=closed, explicit=item.get('explicit'),
+                completion=completions.get(i), unresolved=item['key'] in evidence.get('unresolved', ()),
+                uncertain=screen['uncertain'] or legacy.excluded(normalized_words(raw)),
+                has_anchor=bool(anchor), in_reply=in_reply, historical=mac(body) in historical,
+                hit=hits.get(i) if event == anchor else None, duplicate_short=short_hits[body] > 1)
+            if state == 'edited':
+                # Retain only keyed proofs of the safe pieces. A later off
+                # record must not censor them or release previously blocked text.
+                if value:
+                    item['approved'] = sorted({mac(value), *(mac(part) for part in value.splitlines())})
             else:
-                state, version, value = matcher.difference(raw, off)
-            if state.startswith('ai-'):
-                if i in completions and item.get('candidate') in past:
-                    value = past[item['candidate']].punctuation_at(raw, i)
+                item.pop('approved', None)
+            if old in ('pending', 'ai-inferred', 'edited') and state != old and not closed:
+                screens.transitions.add(item['key'])
+            if state.startswith('ai-') and not closed:
+                if i in completions and event in past:
+                    value = delivery.punctuation_at(raw, i)
                 elif item.get('reply') == anchor:
                     value = matcher.punctuation_at(raw, i-offset)
+            if state == 'pending' and old in ('self', 'edited'):
+                item['requested'] = True
             item['state'] = state
             item['version'] = version
             kind = 'verbatim' if state.startswith('ai-') else 'learning_was_off' if state == 'off' else state
             outcome = dict(line=i+1, kind=kind, state=state)
             if anchor:
-                outcome['coverage_complete'] = matcher.complete and matcher.budget >= 0
+                outcome['coverage_complete'] = delivery.complete and delivery.budget >= 0
                 if not outcome['coverage_complete']:
                     item['incomplete'] = True
-            if version and ref and item.get('reply') == anchor:
+            if version and ref and event == anchor and item.get('reply') == anchor:
                 outcome.update(suggestion_source_id=ref, suggestion_version=version)
             sample = None
             if value:
@@ -603,7 +623,9 @@ class Memory:
                 for old_item in old_screen['items']:
                     updated = by_key.get(old_item['key'])
                     if updated and old_item.get('state') not in ('off', 'ai-confirmed'):
-                        for field in ('state', 'explicit', 'stable', 'version'):
+                        if old_item.get('state') in ('self', 'edited') and updated['state'] == 'pending':
+                            old_item['requested'] = True
+                        for field in ('stable', *ORIGIN_FIELDS):
                             if field in updated:
                                 old_item[field] = updated[field]
             encoded = canonical(old_screen)
@@ -631,7 +653,7 @@ class Memory:
                 digest = scoped_mac(db, identifier, 'suggestion-event')(event_group)
                 existing = db.execute(
                     "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? AND kind='suggestion' "
-                    "AND digest IN (?,?)",
+                    "AND digest IN (?,?) ORDER BY digest,id",
                     (identifier, digest, sha(event_group)),
                 ).fetchone()
                 if existing:
@@ -648,8 +670,9 @@ class Memory:
                         raise NoMemoryChange(receipt)
                 else:
                     versions = []
-                if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 AND rowid>? LIMIT 1",
-                              (identifier, chat['rowid'])).fetchone():
+                if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
+                              "AND (created_at,id)>(?,?) ORDER BY created_at,id LIMIT 1",
+                              (identifier, chat['created_at'], chat['id'])).fetchone():
                     raise Error('record new suggestion deliveries before saving the next sent chat')
                 if delivery not in versions:
                     if len(versions) >= MAX_SUGGESTION_VERSIONS:
@@ -671,21 +694,21 @@ class Memory:
     @staticmethod
     def _owned_chat(db, identifier, source_id):
         return db.execute(
-            "SELECT rowid,event_group FROM sources WHERE id=? AND person_id=? AND kind='chat' AND sent=1",
+            "SELECT id,created_at,event_group FROM sources WHERE id=? AND person_id=? AND kind='chat' AND sent=1",
             (source_id, identifier),
         ).fetchone()
 
     @classmethod
     def _latest_suggestion(cls, db, identifier, before=None):
         rows = db.execute(
-            "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
-            "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
-            (identifier, before, before),
+            "SELECT id,content,created_at FROM sources WHERE COALESCE(person_id,'')=? "
+            "AND kind='suggestion' AND sent=0 AND (? IS NULL OR (created_at,id)<(?,?)) ORDER BY created_at DESC,id DESC",
+            (identifier, before and before[0], *(before or (None, None))),
         )
         for row in rows:
             data = json.loads(row['content'])
             origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
-            if origin and (before is None or origin['rowid'] < before):
+            if origin and (before is None or (origin['created_at'], origin['id']) < before):
                 return row, data
         return None
 
@@ -714,15 +737,16 @@ class Memory:
     def _style_samples(db):
         return {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
                 for row in db.execute("SELECT id,content,event_group FROM sources "
-                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY rowid")}
+                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY digest,id")}
 
     @staticmethod
     def _style_claims(db):
-        return db.execute("SELECT id,content,confidence,status FROM claims WHERE person_id='SELF' AND reason=?",
+        return db.execute("SELECT id,content,confidence,status FROM claims WHERE person_id='SELF' AND reason=? ORDER BY content,id",
                           (STYLE_REASON,)).fetchall()
 
     def voice_style(self, identifier, *, global_config=None, person_config=None):
-        stats = sample_stats(self._style_samples(self.s.db).values())
+        samples = self._style_samples(self.s.db)
+        stats = sample_stats(samples.values())
         ready = style_ready(stats)
         if person_config is None:
             person_config = self.s.get_config(identifier) if identifier not in (None, 'SELF') else {}
@@ -732,7 +756,7 @@ class Memory:
         for claim in self._style_claims(self.s.db):
             key = STYLE_LABELS[claim_label(claim['content'])]
             descriptions[key] = claim['content'].partition(']')[2].strip()
-            if ready and claim['status'] == 'active':
+            if ready and style_ready(sample_stats(self._style_evidence(self.s.db, samples, claim['id']))):
                 active[key] = descriptions[key]
         tuning = tuning if isinstance(tuning, dict) else {}
         deltas = {key: value for key, value in tuning.items()
@@ -761,16 +785,16 @@ class Memory:
             updates[label] = (f"[{label}] {' '.join(description.split())}", refs)
         return updates
 
-    def _write_style_ops(self, db, updates, sample_id, samples):
+    def _write_style_ops(self, db, updates, sample_ids, samples):
         existing = {claim_label(row['content']): row for row in self._style_claims(db)}
         changed = False
-        for label, (content, sources) in updates.items():
+        for label, (content, sources) in sorted(updates.items()):
             if set(sources) - samples.keys():
                 raise Error('style evidence must refer to saved SELF style samples')
             previous = existing.get(label)
-            refs = {sample_id, *sources}
+            refs = {*sample_ids, *sources}
             if previous and previous['content'] == content:
-                historical = {row[0] for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                historical = {row[0] for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id',
                                                            (previous['id'],))}
                 if refs <= historical:
                     continue
@@ -787,12 +811,16 @@ class Memory:
             changed = True
         return changed
 
+    @staticmethod
+    def _style_evidence(db, samples, claim_id):
+        return [samples[row[0]] for row in db.execute(
+            'SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id', (claim_id,)
+        ) if row[0] in samples]
+
     def _refresh_style_claims(self, db, samples):
         removed = []
         for claim in self._style_claims(db):
-            surviving = [samples[row[0]] for row in db.execute(
-                'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],),
-            ) if row[0] in samples]
+            surviving = self._style_evidence(db, samples, claim['id'])
             if not surviving:
                 db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
                 removed.append(claim['id'])
@@ -827,7 +855,8 @@ class Memory:
                 outcome, replacement = by_key[key]
                 if replacement:
                     kept.append(dict(replacement, line=line))
-                elif msg['kind'] == 'punctuation' and outcome['state'].startswith('ai-'):
+                elif (msg['kind'] == 'punctuation' and outcome['state'].startswith('ai-')
+                      and key not in screens.transitions):
                     kept.append(msg)
                 elif outcome['state'] == 'edited' and msg['kind'] == 'edited' and msg.get('instance'):
                     kept.append(msg)
@@ -842,9 +871,69 @@ class Memory:
                 db.execute('DELETE FROM sources WHERE id=?', (sid,))
                 del samples[sid]
                 removed.add(sid)
+        # Corrections can restore a previously requested instance even if
+        # there was no text row to replace (pending / short AI inference).
+        restored = [i for i, (_, message) in results.items() if message and current[i].get('requested')
+                    and current[i]['key'] in screens.transitions]
+        if restored and self.style_switches()['style_learning']:
+            saved, _ = self._save_selected(db, owner, source, screens, samples, results, restored)
+            changed |= saved
         if changed:
             self._refresh_style_claims(db, samples)
         return changed, removed
+
+    def _save_selected(self, db, owner, source, screens, samples, results, requested):
+        """Store an instance on its original chat, even when the wider crop is processed first."""
+        token = scoped_mac(db, owner)('chat/' + source)
+        items = screens.get(token)['items']
+        seen = {m['instance']: sid for sid, sample in samples.items() if sample['person_id'] == owner
+                for m in sample['messages'] if 'instance' in m}
+        additions, evidence = {}, set()
+        for i in requested:
+            outcome, message = results[i]
+            item = items[i]
+            sid = seen.get(item['key'])
+            if sid and samples[sid]['chat_source_id'] != source:
+                outcome['duplicate'] = True
+                if outcome['state'] in ('self', 'edited'):
+                    evidence.add(sid)
+                continue
+            if not message:
+                continue
+            home = item.get('home', token)
+            target = screens.sources.get(home, source)
+            line = i
+            if target != source:
+                line = next(j for j, original in enumerate(screens.get(home)['items'])
+                            if original['key'] == item['key'])
+            additions.setdefault(target, {})[line] = dict(message, line=line)
+
+        changed = False
+        for target, entries in sorted(additions.items()):
+            digest = sha(target)
+            existing = self._find_source(db, 'SELF', 'style-sample', digest)
+            old = samples[existing[0]]['messages'] if existing else []
+            by_line = {m['line']: m for m in old}
+            by_line.update(entries)
+            kept = [by_line[i] for i in sorted(by_line)]
+            payload = dict(chat_source_id=target, person_id=owner, messages=kept)
+            if existing:
+                sid = existing[0]
+                if kept != old:
+                    db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), sid))
+                    samples[sid]['messages'] = kept
+            else:
+                if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
+                    raise Error('SELF was deleted; explicit recreation is required')
+                db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
+                group = self._owned_chat(db, owner, target)['event_group']
+                sid = self._insert_source(db, 'SELF', 'style-sample', canonical(payload), digest, group)
+                samples[sid] = dict(payload, event_group=group)
+            changed |= kept != old
+            if any(m['kind'] != 'punctuation' for m in entries.values()):
+                evidence.add(sid)
+        return changed, sorted(evidence, key=lambda sid: (samples[sid]['chat_source_id'] != source,
+                                                         samples[sid]['chat_source_id']))
 
     def style_update(self, chat_source_id, messages, ops=None, tuning=None):
         chat_source_id = text(chat_source_id, 80)
@@ -885,62 +974,33 @@ class Memory:
                 bubbles = json.loads(chat['content'])['bubbles']
                 requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
                 screens = self._origins(db, owner)
+                screen = screens.get(scoped_mac(db, owner)('chat/' + chat_source_id))
+                if screen:
+                    for index in requested:
+                        if screen['items'][index].get('state') in ('pending', 'ai-inferred'):
+                            screen['items'][index]['requested'] = True
                 results, recorded = self._classify_screen(db, owner, chat_source_id, bubbles, screens)
                 pruned, removed = self._correct_samples(db, owner, samples, chat_source_id, results, screens)
                 updates = {label: (content, [ref for ref in sources if ref not in removed])
                            for label, (content, sources) in updates.items()}
                 stats = sample_stats(samples.values())
                 receipt.update(samples=stats, ready=style_ready(stats), removed_source_refs=sorted(refs & removed))
-                digest = sha(chat_source_id)
-                existing = self._find_source(db, 'SELF', 'style-sample', digest)
-                old = samples[existing[0]]['messages'] if existing else []
-                by_line = {m['line']: m for m in old}
-                seen = {m.get('instance') for sample in samples.values()
-                        if sample['person_id'] == owner for m in sample['messages']}
-                current = screens.get(scoped_mac(db, owner)('chat/' + chat_source_id))
-                current_keys = [it['key'] for it in current['items']]
-                accepted = False
-                for i in requested:
-                    outcome, message = results[i]
-                    receipt['messages'].append(outcome)
-                    if not message:
-                        if outcome['state'] == 'edited' and current_keys[i] in seen:
-                            outcome['duplicate'] = True
-                        continue
-                    if message.get('instance') and message['instance'] in seen and i not in by_line:
-                        outcome['duplicate'] = True
-                        continue
-                    seen.add(message.get('instance'))
-                    accepted = True
-                    by_line[i] = message
+                changed, evidence = self._save_selected(
+                    db, owner, chat_source_id, screens, samples, results, requested)
+                receipt['messages'] = [results[i][0] for i in requested]
                 refs = {m['suggestion_source_id'] for m in receipt['messages'] if 'suggestion_source_id' in m}
                 if len(refs) == 1:
                     receipt['suggestion_source_id'] = refs.pop()
-                if not accepted:
-                    if pruned or recorded:
+                if not evidence:
+                    if pruned or recorded or changed:
                         return receipt
                     raise NoMemoryChange(receipt)
-                kept = [by_line[i] for i in sorted(by_line)]
-                changed = old != kept
-                if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
-                    raise Error('SELF was deleted; explicit recreation is required')
-                db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
-                sample = dict(chat_source_id=chat_source_id, person_id=owner, messages=kept)
-                if existing:
-                    sample_id = existing[0]
-                    if changed:
-                        db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(sample), sample_id))
-                else:
-                    sample_id = self._insert_source(db, 'SELF', 'style-sample', canonical(sample),
-                                                    digest, chat['event_group'])
-                samples[sample_id] = dict(sample, event_group=chat['event_group'])
-                if not any(m['kind'] != 'punctuation' for m in kept):
-                    if not (changed or recorded or pruned):
-                        raise NoMemoryChange(receipt)
-                    return receipt
-                claims_changed = self._write_style_ops(db, updates, sample_id, samples)
-                if changed or claims_changed:
-                    self._refresh_style_claims(db, samples)
+                sample_id = evidence[0]
+                claims_changed = self._write_style_ops(db, updates, evidence, samples)
+                # A retry can also repair a pre-upgrade, order-dependent status.
+                before_refresh = db.total_changes
+                self._refresh_style_claims(db, samples)
+                claims_changed |= db.total_changes != before_refresh
                 tuning_changed = False
                 if tuning is not None:
                     current = self.s.get_config(owner).get('style_tuning', {})
@@ -965,6 +1025,12 @@ class Memory:
             removed = db.executemany("DELETE FROM claims WHERE person_id='SELF' AND content LIKE ?",
                                      ((f'[{label}]%',) for label in STYLE_DIMENSIONS)).rowcount
             samples = db.execute("DELETE FROM sources WHERE person_id='SELF' AND kind='style-sample'").rowcount
+            for row in db.execute("SELECT id,content FROM sources WHERE kind='style-origin' "
+                                  "AND content LIKE '%requested%' ORDER BY id").fetchall():
+                screen = json.loads(row['content'])
+                for item in screen['items']:
+                    item.pop('requested', None)
+                db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(screen), row['id']))
             configs = db.execute("SELECT scope,data FROM config WHERE typeof(scope)='text' "
                                  "AND scope NOT IN ('SELF','global')").fetchall()
             for row in configs:
@@ -973,7 +1039,7 @@ class Memory:
                     self.s.advance_revision('config:' + row['scope'])
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
-    def _feedback_origins(self, db, owner, source, sent_reply, sent_lines, result, explicit):
+    def _feedback_origins(self, db, owner, source, sent_reply, sent_lines, result, explicit, version):
         chat = db.execute('SELECT content,digest FROM sources WHERE id=?', (source,)).fetchone()
         if not chat['digest'].startswith('bubbles:'):
             if sent_lines is not None:
@@ -992,8 +1058,12 @@ class Memory:
         uncertain = [] if keys else [items[i-1]['key'] for group in matches for i in group]
         if not matches and result in USED_RESULTS:
             uncertain = [item['key'] for item in items if item.get('reply') == screen['anchor']]
+        if uncertain:
+            protected = {m.get('instance') for sample in self._style_samples(db).values()
+                         if sample['person_id'] == owner for m in sample['messages']}
+            uncertain = [key for key in uncertain if key not in protected]
         evidence = dict(source='explicit' if explicit else 'auto', result=result, keys=keys,
-                        unresolved=uncertain)
+                        unresolved=uncertain, version=version)
         prior = screen.get('feedback')
         if prior and prior['source'] == 'explicit' and (not explicit or prior['keys']):
             if explicit and keys and prior['keys'] != keys:
@@ -1019,7 +1089,7 @@ class Memory:
             if not match and not content.startswith('[待核实] [V'):
                 continue
             refs = frozenset(row[0] for row in db.execute(
-                'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],)))
+                'SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id', (claim['id'],)))
             count = len(events.get(match.groups(), {})) if match else len(refs)
             snapshot[claim['id']] = (content, count, refs, claim['status'])
         return snapshot
@@ -1051,7 +1121,7 @@ class Memory:
                 chat = self._owned_chat(db, identifier, chat_source_id)
                 if not chat:
                     raise Error('feedback requires an owned, sent chat source')
-                suggestion = self._latest_suggestion(db, identifier, before=chat['rowid'])
+                suggestion = self._latest_suggestion(db, identifier, before=(chat['created_at'], chat['id']))
                 if suggestion is None or suggestion[0]['id'] != suggestion_source_id:
                     raise Error('feedback requires this person’s latest suggestion bound to an earlier chat')
                 row, data = suggestion
@@ -1090,7 +1160,7 @@ class Memory:
                 }
                 previous = self._feedback_result(db, identifier, suggestion_source_id)
                 strengthened = self._feedback_origins(db, identifier, chat_source_id, sent_reply,
-                                                      sent_lines, result, explicit)
+                                                      sent_lines, result, explicit, version)
                 pending_cards = cards
                 before = None
                 if previous:
@@ -1102,13 +1172,6 @@ class Memory:
                                 or prior['result'] == result):
                             raise Error('this suggestion already has a different recorded result')
                         before = self._feedback_snapshot(db, identifier)
-                        if prior['result'] == 'unused':
-                            # Only withdraw a generated streak supported by this corrected chat.
-                            for card in prior['cards']:
-                                content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
-                                db.execute("DELETE FROM claims WHERE person_id=? AND content=? AND reason='hypothesis' "
-                                           "AND id IN (SELECT claim_id FROM claim_sources WHERE source_id=?)",
-                                           (identifier, content, chat_source_id))
                         # Replace an automatic observation in place. Rebuild affected card evidence.
                         db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), previous['id']))
                         _, _, removed = self._rebuild_deleted_reactions(db, [], identifier, self._reaction_keys(prior))
@@ -1128,8 +1191,8 @@ class Memory:
                 warnings = set()
                 skipped_cards = []
                 observations = self._reaction_events(db, identifier) if result in USED_RESULTS and pending_cards else {}
-                for card in pending_cards:
-                    if result in USED_RESULTS:
+                if result in USED_RESULTS:
+                    for card in pending_cards:
                         key = (card, category)
                         change = self._write_feedback_reaction(
                             db, identifier, key, observations[key], reuse_same_card=previous is None,
@@ -1139,17 +1202,11 @@ class Memory:
                             warnings.add('反应栏已满，未新增条目')
                         else:
                             changes.append(change)
-                    else:
-                        previous_chat = self._previous_unused_chat(db, identifier, row['rowid'], card)
-                        content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
-                        if previous_chat and not self._claim_by_content(db, identifier, content):
-                            claims = self._feedback_claims(db, identifier)
-                            if self._feedback_has_room(claims, '待核实'):
-                                self._write_claim(db, identifier, None, content, [previous_chat, chat_source_id],
-                                                  'inference', 'low', 'hypothesis', 'pending')
-                                changes.append(content)
-                            else:
-                                warnings.add('待核实栏已满，未新增条目')
+                affected_cards = set(pending_cards) if result == 'unused' else set()
+                if before is not None:
+                    affected_cards.update(prior['cards'])
+                for card in sorted(affected_cards):
+                    self._refresh_unused(db, identifier, card, changes, warnings, skipped_cards)
                 if before is not None:
                     changes = self._feedback_changes(before, self._feedback_snapshot(db, identifier))
                 receipt = dict(result=result, recorded=True, duplicate=previous is not None and not strengthened,
@@ -1165,21 +1222,41 @@ class Memory:
             return duplicate.receipt
         return receipt
 
-    def _previous_unused_chat(self, db, identifier, before, card):
-        previous = db.execute(
-            "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? AND kind='suggestion' "
-            "AND sent=0 AND rowid<? ORDER BY rowid DESC", (identifier, before),
-        )
-        for item in previous:
-            data = json.loads(item['content'])
-            if not any(card in delivery['cards'] for delivery in data.get('versions', ())):
+    def _refresh_unused(self, db, identifier, card, changes, warnings, skipped_cards, *, existing_only=False):
+        """Keep the newest still-supported pair, even after an older result changes."""
+        content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
+        claim = self._claim_by_content(db, identifier, content)
+        if (existing_only and not claim) or (claim and claim['reason'] != 'hypothesis'):
+            return
+        previous = None
+        for item in db.execute(
+                "SELECT id,content FROM sources WHERE person_id=? AND kind='suggestion' "
+                "AND sent=0 ORDER BY created_at DESC,id DESC", (identifier,)):
+            if not any(card in v['cards'] for v in json.loads(item['content']).get('versions', ())):
                 continue
             row = self._feedback_result(db, identifier, item['id'])
-            outcome = json.loads(row['content']) if row else None
-            if outcome and outcome['result'] == 'unused' and card in outcome['cards']:
-                return outcome['chat_source_id']
-            break
-        return None
+            outcome = json.loads(row['content']) if row else {}
+            if outcome.get('result') != 'unused' or card not in outcome['cards']:
+                previous = None
+                continue
+            if previous and previous['event_group'] != outcome['event_group']:
+                refs = {previous['chat_source_id'], outcome['chat_source_id']}
+                if claim:
+                    current = {r[0] for r in db.execute(
+                        'SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id', (claim['id'],))}
+                    if current == refs:
+                        return
+                elif not self._feedback_has_room(self._feedback_claims(db, identifier), '待核实'):
+                    warnings.add('待核实栏已满，未新增条目')
+                    skipped_cards.append(card)
+                    return
+                self._write_claim(db, identifier, claim['id'] if claim else None, content, refs,
+                                  'inference', 'low', 'hypothesis', 'pending')
+                changes.append(content)
+                return
+            previous = outcome
+        if claim:
+            db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
 
     @staticmethod
     def _feedback_claims(db, identifier):
@@ -1236,7 +1313,7 @@ class Memory:
             "JOIN sources s ON s.id=substr(r.event_group,1,instr(r.event_group,':')-1) "
             "AND s.person_id=r.person_id AND s.kind='suggestion' AND s.sent=0 AND s.event_group<>c.event_group "
             "WHERE COALESCE(r.person_id,'')=? AND r.kind='suggestion-result' AND r.sent=0 "
-            "ORDER BY c.rowid DESC,r.rowid DESC",
+            "ORDER BY c.created_at DESC,c.id DESC,r.id DESC",
             (identifier,),
         )
         for row in rows:
@@ -1318,7 +1395,7 @@ class Memory:
         evidence = []
         for ref in dict.fromkeys(source_refs):
             row = db.execute(
-                'SELECT id,event_group,created_at,rowid AS insertion_order FROM sources '
+                'SELECT id,event_group,created_at FROM sources '
                 "WHERE id=? AND person_id=? AND sent=1 AND kind<>'style-sample'",
                 (ref, identifier),
             ).fetchone()
@@ -1370,7 +1447,7 @@ class Memory:
                        'WHERE id=? AND person_id=?',
                        (content, evidence_type, confidence, status, reason, now(), claim_id, identifier))
             db.execute('DELETE FROM claim_sources WHERE claim_id=?', (claim_id,))
-        db.executemany('INSERT INTO claim_sources VALUES(?,?)', [(claim_id, ref) for ref in set(source_refs)])
+        db.executemany('INSERT INTO claim_sources VALUES(?,?)', [(claim_id, ref) for ref in sorted(set(source_refs))])
         return claim_id
 
     def profile_update(self, identifier, source, ops, expected):
@@ -1415,8 +1492,14 @@ class Memory:
                 self._mark_learning_off(db, identifier, source_id, content, bubbles)
                 if bubbles and identifier != 'SELF':
                     screens = self._origins(db, identifier)
-                    self._remember_screen(db, identifier, source_id, bubbles, screens)
-                    self._classify_screen(db, identifier, source_id, bubbles, screens)
+                    screen = self._remember_screen(db, identifier, source_id, bubbles, screens)
+                    results, _ = self._classify_screen(db, identifier, source_id, bubbles, screens)
+                    token = scoped_mac(db, identifier)('chat/' + source_id)
+                    if any(item.get('home') != token for item in screen['items']):
+                        corrected, _ = self._correct_samples(
+                            db, identifier, self._style_samples(db), source_id, results, screens)
+                        if corrected:
+                            self.s.advance_revision('person:SELF')
                 changed_ids = set()
                 for op in ops:
                     claim_ids, change, unlinked = self._profile_op(
@@ -1520,7 +1603,7 @@ class Memory:
         unlinked = []
         if len(refs) > MAX_SOURCE_REFS:
             historical = self._claim_evidence(db, identifier, (ref for ref in refs if ref != source_id))
-            historical.sort(key=lambda row: (row['created_at'], row['insertion_order']), reverse=True)
+            historical.sort(key=lambda row: (row['created_at'], row['id']), reverse=True)
             historical_ids = [row['id'] for row in historical]
             refs = [source_id, *historical_ids[:MAX_SOURCE_REFS - 1]]
             unlinked = historical_ids[MAX_SOURCE_REFS - 1:]
@@ -1688,7 +1771,7 @@ class Memory:
 
     def _delete_bound_feedback(self, db, identifier, source_id, event_group):
         suggestions = db.execute(
-            "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion' AND event_group=?",
+            "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion' AND event_group=? ORDER BY id",
             (identifier, event_group),
         )
         bound = []
@@ -1706,11 +1789,14 @@ class Memory:
             for row in db.execute(
                 "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion-result' AND "
                 "(id=? OR substr(event_group,1,instr(event_group,':')-1)=? "
-                "OR substr(event_group,instr(event_group,':')+1)=?)",
+                "OR substr(event_group,instr(event_group,':')+1)=?) ORDER BY id",
                 (identifier, related, related, related),
             ):
                 removed[row['id']] = json.loads(row['content'])
         db.executemany('DELETE FROM sources WHERE id=?', [(item,) for item in [*bound, *removed] if item != source_id])
+        for card in sorted({card for outcome in removed.values() if outcome['result'] == 'unused'
+                            for card in outcome['cards']}):
+            self._refresh_unused(db, identifier, card, [], set(), [], existing_only=True)
         return {key for outcome in removed.values() for key in self._reaction_keys(outcome)}
 
     def _rebuild_deleted_reactions(self, db, affected, owner, removed_keys=()):
@@ -1726,7 +1812,7 @@ class Memory:
             keys_by_person.setdefault(owner, set()).update(removed_keys)
         rebuilt = []
         removed = []
-        for person, keys in keys_by_person.items():
+        for person, keys in sorted(keys_by_person.items()):
             observations = self._reaction_events(db, person)
             matching = {}
             for claim in db.execute(
@@ -1736,7 +1822,7 @@ class Memory:
                 match = REACTION_CLAIM.fullmatch(claim['content'])
                 if match and match.groups() in keys:
                     matching.setdefault(match.groups(), []).append(claim)
-            for key, claims in matching.items():
+            for key, claims in sorted(matching.items()):
                 if key in observations:
                     self._save_feedback_reaction(db, person, key, observations[key], claims, status=claims[0]['status'])
                     rebuilt.append(claims[0])
@@ -1772,7 +1858,7 @@ class Memory:
                 existing = self._claim_by_content(db, identifier, retain_anonymized)
             affected = db.execute(
                 'SELECT c.id,c.person_id,c.content FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
-                'WHERE cs.source_id=? AND c.reason<>?', (source_id, STYLE_REASON),
+                'WHERE cs.source_id=? AND c.reason<>? ORDER BY c.id', (source_id, STYLE_REASON),
             ).fetchall()
             removed_keys = self._delete_bound_feedback(db, identifier, source_id, row['event_group'])
             derived = self._delete_style_samples(db, [source_id]) if row['kind'] == 'chat' else 0
@@ -1817,13 +1903,13 @@ class Memory:
                 raise Error('person not found')
             affected = db.execute(
                 'SELECT DISTINCT c.id,c.person_id,c.content FROM sources s JOIN claim_sources cs ON cs.source_id=s.id '
-                'JOIN claims c ON c.id=cs.claim_id WHERE s.person_id=? AND c.person_id<>?',
+                'JOIN claims c ON c.id=cs.claim_id WHERE s.person_id=? AND c.person_id<>? ORDER BY c.id',
                 (identifier, identifier),
             ).fetchall()
             db.execute('DELETE FROM extension_history WHERE scope=?',(identifier,))
             db.execute('DELETE FROM extensions WHERE scope=?',(identifier,))
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
-            chat_ids = [row[0] for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat'",
+            chat_ids = [row[0] for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat' ORDER BY id",
                                                     (identifier,))]
             derived = self._delete_style_samples(db, chat_ids)
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
