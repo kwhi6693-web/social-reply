@@ -140,6 +140,32 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.states(r), ['pending', 'pending'])
         self.assert_excluded(r)
 
+    def test_M3_first_notice(self):
+        for route in ('feedback', 'crop', 'muted'):
+            with self.subTest(route=route):
+                if route == 'muted':
+                    self.store.configure('global', {'style_learning_notice': False}, 0)
+                sid = self.delivery('好')
+                if route == 'crop':
+                    bubble = dict(speaker='我', text='我要加班', id='a')
+                    chat = self.save('PERSON_A', '二', [bubble])
+                    self.assert_excluded(self.memory.style_update(chat, ['我要加班']))
+                    def apply():
+                        return self.memory.profile_update('PERSON_A', dict(kind='chat', event_group='二',
+                            bubbles=[dict(speaker='对方', text='这句只能留在私聊'), bubble]), [],
+                            self.store.revision('person:PERSON_A'))
+                else:
+                    chat, r = self.learn('PERSON_A', '二', ['好'])
+                    self.assert_excluded(r)
+                    def apply():
+                        return self.memory.feedback_record('PERSON_A', chat, sid, result='unused',
+                                                           sent_reply='好', cards=[])
+                self.assertEqual(apply().get('show_notice', False), route != 'muted')
+                self.assertEqual(self.voice()['notice_shown'], route != 'muted')
+                self.assertFalse(apply().get('show_notice', False))
+            self.doCleanups()
+            self.setUp()
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:

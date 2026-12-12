@@ -878,12 +878,20 @@ class Memory:
                            (confidence, status, now(), claim['id']))
         return removed
 
+    def _first_notice(self):
+        switches = self.style_switches()
+        if switches['style_learning'] and switches['style_learning_notice'] and not switches['notice_shown']:
+            self.s.advance_revision(NOTICE_SCOPE)
+            return True
+        return False
+
     def _correct_samples(self, db, owner, samples, source, results, screens):
         mac = scoped_mac(db, owner)
         current = screens.get(mac('chat/' + source))['items']
         by_key = {current[i]['key']: pair for i, pair in results.items()}
         removed = set()
         changed = False
+        gained_body = False
         claims = {r['id']: mac(r['content']) for r in self._style_claims(db)}
         token = mac('chat/' + source)
         homes = {it['key']: it.get('home', token) for it in current}
@@ -910,6 +918,7 @@ class Memory:
                         body=mac(msg['text']), claims={c: claims[c] for c in msg['support'] if c in claims})
                     dirty.add(home)
                 if replacement:
+                    gained_body |= msg['kind'] == 'punctuation' and replacement['kind'] in ('self', 'edited')
                     updated = dict(replacement, line=line, support=[])
                     if msg['text'] == updated['text'] and msg['kind'] == updated['kind']:
                         updated['support'] = msg.get('support', [])
@@ -935,8 +944,9 @@ class Memory:
         restored = [i for i, (_, message) in results.items() if message and current[i].get('requested')
                     and current[i]['key'] in screens.transitions]
         if restored and self.style_switches()['style_learning']:
-            saved, _ = self._save_selected(db, owner, source, screens, samples, results, restored)
+            saved, evidence = self._save_selected(db, owner, source, screens, samples, results, restored)
             changed |= saved
+            gained_body |= bool(saved and evidence)
             for i in restored:
                 key = current[i]['key']
                 home = homes[key]
@@ -960,6 +970,8 @@ class Memory:
                        (canonical(screens.get(home)), owner, home))
         if changed:
             self._refresh_style_claims(db, samples)
+        if gained_body:
+            self._first_notice()
         return changed, removed
 
     def _save_selected(self, db, owner, source, screens, samples, results, requested):
@@ -1076,6 +1088,7 @@ class Memory:
                 refs = {m['suggestion_source_id'] for m in receipt['messages'] if 'suggestion_source_id' in m}
                 if len(refs) == 1:
                     receipt['suggestion_source_id'] = refs.pop()
+                receipt['show_notice'] = not switches['notice_shown'] and bool(self.s.revision(NOTICE_SCOPE))
                 if not evidence:
                     if pruned or recorded or changed:
                         return receipt
@@ -1095,9 +1108,7 @@ class Memory:
                     if current != merged['style_tuning']:
                         self.s.advance_revision('config:' + owner)
                         tuning_changed = True
-                show_notice = switches['style_learning_notice'] and not switches['notice_shown']
-                if show_notice:
-                    self.s.advance_revision(NOTICE_SCOPE)
+                show_notice = receipt['show_notice'] or self._first_notice()
                 stats = sample_stats(samples.values())
                 receipt.update(sample_source_id=sample_id, samples=stats, ready=style_ready(stats),
                                show_notice=show_notice)
@@ -1247,6 +1258,7 @@ class Memory:
                     'event_group': chat['event_group'],
                 }
                 previous = self._feedback_result(db, identifier, suggestion_source_id)
+                notice_before = self.s.revision(NOTICE_SCOPE)
                 strengthened = self._feedback_origins(db, identifier, chat_source_id, sent_reply,
                                                       sent_lines, result, explicit, version)
                 pending_cards = cards
@@ -1301,6 +1313,8 @@ class Memory:
                                changes=changes,
                                suggestion_version=version, cards=cards, warnings=sorted(warnings),
                                skipped_cards=skipped_cards)
+                if self.s.revision(NOTICE_SCOPE) != notice_before:
+                    receipt['show_notice'] = True
                 if previous and not changes and not strengthened:
                     raise NoMemoryChange(receipt)
                 payload.update(warnings=receipt['warnings'], skipped_cards=skipped_cards)
@@ -1576,6 +1590,7 @@ class Memory:
                     if repaired:
                         return receipt
                     raise NoMemoryChange(receipt)
+                notice_before = self.s.revision(NOTICE_SCOPE)
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 self._mark_learning_off(db, identifier, source_id, content, bubbles)
                 if bubbles and identifier != 'SELF':
@@ -1600,9 +1615,11 @@ class Memory:
                     changes[change] += len(claim_ids)
                     unlinked_source_ids.extend(unlinked)
                 self._check_profile_capacity(db, identifier)
+                show_notice = self.s.revision(NOTICE_SCOPE) != notice_before
         except NoMemoryChange as duplicate:
             return duplicate.receipt
-        return {'source_id': source_id, 'duplicate': False, 'revision': expected + 1,
+        return {**({'show_notice': True} if show_notice else {}),
+                'source_id': source_id, 'duplicate': False, 'revision': expected + 1,
                 'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes),
                 'legacy_cleaned': legacy_cleaned,
                 'unlinked_source_ids': list(dict.fromkeys(unlinked_source_ids))}
