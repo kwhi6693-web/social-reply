@@ -49,6 +49,10 @@ def strip_fenced_blocks(text):
 
 
 class DocCodeSyncTests(unittest.TestCase):
+    def test_voice_mixed_pending_rule(self):
+        self.assertIn('消息中含有已识别的 AI 片段或学习关闭期间内容，且无法可靠分离时，整条进入 pending，不提取任何改写差异，不学习标点，不计数，不触发首次提示。',
+                      (ROOT / 'references/voice.md').read_text(encoding='utf-8'))
+
     @classmethod
     def setUpClass(cls):
         cli = ast.parse((ROOT / 'scripts' / 'social_reply.py').read_text(encoding='utf-8'))
