@@ -9,10 +9,12 @@ from .knowledge import TOPICS
 VERBATIM_THRESHOLD = 0.85
 EDITED_THRESHOLD = 0.35
 RESULTS = {'verbatim', 'edited', 'unused', 'unknown'}
-USED_RESULTS = {'verbatim': '原样', 'edited': '改写'}
+USED_RESULTS = {'verbatim', 'edited'}
+REACTION_CATEGORIES = ('接住展开', '平淡回应', '冷淡单字', '回避转移', '主动推进', '拒绝收住')
 CARD_ID = re.compile(r'V(?:0[1-9]|[1-3][0-9])')
-REACTION_CLAIM = re.compile(r'\[反应\] \[(V\d{2})\|(?:原样|改写)\] (.+)')
-SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group'}
+REACTION_CLAIM = re.compile(rf'\[反应\] \[(V\d{{2}})\] ({"|".join(REACTION_CATEGORIES)})：.+')
+LEGACY_REACTION = re.compile(r'\[反应\] \[(V\d{2})\|(?:原样|改写)\] .+')
+SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_source_id'}
 
 
 def _normalized_reply(reply):
@@ -24,17 +26,32 @@ def _normalized_reply(reply):
     return value
 
 
-def classify_reply(replies, sent_reply):
-    """Compare attributable text only. Pass None if the turn cannot be aligned."""
-    sent = _normalized_reply(sent_reply)
-    candidates = [normalized for reply in replies if (normalized := _normalized_reply(reply))]
-    if not sent or not candidates:
-        return 'unknown'
-    score = max(SequenceMatcher(None, candidate, sent, autojunk=False).ratio()
-                for candidate in candidates)
+def match_suggestion(versions, sent_reply):
+    """Return the closest 1-based delivery and result, or (None, 'unknown')."""
+    if isinstance(sent_reply, list):
+        if not sent_reply or any(not isinstance(part, str) or not part.strip() for part in sent_reply):
+            return None, 'unknown'
+        sent = ''.join(_normalized_reply(part) for part in sent_reply)
+    else:
+        sent = _normalized_reply(sent_reply)
+    if not sent:
+        return None, 'unknown'
+    scores = (
+        (SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
+        for version, delivery in enumerate(versions, 1)
+        for reply in delivery['replies'] if (candidate := _normalized_reply(reply))
+    )
+    score, version = max(scores, default=(0.0, None))
+    if version is None:
+        return None, 'unknown'
     if score >= VERBATIM_THRESHOLD:
-        return 'verbatim'
-    return 'edited' if score >= EDITED_THRESHOLD else 'unused'
+        return version, 'verbatim'
+    return version, 'edited' if score >= EDITED_THRESHOLD else 'unused'
+
+
+def classify_reply(replies, sent_reply):
+    """Compare one delivery containing one or more candidate replies."""
+    return match_suggestion([{'replies': replies}], sent_reply)[1]
 
 
 def card_ids(cards):

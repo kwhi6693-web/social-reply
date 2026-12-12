@@ -119,8 +119,8 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | source-add | identifier（全局为null）、kind、content；可选event_group、sent |
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected；可选claim_id、status |
 | profile-update | identifier、expected、source、ops（最多 5 条带标签的变动）。一对一私聊来源传 kind（值为 chat）、content、event_group。见[画像记忆](references/profile-memory.md)。 |
-| suggestion-record | identifier、replies、cards、topic、round、event_group。把交付的成稿记为未发送来源。 |
-| feedback-record | identifier、chat_source_id、suggestion_source_id。可选 result 或 sent_reply，以及 reaction、cards。见[画像记忆](references/profile-memory.md)。 |
+| suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每版已交付成稿绑定生成它的聊天，记为未发送来源。 |
+| feedback-record | identifier、chat_source_id、suggestion_source_id。可选 result、sent_reply（字符串或有序数组）、cards、suggestion_version。写入知识卡反应时须提供 category 和 reaction。见[画像记忆](references/profile-memory.md)。 |
 | profile-card | identifier；输出纯文本画像卡 |
 | card-check | identifier、content。只读核对贴回的 PROFILE v2.2 或 v2.3 卡与目标代号或已登记的别名，跳过 VOICE v2.3 节。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
