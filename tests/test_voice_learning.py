@@ -1,4 +1,7 @@
 """Automatic voice learning from verified private chats."""
+from contextlib import closing
+import hashlib
+import hmac
 import json
 import subprocess
 import sys
@@ -10,7 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from sr.integrity import Error, Store, STYLE_FIELDS, canonical
+from sr.integrity import Error, Store, STYLE_FIELDS, VOICE_KEY_SLOT, canonical, sha, voice_key
+from social_reply import recover_bundle, restore
 from sr.knowledge import Knowledge
 from sr.memory import Memory
 from sr.runtime import Runtime
@@ -425,6 +429,146 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(result['status'], 'legacy_transcript_not_sampled')
         self.assertEqual(self.samples(), [])
         self.assertEqual(self.memory.style_update(chat, [bubbles[1]['text']])['samples']['messages'], 1)
+
+    def test_off_chat_and_overlap_never_learn_or_consume_notice(self):
+        self.store.configure('global', {'style_learning': False}, 0)
+        words = ['甲', '乙', '丙']
+        own = [dict(speaker='我', text=w) for w in words]
+        first = self.save('PERSON_A', '甲', own)
+        self.assertEqual(self.memory.style_update(first, words)['status'], 'learning_was_off_not_sampled')
+        self.store.configure('global', {'style_learning': True}, 1)
+        next_chat = self.save('PERSON_A', '乙', own + [dict(speaker='对方', text='嗯')])
+        for chat in (next_chat, first):
+            result = self.command('style-update', dict(chat_source_id=chat, messages=words))['result']
+            self.assertFalse(result['show_notice'])
+            self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+        self.assertEqual(result['status'], 'learning_was_off_not_sampled')
+        self.assertFalse(self.voice()['notice_shown'])
+        self.assertEqual(self.samples(), [])
+        _, other = self.learn('PERSON_B', '新', words)
+        self.assertTrue(other['show_notice'])
+        self.assertEqual(other['samples']['messages'], 3)
+
+    def test_off_fingerprints_owned_by_individual_sources_and_person(self):
+        self.store.configure('global', {'style_learning': False}, 0)
+        a = self.chat('PERSON_A', '一', ['晚安呀', '独有'])
+        b = self.chat('PERSON_A', '二', ['晚安呀'])
+        self.chat('PERSON_B', '三', ['晚安呀'])
+        self.store.configure('global', {'style_learning': True}, 1)
+        self.memory.style_reset()
+        self.memory.delete_source(a)
+        chat, result = self.learn('PERSON_A', '四', ['晚安', '独有'])
+        self.assertEqual(result['samples']['messages'], 1)
+        self.assertEqual(result['messages'][0]['kind'], 'learning_was_off')
+        self.memory.delete_source(b)
+        self.assertEqual(self.memory.style_update(chat, ['晚安'])['samples']['messages'], 2)
+        self.memory.delete_person('PERSON_B', self.store.revision('person:PERSON_B'))
+        self.assertFalse(self.store.query("SELECT id FROM sources WHERE kind='style-off-fingerprint'"))
+
+    def test_off_overlap_does_not_revoke_previously_authorized_samples(self):
+        self.learn('PERSON_A', '一', ['原有'])
+        self.store.configure('global', {'style_learning': False}, 0)
+        self.chat('PERSON_A', '二', ['原有', '停学'])
+        self.store.configure('global', {'style_learning': True}, 1)
+        _, result = self.learn('PERSON_A', '三', ['原有', '停学', '新话'])
+        self.assertEqual(result['samples'], {'chats': 2, 'messages': 2})
+        self.assertNotIn('停学', canonical(self.samples()))
+        self.assertIn('原有', canonical(self.samples()))
+
+    def test_retracted_reference_is_reported_but_invalid_reference_rolls_back(self):
+        op = {'content': '[风格:句长] 句子较短'}
+        _, old = self.learn('PERSON_A', '一', ['收到'], ops=[op])
+        sid = old['sample_source_id']
+        origin, _ = self.learn('PERSON_A', '二', ['甲', '乙', '丙', '丁'], ops=[op])
+        self.suggest(origin, '二', '收到', 2)
+        chat = self.chat('PERSON_A', '三', ['来了'])
+        before = self.samples()
+        self.assertTrue(self.voice()['ready'])
+        with self.assertRaisesRegex(Error, 'saved SELF'):
+            self.memory.style_update(chat, ['来了'], ops=[dict(op, source_refs=[sid, 'invalid'])])
+        self.assertEqual(self.samples(), before)
+        result = self.memory.style_update(chat, ['来了'], ops=[dict(op, source_refs=[sid])])
+        self.assertEqual(result['removed_source_refs'], [sid])
+        self.assertNotIn(sid, canonical(self.samples()))
+        self.assertIn(result['sample_source_id'], canonical(self.samples()))
+        self.assertEqual(result['samples'], {'chats': 2, 'messages': 5})
+        self.assertEqual(self.voice()['global'], {'length': '句子较短'})
+        with self.assertRaisesRegex(Error, 'saved SELF'):
+            self.memory.style_update(chat, ['来了'], ops=[dict(op, source_refs=[sid])])
+
+    def test_hmac_scope_all_windows_and_hidden_interfaces(self):
+        word = '收到，明天一起走'
+        for person in ('PERSON_A', 'PERSON_B'):
+            origin = self.chat(person, '一', [])
+            self.memory.suggestion_record(person, [word], [], 'daily', 1, '一', origin)
+        self.store.configure('global', {'style_learning': False}, 0)
+        self.chat('PERSON_A', '二', ['关闭时发的'])
+        key = voice_key(self.store.db)
+        self.assertEqual(len(key), 32)
+        self.assertNotEqual(self.fingerprints()[0]['digest'], self.fingerprints('PERSON_B')[0]['digest'])
+        normalized = '收到,明天一起走'
+        prefix = canonical(['voice', 'PERSON_A']).encode() + b'\x00'
+        def mac(w):
+            return hmac.new(key, prefix + w.encode(), hashlib.sha256).hexdigest()
+        row = self.fingerprints()[0]
+        self.assertEqual(row['digest'], mac(normalized))
+        pieces = {normalized[i:i+n] for n in (1, 2, 3) for i in range(len(normalized)-n+1)}
+        pieces.update(['收到', '明天一起走'])
+        self.assertEqual(set(json.loads(row['content'])), {mac(w) for w in pieces})
+        records = self.store.query('SELECT * FROM sources')
+        for w in pieces | {word, normalized, '关闭时发的'}:
+            self.assertNotIn(sha(w), canonical(records))
+        listing = self.command('memory-list', dict(identifier='PERSON_A'))['result']
+        for r in records:
+            if 'fingerprint' in r['kind']:
+                self.assertNotIn(r['id'], canonical(listing))
+                self.assertNotIn(r['digest'], canonical(listing))
+                self.command('source-get', dict(identifier=r['person_id'], source_id=r['id']), code=1)
+        for command, args in [('config-get', dict(scope=VOICE_KEY_SLOT.decode())),
+                              ('user-status', dict(identifier='PERSON_A')),
+                              ('profile-get', dict(identifier='PERSON_A')),
+                              ('context', dict(identifier='PERSON_A'))]:
+            self.assertNotIn(key.hex(), canonical(self.command(command, args)))
+        with closing(Store(self.store.root.parent / 'new', create=True)) as fresh:
+            Memory(fresh).person('PERSON_A')
+            Memory(fresh).source('PERSON_A', 'chat', '收到')
+            self.assertNotEqual(voice_key(fresh.db), key)
+
+    def test_both_snapshot_paths_restore_key_and_exclusions(self):
+        root = self.store.root.parent
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', '收到，今晚一起散步')
+        self.memory.delete_source(self.memory.last_suggestion('PERSON_A')['source_id'])
+        self.store.configure('global', {'style_learning': False}, 0)
+        self.chat('PERSON_A', '二', ['关了再聊'])
+        self.store.configure('global', {'style_learning': True}, 1)
+        words = ['收到', '今晚一起', '关了再聊']
+        chat = self.chat('PERSON_A', '三', words)
+        key = voice_key(self.store.db)
+        export = self.command('export', dict(destination=str(root / 'copy.db')))
+        backup = self.command('storage-backup', dict(destination=str(root / 'bundle')))
+        manifest = root / 'bundle' / 'recovery.json'
+        self.assertNotIn(key.hex(), canonical([export, backup, manifest.read_text(encoding='utf-8')]))
+        restore(root / 'copy.db', root / 'restored')
+        recover_bundle(manifest, root / 'recovered', confirmed=True)
+        for name in ('restored', 'recovered'):
+            with closing(Store(root / name)) as restored:
+                self.assertEqual(voice_key(restored.db), key)
+                result = Memory(restored).style_update(chat, words)
+                self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+                self.assertFalse(result['show_notice'])
+
+    def test_missing_key_fails_closed_without_replacement(self):
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', '收到')
+        chat = self.chat('PERSON_A', '二', ['收到'])
+        self.store.db.execute('DELETE FROM config WHERE scope=?', (VOICE_KEY_SLOT,))
+        with self.assertRaisesRegex(Error, 'missing voice fingerprint key'):
+            self.memory.style_update(chat, ['收到'])
+        with self.assertRaisesRegex(Error, 'missing voice fingerprint key'):
+            self.memory.suggestion_record('PERSON_A', ['明天见'], [], 'daily', 2, '二', chat)
+        self.assertIsNone(self.store.db.execute('SELECT data FROM config WHERE scope=?', (VOICE_KEY_SLOT,)).fetchone())
+        self.assertEqual(self.samples(), [])
 
     def test_voice_whitelist_and_traditional_target(self):
         card = self.memory.profile_card('PERSON_A')

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -41,6 +42,26 @@ class Error(Exception):
 
 class Conflict(Error):
     pass
+
+# SQLite BLOB keys are disjoint from all public (TEXT) configuration scopes.
+# This reserved slot travels in the SQLite snapshot, never in JSON configuration.
+VOICE_KEY_SLOT = b'social-reply/voice-hmac/v1'
+
+
+def voice_key(db, *, create=False):
+    row = db.execute('SELECT data FROM config WHERE scope=?', (VOICE_KEY_SLOT,)).fetchone()
+    if row:
+        if not isinstance(row[0], bytes) or len(row[0]) != 32:
+            raise Error('invalid voice fingerprint key; restore a complete private snapshot')
+        return row[0]
+    if db.execute("SELECT 1 FROM sources WHERE kind IN ('style-fingerprint','style-off-fingerprint') "
+                  "OR digest LIKE 'hmac:%' OR digest LIKE 'bubbles:hmac:%' LIMIT 1").fetchone():
+        raise Error('missing voice fingerprint key; restore a complete private snapshot')
+    if create:
+        key = secrets.token_bytes(32)
+        db.execute('INSERT INTO config(scope,data) VALUES(?,?)', (VOICE_KEY_SLOT, key))
+        return key
+
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -243,6 +264,7 @@ def validate_schema(db, full=False):
     if full and (db.execute('PRAGMA integrity_check').fetchone()[0]!='ok' or db.execute('PRAGMA foreign_key_check').fetchall()):
         raise Error('private integrity check failed')
     if full:
+        voice_key(db)
         active=db.execute('SELECT version FROM core_active WHERE singleton=1').fetchall()
         if len(active)!=1 or not db.execute('SELECT 1 FROM core_versions WHERE version=?',(active[0][0],)).fetchone():
             raise Error('core initialization incomplete')
@@ -399,6 +421,8 @@ class Store:
             self.db.execute('DELETE FROM cache WHERE person_id=?', (affected,))
 
     def get_config(self, scope):
+        if not isinstance(scope, str):
+            raise Error('invalid configuration scope')
         rows = self.query('SELECT data FROM config WHERE scope=?', (scope,))
         return json.loads(rows[0]['data']) if rows else {}
 
@@ -444,6 +468,7 @@ class Store:
         try:
             with contextlib.closing(sqlite3.connect(temporary)) as copy:
                 self.db.backup(copy)
+                voice_key(copy)
                 copy.execute('PRAGMA secure_delete=ON')
                 with copy:
                     copy.execute('DELETE FROM cache')

@@ -1,9 +1,10 @@
 """Private-chat style evidence and the portable VOICE section."""
+import hmac
 import re
 import unicodedata
 
 from .feedback import _normalized_reply, match_suggestion
-from .integrity import Error, STYLE_FIELDS, sha, text
+from .integrity import Error, STYLE_FIELDS, canonical, text, voice_key
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
@@ -28,23 +29,37 @@ def normalized_words(words):
     return _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip()
 
 
-def _windows(words, width):
-    return (sha(words[i:i + width]) for i in range(len(words) - width + 1))
+def scoped_mac(db, owner, purpose='voice'):
+    """Bind every digest to its library, person and purpose."""
+    prefix = canonical([purpose, owner]).encode('utf-8') + b'\x00'
+    base = hmac.new(voice_key(db, create=True), prefix, 'sha256')
+
+    def digest(words):
+        mac = base.copy()
+        mac.update(words.encode('utf-8'))
+        return mac.hexdigest()
+
+    return digest
 
 
-def fingerprint(words):
-    """Unordered hashes only. Keep storage linear even for long replies."""
+def _windows(words, width, mac):
+    return (mac(words[i:i + width]) for i in range(len(words) - width + 1))
+
+
+def fingerprint(words, mac):
+    """Unordered MACs only. Keep storage linear even for long replies."""
     parts = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in words).split()
-    hashes = {sha(part) for part in parts}
+    hashes = {mac(part) for part in parts}
     for width in (1, 2, 3):
-        hashes.update(_windows(words, width))
+        hashes.update(_windows(words, width, mac))
     return sorted(hashes)
 
 
 class StyleFilter:
     """Index one person's deliveries for the duration of one style-update."""
 
-    def __init__(self, deliveries):
+    def __init__(self, deliveries, mac):
+        self.mac = mac
         self.versions = []
         self.refs = []
         self.live = {}
@@ -63,7 +78,7 @@ class StyleFilter:
             if words in reply:
                 return ref
         if self.archived:
-            digest = sha(words)
+            digest = self.mac(words)
             if digest in self.archived:
                 return (None, None)
             # With the sentence deleted, require all windows in the SAME reply.
@@ -72,7 +87,7 @@ class StyleFilter:
             if any(digest in hashes for hashes in candidates):
                 return (None, None)
             if len(words) > 3:
-                for window in _windows(words, 3):
+                for window in _windows(words, 3, self.mac):
                     candidates = [hashes for hashes in candidates if window in hashes]
                     if not candidates:
                         return None

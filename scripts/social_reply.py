@@ -98,7 +98,9 @@ def dispatch(store, command, request):
     if command=='claim-upsert':return m.claim_upsert(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
-        rows=store.query('SELECT * FROM sources WHERE id=? AND person_id IS ?',(request['source_id'],request.get('identifier')))
+        rows=store.query("SELECT * FROM sources WHERE id=? AND person_id IS ? "
+                         "AND kind NOT IN ('style-fingerprint','style-off-fingerprint')",
+                         (request['source_id'],request.get('identifier')))
         if not rows:raise Error('source not found in authorized scope')
         if rows[0]['kind']=='chat' and rows[0]['digest'].startswith('bubbles:'):
             return dict(rows[0], **json.loads(rows[0]['content']))
@@ -106,7 +108,8 @@ def dispatch(store, command, request):
     if command=='memory-list':
         limit=request.get('limit',50);offset=request.get('offset',0)
         if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or offset<0:raise Error('invalid page')
-        return store.query('SELECT id,kind,digest,event_group,created_at FROM sources WHERE person_id IS ? ORDER BY id LIMIT ? OFFSET ?',
+        return store.query("SELECT id,kind,digest,event_group,created_at FROM sources WHERE person_id IS ? "
+                           "AND kind NOT IN ('style-fingerprint','style-off-fingerprint') ORDER BY id LIMIT ? OFFSET ?",
                            (request.get('identifier'),limit,offset))
     if command=='source-delete':return m.delete_source(**request)
     if command=='person-delete':return m.delete_person(**request)
