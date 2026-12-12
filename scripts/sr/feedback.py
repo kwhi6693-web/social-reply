@@ -74,7 +74,7 @@ def _matches_message_boundaries(reply, parts):
     return offset == len(reply)
 
 
-def match_suggestion(versions, sent_reply):
+def match_suggestion(versions, sent_reply, *, exact_only=False):
     """Return the closest 1-based delivery and result, or (None, 'unknown')."""
     messages = sent_reply if isinstance(sent_reply, list) else [sent_reply]
     if not messages or any(not isinstance(part, str) or not part.strip() for part in messages):
@@ -92,6 +92,8 @@ def match_suggestion(versions, sent_reply):
         for candidate, version in reversed(candidates):
             if _matches_message_boundaries(candidate, parts):
                 return version, 'verbatim'
+    if exact_only:
+        return None, 'unknown'
 
     scores = ((SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
               for candidate, version in candidates if candidate)

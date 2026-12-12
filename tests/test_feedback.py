@@ -454,7 +454,9 @@ class SuggestionFeedbackTests(unittest.TestCase):
         origin = context['last_suggestion']['chat_source_id']
         deleted = self.memory.delete_source(origin)
         self.assertEqual(deleted['claims_removed'], [context['profile']['claims'][0]['id']])
-        self.assertEqual(self.store.query('SELECT id FROM sources'), [{'id': evaluation}])
+        self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind <> 'style-fingerprint'"),
+                         [{'id': evaluation}])
+        self.assertTrue(self.store.query("SELECT id FROM sources WHERE kind='style-fingerprint'"))
         context = self.runtime.context('PERSON_A')
         self.assertFalse(context['cache_hit'])
         self.assertIsNone(context['last_suggestion'])

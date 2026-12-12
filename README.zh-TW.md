@@ -110,6 +110,8 @@ context輸入：
 
 context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展示給只要求一句回覆的使用者。
 
+風格學習預設開啟，只累積已核對的一對一私聊裡使用者傳送的訊息。至少兩個獨立事件且累計五則可用訊息後，全域風格才參與生成。對單人的微調只存該人物設定。學習開關與首次提示可分別關閉。重新開啟後不會補採關閉期間儲存的訊息。見[說話風格](references/voice.md)。
+
 同一主題加通用規則超過16條時，2.0.1會明確轉STANDARD並提示先整合該主題，避免靜默漏掉已批准理論。這個限制不由無關主題或人物數量觸發；既有規則和私人資料不會因此刪除。
 
 | 命令 | JSON欄位 |
@@ -118,11 +120,13 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | aliases-set | identifier、aliases、expected；保持原人物ID |
 | source-add | identifier（全域為null）、kind、content；可選event_group、sent |
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可選 claim_id、status。支援自由文字反應，帶卡號的反應使用 feedback-record。 |
-| profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、content、event_group。見[畫像記憶](references/profile-memory.md)。 |
+| profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、bubbles（舊版 content 不採樣）、event_group。見[畫像記憶](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每輪最多儲存 10 版，綁定產生它們的聊天，記為未傳送來源。 |
 | feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。原樣須有相符的 sent_reply，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
-| profile-card | identifier；輸出純文字畫像卡 |
-| card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，略過 VOICE v2.3 節。 |
+| style-update | chat_source_id、有序的 messages，可選 ops、tuning。核驗使用者原話，排除此人歷次建議及子字串，按正規化正文去重。刪除建議或重設風格保留指紋，刪除人物時清除。 |
+| style-reset | 空物件。清除 SELF 風格樣本、結論及所有人物微調。 |
+| profile-card | identifier。輸出 PROFILE 與 VOICE 兩節純文字，放在同一個複製區塊。 |
+| card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，丟棄對象不符的 VOICE 微調。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
 | source-delete / person-delete | source_id，可選retain_anonymized替換摘要；或identifier、expected |
 | config-get / config-set / config-reset | scope；scope、data、expected；scope、expected |

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -17,8 +18,13 @@ from pathlib import Path, PurePosixPath
 
 PUBLIC_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 2
+STYLE_DEFAULTS = {'style_learning': True, 'style_learning_notice': True}
+STYLE_FIELDS = {'length': '句长', 'punctuation': '标点', 'catchphrases': '口头禅', 'emoji': '表情', 'humor': '幽默'}
+STYLE_DESCRIPTION_LIMIT = 120
+STYLE_REASON = 'voice_pattern'
 CONFIG_KEYS = {'language', 'tone', 'max_chars', 'nickname', 'avoid', 'relationship_goal',
-               'output_mode', 'extension_enabled', 'extension_generate', 'extension_auto_lowrisk'}
+               'output_mode', 'extension_enabled', 'extension_generate', 'extension_auto_lowrisk',
+               *STYLE_DEFAULTS, 'style_tuning'}
 REQUIRED = {
     'people':{'id','aliases'}, 'aliases':{'alias','person_id'}, 'tombstones':{'id','deleted_at'},
     'revisions':{'scope','value'}, 'sources':{'id','person_id','kind','content','digest','event_group','sent','created_at'},
@@ -36,6 +42,26 @@ class Error(Exception):
 
 class Conflict(Error):
     pass
+
+# SQLite BLOB keys are disjoint from all public (TEXT) configuration scopes.
+# This reserved slot travels in the SQLite snapshot, never in JSON configuration.
+VOICE_KEY_SLOT = b'social-reply/voice-hmac/v1'
+
+
+def voice_key(db, *, create=False):
+    row = db.execute('SELECT data FROM config WHERE scope=?', (VOICE_KEY_SLOT,)).fetchone()
+    if row:
+        if not isinstance(row[0], bytes) or len(row[0]) != 32:
+            raise Error('invalid voice fingerprint key; restore a complete private snapshot')
+        return row[0]
+    if db.execute("SELECT 1 FROM sources WHERE kind IN ('style-fingerprint','style-off-fingerprint') "
+                  "OR digest LIKE 'hmac:%' OR digest LIKE 'bubbles:hmac:%' LIMIT 1").fetchone():
+        raise Error('missing voice fingerprint key; restore a complete private snapshot')
+    if create:
+        key = secrets.token_bytes(32)
+        db.execute('INSERT INTO config(scope,data) VALUES(?,?)', (VOICE_KEY_SLOT, key))
+        return key
+
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -238,6 +264,7 @@ def validate_schema(db, full=False):
     if full and (db.execute('PRAGMA integrity_check').fetchone()[0]!='ok' or db.execute('PRAGMA foreign_key_check').fetchall()):
         raise Error('private integrity check failed')
     if full:
+        voice_key(db)
         active=db.execute('SELECT version FROM core_active WHERE singleton=1').fetchall()
         if len(active)!=1 or not db.execute('SELECT 1 FROM core_versions WHERE version=?',(active[0][0],)).fetchone():
             raise Error('core initialization incomplete')
@@ -251,10 +278,20 @@ def text(value, limit=4096):
         raise Error('invalid or excessive text')
     return value.strip()
 
-def validate_configuration(data):
+def validate_configuration(data, *, scope=None):
     if not isinstance(data,dict) or set(data)-CONFIG_KEYS:raise Error('unsupported configuration field')
     for key,value in data.items():
-        if key.startswith('extension_'):
+        if key in STYLE_DEFAULTS:
+            if scope != 'global' or type(value) is not bool:
+                raise Error('style learning switches require booleans in global configuration')
+        elif key == 'style_tuning':
+            if scope in (None, 'global', 'SELF'):
+                raise Error('style_tuning is only allowed in an individual person configuration')
+            if not isinstance(value, dict) or set(value) - STYLE_FIELDS.keys():
+                raise Error('invalid style tuning fields')
+            for description in value.values():
+                text(description, STYLE_DESCRIPTION_LIMIT)
+        elif key.startswith('extension_'):
             if type(value) is not bool:raise Error('extension flags require booleans')
         elif key=='max_chars':
             if type(value) is not int or not 1<=value<=2000:raise Error('invalid reply length')
@@ -384,38 +421,42 @@ class Store:
             self.db.execute('DELETE FROM cache WHERE person_id=?', (affected,))
 
     def get_config(self, scope):
+        if not isinstance(scope, str):
+            raise Error('invalid configuration scope')
         rows = self.query('SELECT data FROM config WHERE scope=?', (scope,))
         return json.loads(rows[0]['data']) if rows else {}
 
     def configure(self, scope, data, expected):
         expected_version(expected)
-        validate_configuration(data)
         if scope != 'global':
             person_id(scope)
-            if not self.db.execute('SELECT 1 FROM people WHERE id=?', (scope,)).fetchone():
-                raise Error('unknown configuration person')
-        if not isinstance(data, dict) or set(data) - CONFIG_KEYS:
-            raise Error('unsupported configuration field')
-        for key, value in data.items():
-            if key.startswith('extension_') and type(value) is not bool:
-                raise Error('extension flags require booleans')
-            if key == 'max_chars' and (type(value) is not int or not 1 <= value <= 2000):
-                raise Error('invalid reply length')
-            if key == 'avoid' and (not isinstance(value, list) or len(value) > 32 or any(not isinstance(x,str) or len(x)>80 for x in value)):
-                raise Error('invalid avoid list')
-            if key not in {'avoid','max_chars'} and not key.startswith('extension_'):
-                text(value, 500)
-        if data.get('extension_auto_lowrisk') is True:
-            raise Error('automatic activation is not available; confirm each reviewed branch')
+        validate_configuration(data, scope=scope)
         revision_scope = 'config:' + scope
         with self.write(revision_scope, expected) as db:
-            if scope!='global' and not db.execute('SELECT 1 FROM people WHERE id=?',(scope,)).fetchone():
-                raise Error('configuration person removed')
-            row = db.execute('SELECT data FROM config WHERE scope=?', (scope,)).fetchone()
-            merged = json.loads(row[0]) if row else {}
-            merged.update(data)
-            db.execute('INSERT INTO config VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data', (scope, canonical(merged)))
+            if scope != 'global' and not db.execute('SELECT 1 FROM people WHERE id=?', (scope,)).fetchone():
+                raise Error('unknown configuration person')
+            merged = self.patch_configuration(db, scope, data)
         return {'revision': self.revision(revision_scope), 'config': merged}
+
+    @staticmethod
+    def patch_configuration(db, scope, data):
+        row = db.execute('SELECT data FROM config WHERE scope=?', (scope,)).fetchone()
+        previous = json.loads(row[0]) if row else {}
+        merged = dict(previous, **data)
+        if 'style_tuning' in data:
+            descriptions = {}
+            for claim in db.execute(
+                "SELECT content FROM claims WHERE person_id='SELF' AND reason=?", (STYLE_REASON,),
+            ):
+                heading, _, description = claim[0].partition(']')
+                descriptions[heading] = description.strip()
+            deltas = {key: ' '.join(value.split()) for key, value in data['style_tuning'].items()}
+            merged['style_tuning'] = {key: value for key, value in deltas.items()
+                                     if value != descriptions.get(f'[风格:{STYLE_FIELDS[key]}')}
+        if merged != previous:
+            db.execute('INSERT INTO config VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data',
+                       (scope, canonical(merged)))
+        return merged
 
     def export(self, destination):
         target = private_path(destination)
@@ -427,6 +468,7 @@ class Store:
         try:
             with contextlib.closing(sqlite3.connect(temporary)) as copy:
                 self.db.backup(copy)
+                voice_key(copy)
                 copy.execute('PRAGMA secure_delete=ON')
                 with copy:
                     copy.execute('DELETE FROM cache')

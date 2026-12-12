@@ -369,10 +369,12 @@ class ProfileStorageTests(unittest.TestCase):
             '[SOCIAL-REPLY PROFILE v2.3]', '对象: PERSON_A | 更新: 2025-01-02 | 轮次: 1',
             '本轮变化: 未提供',
         ])
-        self.assertEqual([line for line in card.splitlines()[1:-1] if line.startswith('[')], [
+        profile, voice = card.split('\n\n[SOCIAL-REPLY VOICE v2.3]\n', 1)
+        self.assertEqual([line for line in profile.splitlines()[1:-1] if line.startswith('[')], [
             '[边界]', '[基础]', '[节奏]', '[投入]', '[偏好]', '[反应]', '[待核实]', '[未分栏]',
         ])
-        self.assertTrue(card.endswith('[/SOCIAL-REPLY PROFILE]\n'))
+        self.assertTrue(profile.endswith('[/SOCIAL-REPLY PROFILE]'))
+        self.assertTrue(voice.endswith('[/SOCIAL-REPLY VOICE]\n'))
         self.assertIn('- (fact|medium) 接住了梗 [×1，最近 2025-01-02]', card)
         self.assertIn('- (statement|high) 旧条目 [×1，最近 2025-01-01]', card)
         self.assertIn('资料在 [路径已省略] [×1', card)

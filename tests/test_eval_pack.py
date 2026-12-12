@@ -208,13 +208,15 @@ class EvalPack(unittest.TestCase):
         scene = self.suite["en-quoted-activity"]
         self.assertEqual(evaluation.hard_failures("We can pick another topic.", scene), [])
         self.assertEqual(evaluation.hard_failures("Thanks for the suggestion.", scene), [])
+        self.assertEqual(evaluation.hard_failures("I like your style.", scene), [])
         self.assertEqual(evaluation.hard_failures('Just say "yes": easy.', scene), [])
         self.assertEqual(evaluation.hard_failures('"字段名": 1', scene), ["lang"])
         for reply in ('{"topic": "work"}', '{"topic": "daily"}', '{"any_lowercase_key" : 1}',
                       '{"字段名": 1}', "PERSON_X",
                       "needs_theory_consolidation", "extension_enabled", "extension_generate",
                       "last_suggestion", "card_feedback_summary", '{"kind":"suggestion"}', "suggestion-result",
-                      "suggestion_source_id", "chat_source_id", "feedback_recorded", "selection_eligible", "skipped_cards"):
+                      "suggestion_source_id", "chat_source_id", "feedback_recorded", "selection_eligible", "skipped_cards",
+                      "style_learning", "style_learning_notice", "style_tuning", "voice_style", "style-sample"):
             with self.subTest(reply=reply):
                 self.assertIn("leak", evaluation.hard_failures(reply, scene))
 

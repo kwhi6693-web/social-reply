@@ -1,6 +1,8 @@
 {
   "language": "auto",
   "output_mode": "reply",
+  "style_learning": true,
+  "style_learning_notice": true,
   "extension_enabled": false,
   "extension_generate": false,
   "extension_auto_lowrisk": false
