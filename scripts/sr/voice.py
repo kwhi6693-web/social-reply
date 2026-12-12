@@ -100,12 +100,16 @@ def match_text(raw):
     return projection(raw)[0] or normalized_words(raw)
 
 
+def delivery_parts(raw):
+    return ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in raw).split()
+
+
 def ordered_evidence(versions, mac, anchor, round_number):
     for number, version in enumerate(versions, 1):
         remaining = 32
         records = []
         for index, raw in enumerate(version['replies']):
-            chunks = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in raw).split()
+            chunks = delivery_parts(raw)
             parts = [match_text(c) for c in chunks[:remaining]]
             remaining -= len(parts)
             runs = [mac(''.join(parts[i:j])) for i in range(len(parts)) for j in range(i+1, len(parts)+1)]
@@ -220,15 +224,20 @@ class ReplyMatcher:
                 self.exact[digest] = r['version']
         self.candidates = []
         self.marks = {}
+        self.fragments = set()
+        self.locations = {}
         for raw, version in originals:
             body, _, marks = projection(raw)
             body = body or normalized_words(raw)
             self.marks.setdefault(body, []).append(marks)
+            self.fragments.add(body)
+            self.fragments.update(match_text(chunk) for chunk in delivery_parts(raw)[:32])
             self.candidates.append((body, version))
             self.exact[mac(body)] = version
 
     def sequence(self, bubbles, gaps):
         hits = {}
+        self.locations.clear()
         bodies = [match_text(b['text']) if b['speaker'] == '我' else None for b in bubbles]
         for i, body in enumerate(bodies):
             if not body:
@@ -240,12 +249,57 @@ class ReplyMatcher:
                 joined += bodies[j]
                 version = self.exact.get(self.mac(joined))
                 if version:
+                    pos = 0
                     for k in range(i, j+1):
+                        location = (joined, pos)
                         if k not in hits or j-i > hits[k][1]:
                             hits[k] = version, j-i
+                            self.locations[k] = location
+                        elif j-i == hits[k][1] and self.locations[k] != location:
+                            self.locations[k] = None
+                        pos += len(bodies[k])
         return hits
 
-    def difference(self, raw, force=False):
+    def punctuation_at(self, raw, index):
+        # A uniquely matched split retains the offsets in the full delivered text.
+        location = self.locations.get(index)
+        if location is None:
+            return '' if index in self.locations else punctuation(raw, self.marks)
+        joined, start = location
+        body = match_text(raw)
+        if joined == body:
+            return punctuation(raw, self.marks)
+        variants = list(self.marks.get(body, ()))
+        for marks in self.marks.get(joined, ()):
+            variants.append({p-start: mark for p, mark in marks.items() if start <= p <= start+len(body)})
+        return punctuation(raw, {body: variants})
+
+    def _cover_fragments(self, body, covered):
+        # Whole chunks may move or come from different versions. A one-character
+        # chunk participates only in a combination, never as a character blacklist.
+        intervals = []
+        for fragment in sorted(self.fragments):
+            self.budget -= len(body)
+            if self.budget < 0:
+                return False
+            start = body.find(fragment)
+            if start >= 0:
+                if body.find(fragment, start+1) >= 0:
+                    return False
+                intervals.append((start, start+len(fragment)))
+        selected = []
+        for start, end in sorted(intervals, key=lambda pair: (pair[0], -pair[1])):
+            if selected and start < selected[-1][1]:
+                if end <= selected[-1][1]:
+                    continue
+                return False
+            selected.append((start, end))
+        if len(selected) > 1:
+            for start, end in selected:
+                covered[start:end] = b'1' * (end-start)
+        return True
+
+    def difference(self, raw, off, force=False):
         body, positions, _ = projection(raw)
         if not self.complete:
             return 'pending', None, ''
@@ -274,6 +328,8 @@ class ReplyMatcher:
             if full_reply or (joint and size >= 2) or (
                     (score >= EDITED_THRESHOLD or force) and score == best):
                 covered[start:start+size] = b'1' * size
+        if not self._cover_fragments(body, covered):
+            return 'pending', None, ''
         if all(covered):
             return 'ai-inferred' if len(body) < 3 else 'ai-confirmed', version, ''
         if not edited and not any(covered):
@@ -285,7 +341,11 @@ class ReplyMatcher:
             a, b = uncovered.span()
             if (a and positions[a] == positions[a-1]) or (b < len(body) and positions[b] == positions[b-1]):
                 return 'pending', None, ''
-            pieces.append(raw[positions[a] if a else 0:positions[b] if b < len(body) else len(raw)].strip())
+            delta = raw[positions[a] if a else 0:positions[b] if b < len(body) else len(raw)].strip()
+            if delta and not off.excluded(normalized_words(delta)):
+                pieces.append(delta)
+        if not pieces:
+            return 'off', version, ''
         return 'edited', version, '\n'.join(pieces)
 
 

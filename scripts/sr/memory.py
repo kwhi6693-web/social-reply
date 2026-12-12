@@ -10,7 +10,7 @@ from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CL
                        USED_RESULTS, feedback_positions, card_ids, match_suggestion, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
                     LegacyExclusions, ReplyMatcher, align, fingerprint, match_text, normalized_words,
-                    ordered_evidence, punctuation, render_voice, sample_stats, scoped_mac, select_voice, signatures,
+                    ordered_evidence, render_voice, sample_stats, scoped_mac, select_voice, signatures,
                     style_ready, verified_messages)
 
 MAX_CLAIMS = 48
@@ -159,6 +159,31 @@ def _off_text_bodies(content):
         yield '\n'.join(block).strip()
 
 
+class OriginScreens:
+    """One owner, one write transaction. Decode each relevant snapshot at most once."""
+
+    def __init__(self, rows):
+        self.raw = {row['digest']: row['content'] for row in rows}
+        self.loaded = {}
+
+    def get(self, key, default=None):
+        if key not in self.raw:
+            return default
+        if key not in self.loaded:
+            self.loaded[key] = json.loads(self.raw[key])
+        return self.loaded[key]
+
+    def related(self, signatures, event=None):
+        # Exact hex tokens are only a prefilter. Both body and ID are necessary:
+        # missing IDs can align by context, and a conflicting ID must still be seen.
+        tokens = set(signatures)
+        if event:
+            tokens.add(event)
+        for key, raw in self.raw.items():
+            if key == event or len(tokens) > 64 or any(t in raw for t in tokens):
+                yield key, self.get(key)
+
+
 class Memory:
     def __init__(self, store):
         self.s = store
@@ -278,15 +303,14 @@ class Memory:
         return added
 
     def _origins(self, db, owner):
-        return {r['digest']: json.loads(r['content']) for r in db.execute(
-            "SELECT digest,content FROM sources WHERE person_id=? AND kind='style-origin'", (owner,))}
+        return OriginScreens(db.execute(
+            "SELECT digest,content FROM sources WHERE person_id=? AND kind='style-origin'", (owner,)))
 
-    def _remember_screen(self, db, owner, source, bubbles, legacy=False):
+    def _remember_screen(self, db, owner, source, bubbles, screens, legacy=False):
         mac = scoped_mac(db, owner)
         token = mac('chat/' + source)
-        screens = self._origins(db, owner)
-        if token in screens:
-            return screens[token]
+        if token in screens.raw:
+            return screens.get(token)
         items = signatures(bubbles, mac, source)
         anchors = {}
         for row in db.execute("SELECT content FROM sources WHERE person_id=? AND kind='style-fingerprint'", (owner,)):
@@ -305,7 +329,15 @@ class Memory:
         screen = dict(items=items, anchor=anchor, uncertain=bool(anchors and not anchor), legacy=legacy)
         candidates = [set() for _ in items]
         bound = {}
-        for old_token, old in screens.items():
+        stable = {x['stable'] for x in items if x['stable']}
+        bodies = {x['body'] for x in items}
+        missing = {x['body'] for x in items if not x['stable']}
+        tokens = bodies | stable
+        prior = {}
+        for old_token, old in screens.related(tokens, anchor):
+            if not any(x['stable'] in stable or x['body'] in (missing if x['stable'] else bodies)
+                       for x in old['items']):
+                continue
             pairs, uncertain = align(items, old['items'])
             if old_token == anchor:
                 bound = pairs
@@ -316,8 +348,9 @@ class Memory:
                         and old['items'][j]['stable'] and old['items'][pairs[i+1]]['stable']):
                     items[i]['gap_after'] = True
             for i, j in pairs.items():
-                candidates[i].add(old['items'][j]['key'])
-        prior = {item['key']: item for old in screens.values() for item in old['items']}
+                matched = old['items'][j]
+                candidates[i].add(matched['key'])
+                prior[matched['key']] = matched
         local_ids = Counter(it['stable'] for it in items)
         used = Counter(next(iter(c)) for c in candidates if len(c) == 1)
         for i, item in enumerate(items):
@@ -329,7 +362,7 @@ class Memory:
                 previous = prior[next(iter(candidates[i]))]
                 item['key'] = previous['key']
                 item['stable'] = item['stable'] or previous['stable']
-                for field in ('state', 'explicit', 'reply', 'version'):
+                for field in ('state', 'explicit', 'reply', 'version', 'candidate'):
                     if field in previous:
                         item[field] = previous[field]
         # Only the end of a known chat (or an aligned reply in another crop)
@@ -341,31 +374,35 @@ class Memory:
                 if item.get('reply') == anchor and edge is None:
                     edge = i-1
                 if edge is not None and i > edge and i not in bound and item.get('state') in (None, 'pending'):
+                    if item.get('state') == 'pending' and item.get('reply'):
+                        item.setdefault('candidate', item['reply'])
                     item['reply'] = anchor
         screen['edge'] = edge
-        self._insert_source(db, owner, 'style-origin', canonical(screen), token, token, False)
+        screens.raw[token] = canonical(screen)
+        screens.loaded[token] = screen
+        self._insert_source(db, owner, 'style-origin', screens.raw[token], token, token, False)
         return screen
 
     @staticmethod
     def _reply_prefix(db, owner, screens, anchor, first, mac):
         """Walk only unambiguous adjacent predecessors in overlapping live crops."""
-        if not anchor or first.get('reply') != anchor:
+        if not anchor or first.get('candidate', first.get('reply')) != anchor:
             return []
         previous = {}
-        for screen in screens.values():
-            if screen['anchor'] != anchor:
-                continue
+        related = dict(screens.related((), anchor))
+        for screen in related.values():
             for left, right in zip(screen['items'], screen['items'][1:]):
-                if right.get('reply') == anchor:
+                if right.get('candidate', right.get('reply')) == anchor:
                     previous.setdefault(right['key'], set()).add(
-                        left['key'] if left.get('reply') == anchor and not left.get('ambiguous') else None)
+                        left['key'] if left.get('candidate', left.get('reply')) == anchor
+                        and not left.get('ambiguous') and not left.get('gap_after') else None)
         if first['key'] not in previous:
             return []
         lookup = {}
         for row in db.execute("SELECT id,content FROM sources WHERE person_id=? AND kind='chat' "
                               "AND digest LIKE 'bubbles:%'", (owner,)):
-            old = screens.get(mac('chat/' + row['id']))
-            if old and old['anchor'] == anchor:
+            old = related.get(mac('chat/' + row['id']))
+            if old:
                 for item, bubble in zip(old['items'], json.loads(row['content'])['bubbles']):
                     lookup[item['key']] = bubble
         prefix = []
@@ -380,14 +417,66 @@ class Memory:
             prefix.insert(0, (key, lookup[key]))
         return prefix
 
-    def _classify_screen(self, db, owner, source, bubbles, feedback=None):
+    def _complete_pending(self, db, owner, screens, items, bubbles, anchor, mac, matchers):
+        """Resolve a pending run against its original delivery before the new one."""
+        resolved, predecessors = {}, {}
+        for i, item in enumerate(items):
+            event = item.get('candidate', item.get('reply'))
+            replay = item.get('state') in ('ai-confirmed', 'ai-inferred') and 'candidate' in item
+            if (not event or event == anchor or (item.get('state') != 'pending' and not replay)
+                    or item.get('ambiguous') or i in resolved or bubbles[i]['speaker'] != '我'):
+                continue
+            matcher = matchers.get(event)
+            if not matcher:
+                continue
+            prefix = self._reply_prefix(db, owner, screens, event, item, mac) if i == 0 else []
+            joined = ''.join(match_text(b['text']) for _, b in prefix)
+            for j in range(i, min(i+5-len(prefix), len(items))):
+                if (bubbles[j]['speaker'] != '我' or items[j].get('ambiguous')
+                        or (j > i and items[j-1].get('gap_after'))):
+                    break
+                if replay and items[j].get('candidate') != event:
+                    break
+                joined += match_text(bubbles[j]['text'])
+                if j == i and not prefix:
+                    continue
+                version = matcher.exact.get(mac(joined))
+                if version:
+                    for key, bubble in prefix:
+                        state = 'ai-confirmed' if len(match_text(bubble['text'])) >= 3 else 'ai-inferred'
+                        predecessors[key] = dict(state=state, version=version)
+                    pos = sum(len(match_text(b['text'])) for _, b in prefix)
+                    for k in range(i, j+1):
+                        body = match_text(bubbles[k]['text'])
+                        resolved[k] = ('ai-confirmed' if len(body) >= 3 else 'ai-inferred', version)
+                        items[k]['reply'] = items[k]['candidate'] = event
+                        matcher.locations[k] = joined, pos
+                        pos += len(body)
+                    break
+                # Keep an incomplete continuation tied to the same event, even
+                # when another suggestion is delivered before the next crop.
+                if replay:
+                    continue
+                if not matcher.complete or any(joined in text for text, _ in matcher.candidates):
+                    for k in range(i, j+1):
+                        items[k]['candidate'] = event
+                        resolved[k] = ('pending', None)
+                else:
+                    break
+        return resolved, predecessors
+
+    def _classify_screen(self, db, owner, source, bubbles, screens, feedback=None):
         mac = scoped_mac(db, owner)
         token = mac('chat/' + source)
-        screen = self._remember_screen(db, owner, source, bubbles, legacy=True)
-        screens = self._origins(db, owner)
+        screen = self._remember_screen(db, owner, source, bubbles, screens, legacy=True)
         items, anchor = screen['items'], screen['anchor']
         off, legacy = LegacyExclusions(mac), LegacyExclusions(mac)
+        pending = {item.get('candidate', item.get('reply')) for item in items
+                   if item.get('state') == 'pending' or 'candidate' in item}
+        pending -= {None, anchor}
         records, originals, historical = [], [], set()
+        past_records = {key: [] for key in pending}
+        past_originals = {key: [] for key in pending}
         ref = None
         for row in db.execute("SELECT kind,digest,content,id FROM sources WHERE person_id=? "
                               "AND kind IN ('style-off-fingerprint','style-fingerprint','suggestion')", (owner,)):
@@ -395,16 +484,26 @@ class Memory:
             if row['kind'] == 'style-off-fingerprint':
                 off.archived.update({key: set(value) for key, value in data.items()})
             elif row['kind'] == 'suggestion':
-                if data.get('chat_source_id') and mac('chat/' + data['chat_source_id']) == anchor:
-                    ref = row['id']
-                    originals = [(raw, n) for n, version in enumerate(data.get('versions') or [data], 1)
-                                 for raw in version['replies']]
+                if not data.get('chat_source_id'):
+                    continue
+                event = mac('chat/' + data['chat_source_id'])
+                if event == anchor or event in pending:
+                    texts = [(raw, n) for n, version in enumerate(data.get('versions') or [data], 1)
+                             for raw in version['replies']]
+                    if event == anchor:
+                        ref, originals = row['id'], texts
+                    else:
+                        past_originals[event] = texts
             elif isinstance(data, list):
                 legacy.archived[row['digest']] = set(data)
             elif data['anchor'] == anchor:
                 records.append(data)
             elif data['anchor'] != token:
                 historical.update([data['whole'], *data['runs']])
+                if data['anchor'] in pending:
+                    past_records[data['anchor']].append(data)
+        past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in pending}
+        completions, predecessors = self._complete_pending(db, owner, screens, items, bubbles, anchor, mac, past)
         matcher = ReplyMatcher(records, originals, mac)
         edge = screen['edge']
         start = edge + 1 if edge is not None else 0
@@ -436,6 +535,8 @@ class Memory:
                 state = old
             elif item.get('ambiguous'):
                 state = 'pending'
+            elif i in completions and not explicit:
+                state, version = completions[i]
             elif old and item.get('reply') != anchor and old != 'pending':
                 # An earlier instance retains the decision made against its own delivery.
                 state = old
@@ -446,7 +547,7 @@ class Memory:
             elif explicit == 'unused':
                 state, value = 'self', raw
             elif explicit == 'edited':
-                state, version, value = matcher.difference(raw, force=True)
+                state, version, value = matcher.difference(raw, off, force=True)
             elif item['key'] in evidence.get('unresolved', ()):
                 state = 'pending'
             elif legacy.excluded(normalized_words(raw)) or screen['uncertain']:
@@ -467,9 +568,12 @@ class Memory:
             elif old == 'ai-inferred':
                 state = old
             else:
-                state, version, value = matcher.difference(raw)
-            if state.startswith('ai-') and item.get('reply') == anchor:
-                value = punctuation(raw, matcher.marks)
+                state, version, value = matcher.difference(raw, off)
+            if state.startswith('ai-'):
+                if i in completions and item.get('candidate') in past:
+                    value = past[item['candidate']].punctuation_at(raw, i)
+                elif item.get('reply') == anchor:
+                    value = matcher.punctuation_at(raw, i-offset)
             item['state'] = state
             item['version'] = version
             kind = 'verbatim' if state.startswith('ai-') else 'learning_was_off' if state == 'off' else state
@@ -489,25 +593,25 @@ class Memory:
             results[i] = outcome, sample
         changed = False
         by_key = {item['key']: item for item in items if 'state' in item}
+        by_key.update(predecessors)
         for i, (key, bubble) in enumerate(prefix, -len(prefix)):
             if i in hits and i + hits[i][1] >= 0:
                 state = 'ai-confirmed' if len(match_text(bubble['text'])) >= 3 else 'ai-inferred'
                 by_key[key] = dict(state=state, version=hits[i][0])
-        for key, old_screen in screens.items():
-            before = canonical(old_screen)
-            if key == token:
-                old_screen = screen
-            else:
+        for key, old_screen in screens.related(by_key, token):
+            if key != token:
                 for old_item in old_screen['items']:
                     updated = by_key.get(old_item['key'])
                     if updated and old_item.get('state') not in ('off', 'ai-confirmed'):
                         for field in ('state', 'explicit', 'stable', 'version'):
                             if field in updated:
                                 old_item[field] = updated[field]
-            if canonical(old_screen) != before:
+            encoded = canonical(old_screen)
+            if encoded != screens.raw[key]:
                 changed = True
+                screens.raw[key] = encoded
                 db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
-                           (canonical(old_screen), owner, key))
+                           (encoded, owner, key))
         return results, changed
 
     def suggestion_record(self, identifier, replies, cards, topic, round, event_group, chat_source_id):
@@ -700,23 +804,23 @@ class Memory:
                            (confidence, status, now(), claim['id']))
         return removed
 
-    def _correct_samples(self, db, owner, samples, source, results):
-        screens = self._origins(db, owner)
+    def _correct_samples(self, db, owner, samples, source, results, screens):
         mac = scoped_mac(db, owner)
-        current = screens[mac('chat/' + source)]['items']
+        current = screens.get(mac('chat/' + source))['items']
         by_key = {current[i]['key']: pair for i, pair in results.items()}
         removed = set()
         changed = False
         for sid, sample in list(samples.items()):
             if sample['person_id'] != owner:
                 continue
-            screen = screens.get(mac('chat/' + sample['chat_source_id']))
             kept = []
             for msg in sample['messages']:
                 line = msg['line']
                 key = msg.get('instance')
-                if not key and screen and 0 <= line < len(screen['items']):
-                    key = screen['items'][line]['key']
+                if not key:
+                    screen = screens.get(mac('chat/' + sample['chat_source_id']))
+                    if screen and 0 <= line < len(screen['items']):
+                        key = screen['items'][line]['key']
                 if key not in by_key:
                     kept.append(msg)
                     continue
@@ -780,8 +884,9 @@ class Memory:
                     raise NoMemoryChange(receipt)
                 bubbles = json.loads(chat['content'])['bubbles']
                 requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
-                results, recorded = self._classify_screen(db, owner, chat_source_id, bubbles)
-                pruned, removed = self._correct_samples(db, owner, samples, chat_source_id, results)
+                screens = self._origins(db, owner)
+                results, recorded = self._classify_screen(db, owner, chat_source_id, bubbles, screens)
+                pruned, removed = self._correct_samples(db, owner, samples, chat_source_id, results, screens)
                 updates = {label: (content, [ref for ref in sources if ref not in removed])
                            for label, (content, sources) in updates.items()}
                 stats = sample_stats(samples.values())
@@ -792,8 +897,8 @@ class Memory:
                 by_line = {m['line']: m for m in old}
                 seen = {m.get('instance') for sample in samples.values()
                         if sample['person_id'] == owner for m in sample['messages']}
-                current_keys = [it['key'] for it in self._origins(db, owner)[
-                    scoped_mac(db, owner)('chat/' + chat_source_id)]['items']]
+                current = screens.get(scoped_mac(db, owner)('chat/' + chat_source_id))
+                current_keys = [it['key'] for it in current['items']]
                 accepted = False
                 for i in requested:
                     outcome, message = results[i]
@@ -875,7 +980,8 @@ class Memory:
                 raise Error('sent_lines requires structured bubbles')
             return False
         bubbles = json.loads(chat['content'])['bubbles']
-        screen = self._remember_screen(db, owner, source, bubbles, legacy=True)
+        screens = self._origins(db, owner)
+        screen = self._remember_screen(db, owner, source, bubbles, screens, legacy=True)
         matches = feedback_positions(bubbles, sent_reply, sent_lines)
         items = screen['items']
         if screen['edge'] is not None:
@@ -895,13 +1001,41 @@ class Memory:
             return False
         if prior == evidence:
             return False
-        results, changed = self._classify_screen(db, owner, source, bubbles, evidence)
-        corrected, _ = self._correct_samples(db, owner, self._style_samples(db), source, results)
+        results, changed = self._classify_screen(db, owner, source, bubbles, screens, evidence)
+        corrected, _ = self._correct_samples(db, owner, self._style_samples(db), source, results, screens)
         if corrected:
             self.s.advance_revision('person:SELF')
         if changed and explicit and keys and prior and prior['source'] == 'auto':
             return 'upgrade'
         return changed
+
+    def _feedback_snapshot(self, db, owner):
+        """Capture both visible wording and supporting evidence for a correction."""
+        events = self._reaction_events(db, owner)
+        snapshot = {}
+        for claim in self._feedback_claims(db, owner):
+            content = claim['content']
+            match = REACTION_CLAIM.fullmatch(content)
+            if not match and not content.startswith('[待核实] [V'):
+                continue
+            refs = frozenset(row[0] for row in db.execute(
+                'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],)))
+            count = len(events.get(match.groups(), {})) if match else len(refs)
+            snapshot[claim['id']] = (content, count, refs, claim['status'])
+        return snapshot
+
+    @staticmethod
+    def _feedback_changes(before, after):
+        changes = []
+        for key, old in before.items():
+            if key not in after:
+                changes.append('撤回 ' + old[0])
+            elif after[key] != old:
+                new = after[key]
+                wording = old[0] if old[0] == new[0] else f'{old[0]} → {new[0]}'
+                changes.append(f'更新 {wording}（证据 {old[1]} → {new[1]}）')
+        changes.extend('新增 ' + entry[0] for key, entry in after.items() if key not in before)
+        return changes
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
                         sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None,
@@ -958,6 +1092,7 @@ class Memory:
                 strengthened = self._feedback_origins(db, identifier, chat_source_id, sent_reply,
                                                       sent_lines, result, explicit)
                 pending_cards = cards
+                before = None
                 if previous:
                     prior = json.loads(previous['content'])
                     warnings = prior.pop('warnings', [])
@@ -966,6 +1101,14 @@ class Memory:
                         if (strengthened != 'upgrade' or prior['chat_source_id'] != chat_source_id
                                 or prior['result'] == result):
                             raise Error('this suggestion already has a different recorded result')
+                        before = self._feedback_snapshot(db, identifier)
+                        if prior['result'] == 'unused':
+                            # Only withdraw a generated streak supported by this corrected chat.
+                            for card in prior['cards']:
+                                content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
+                                db.execute("DELETE FROM claims WHERE person_id=? AND content=? AND reason='hypothesis' "
+                                           "AND id IN (SELECT claim_id FROM claim_sources WHERE source_id=?)",
+                                           (identifier, content, chat_source_id))
                         # Replace an automatic observation in place. Rebuild affected card evidence.
                         db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), previous['id']))
                         _, _, removed = self._rebuild_deleted_reactions(db, [], identifier, self._reaction_keys(prior))
@@ -1007,7 +1150,10 @@ class Memory:
                                 changes.append(content)
                             else:
                                 warnings.add('待核实栏已满，未新增条目')
-                receipt = dict(result=result, recorded=True, duplicate=previous is not None, changes=changes,
+                if before is not None:
+                    changes = self._feedback_changes(before, self._feedback_snapshot(db, identifier))
+                receipt = dict(result=result, recorded=True, duplicate=previous is not None and not strengthened,
+                               changes=changes,
                                suggestion_version=version, cards=cards, warnings=sorted(warnings),
                                skipped_cards=skipped_cards)
                 if previous and not changes and not strengthened:
@@ -1268,8 +1414,9 @@ class Memory:
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 self._mark_learning_off(db, identifier, source_id, content, bubbles)
                 if bubbles and identifier != 'SELF':
-                    self._remember_screen(db, identifier, source_id, bubbles)
-                    self._classify_screen(db, identifier, source_id, bubbles)
+                    screens = self._origins(db, identifier)
+                    self._remember_screen(db, identifier, source_id, bubbles, screens)
+                    self._classify_screen(db, identifier, source_id, bubbles, screens)
                 changed_ids = set()
                 for op in ops:
                     claim_ids, change, unlinked = self._profile_op(
