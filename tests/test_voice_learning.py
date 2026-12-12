@@ -477,6 +477,27 @@ class VoiceLearningTests(unittest.TestCase):
         self.check_off_text_overlap('source-add', '无前缀消息\r\n  \n我: 今天下雨\n对方：记得带伞\n对方: 周末见\n备注:未确认',
                                     ['无前缀消息', '今天下雨', '记得带伞', '周末见', '备注:未确认'])
 
+    def test_off_text_profile_multiline(self):
+        self.check_off_text_overlap('profile-update', '我：明天见\n记得带伞\n对方：好', ['明天见\n记得带伞'])
+
+    def test_off_text_source_multiline(self):
+        self.check_off_text_overlap('source-add', '我：明天见\n记得带伞\n对方：好', ['明天见\n记得带伞'])
+
+    def test_off_text_middle_line_only(self):
+        self.check_off_text_overlap('profile-update', '我：明天见\n记得带伞\n别迟到', ['记得带伞'])
+
+    def test_off_text_initial_and_final_blocks(self):
+        self.check_off_text_overlap('source-add', '第一行\r\n第二行\r\n对方: 好\n我: 甲\n\n乙',
+                                    ['第一行\n第二行', '甲\n\n乙'])
+
+    def test_off_text_only_lines_and_eligible_whole_blocks(self):
+        self.store.configure('global', {'style_learning': False}, 0)
+        self.memory.source('PERSON_A', 'chat', '甲\n乙\n对方：丙\n丁\n我: 戊\n己\n庚\n我：辛\n壬')
+        rows = self.store.query("SELECT content FROM sources WHERE kind='style-off-fingerprint'")
+        self.assertEqual(len(rows), 1)
+        # Nine individual lines plus the initial block and two user blocks.
+        self.assertEqual(len(json.loads(rows[0]['content'])), 12)
+
     def test_off_fingerprints_owned_by_individual_sources_and_person(self):
         self.store.configure('global', {'style_learning': False}, 0)
         a = self.chat('PERSON_A', '一', ['晚安呀', '独有'])

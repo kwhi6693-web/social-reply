@@ -136,6 +136,27 @@ def check_card(identifier, content, *, matches_alias=None):
     return dict(matched_by=matched_by, **select_voice(voice_sections, {target, identifier}))
 
 
+def _off_text_bodies(content):
+    """Keep every line, plus whole multiline blocks for unknown initial text and 我."""
+    speaker = None
+    block = []
+    for line in content.splitlines():
+        body = line.strip()
+        prefix = re.match(r'^(我|对方)\s*[:：]', body)
+        if prefix:
+            if len(block) > 1:
+                yield '\n'.join(block).strip()
+            block = []
+            speaker = prefix.group(1)
+            body = body[prefix.end():].strip()
+        if body:
+            yield body
+        if speaker != '对方':
+            block.append(body)
+    if len(block) > 1:
+        yield '\n'.join(block).strip()
+
+
 class Memory:
     def __init__(self, store):
         self.s = store
@@ -220,10 +241,7 @@ class Memory:
         if bubbles:
             bodies = (b['text'] for b in bubbles if b['speaker'] == '我')
         else:
-            # Plain transcripts have no verified speakers. Exclude every body,
-            # keeping unknown prefixes intact, without creating learning samples.
-            bodies = (re.sub(r'^(?:我|对方)\s*[:：]', '', line.strip()).strip()
-                      for line in content.splitlines())
+            bodies = _off_text_bodies(content)
         for body in bodies:
             if body:
                 words = normalized_words(body)
