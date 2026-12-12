@@ -33,32 +33,35 @@ def _join_reply_parts(parts):
     return ''.join(joined)
 
 
-def _normalized_reply(reply):
+def _normalized_reply(reply, *, strip_all_punctuation=False):
     if not isinstance(reply, str):
         return ''
     value = unicodedata.normalize('NFKC', reply).casefold().strip()
-    while value and unicodedata.category(value[-1]).startswith('P'):
-        value = value[:-1].rstrip()
+    if strip_all_punctuation:
+        value = ''.join(char for char in value if not unicodedata.category(char).startswith('P'))
+    else:
+        while value and unicodedata.category(value[-1]).startswith('P'):
+            value = value[:-1].rstrip()
     return _join_reply_parts(value.split())
 
 
 def match_suggestion(versions, sent_reply):
     """Return the closest 1-based delivery and result, or (None, 'unknown')."""
-    if isinstance(sent_reply, list):
-        if not sent_reply or any(not isinstance(part, str) or not part.strip() for part in sent_reply):
-            return None, 'unknown'
-        sent = _join_reply_parts(_normalized_reply(part) for part in sent_reply)
-    else:
-        sent = _normalized_reply(sent_reply)
-    if not sent:
+    messages = sent_reply if isinstance(sent_reply, list) else [sent_reply]
+    if not messages or any(not isinstance(part, str) or not part.strip() for part in messages):
         return None, 'unknown'
-    candidates = [(_normalized_reply(reply), version)
+    exact_sent = _join_reply_parts(_normalized_reply(part, strip_all_punctuation=True) for part in messages)
+    if not exact_sent:
+        return None, 'unknown'
+    candidates = [(reply, version)
                   for version, delivery in enumerate(versions, 1) for reply in delivery['replies']]
-    for candidate, version in reversed(candidates):
-        if candidate == sent:
+    for reply, version in reversed(candidates):
+        if _normalized_reply(reply, strip_all_punctuation=True) == exact_sent:
             return version, 'verbatim'
+
+    sent = _join_reply_parts(_normalized_reply(part) for part in messages)
     scores = ((SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
-              for candidate, version in candidates if candidate)
+              for reply, version in candidates if (candidate := _normalized_reply(reply)))
     score, version = max(scores, default=(0.0, None))
     if version is None:
         return None, 'unknown'

@@ -166,12 +166,14 @@ class SuggestionFeedbackTests(unittest.TestCase):
     def test_classifier_four_results_and_chinese_short_reply_boundaries(self):
         cases = (
             (['好的'], ' 好 的！ ', 'verbatim'),
+            (['好的。'], '好的！', 'verbatim'),
             (['行', '好的'], '行。', 'verbatim'),
             (['好的'], '好', 'edited'),
             (['好的'], '行', 'unused'),
             (['好的'], None, 'unknown'),
             (['好的'], ['好', None], 'unknown'),
             (['好啊走吧'], ['好啊！！', '走吧。'], 'verbatim'),
+            (['又加班？请你奶茶'], ['又加班？', '请你奶茶'], 'verbatim'),
             (['明天我会去'], ['明天', '我不会去'], 'edited'),
             (['行吧那就周六'], '行吧 那就周六！', 'verbatim'),
             (['I can go'], "I can't go", 'edited'),
@@ -180,6 +182,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
             (['ありがとう'], 'あり がとう！', 'verbatim'),
             (['좋아요'], '좋아 요.', 'verbatim'),
             (['……'], '行', 'unknown'),
+            (['甲……乙'], '甲丙丙', 'unused'),
             (['甲' * 20], '甲' * 17 + '乙' * 3, 'edited'),
             (['甲' * 20], '甲' * 7 + '乙' * 13, 'edited'),
             (['甲' * 20], '甲' * 6 + '乙' * 14, 'unused'),
@@ -370,13 +373,13 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'"), [])
 
     def test_card_header_lists_pending_suggestion_and_clears_after_feedback(self):
-        suggestion = self.suggestion('上轮', reply='等你忙完再聊。')
+        suggestion = self.suggestion('上轮', reply='又加班？请你奶茶')
         card = self.command('profile-card', {'identifier': 'PERSON_A'})
         self.assertEqual(card.splitlines()[0], '[SOCIAL-REPLY PROFILE v2.3]')
-        self.assertEqual(card.splitlines()[3], '上轮建议: V20 | "等你忙完再聊。"')
-        chat = self.chat('我：等你忙完再聊\n对方：好', '本轮')
+        self.assertEqual(card.splitlines()[3], '上轮建议: V20 | "又加班？请你奶茶"')
+        chat = self.chat('我：又加班？\n我：请你奶茶\n对方：好', '本轮')
         request = {'identifier': 'PERSON_A', 'chat_source_id': chat, 'suggestion_source_id': suggestion,
-                   'sent_reply': ['等你忙完！', '再聊！'], 'reaction': '等忙完再聊 → 对方答好',
+                   'sent_reply': ['又加班？', '请你奶茶'], 'reaction': '请喝奶茶 → 对方答好',
                    'category': '平淡回应'}
         result = self.command('feedback-record', request)['result']
         self.assertEqual(result['result'], 'verbatim')
