@@ -219,11 +219,11 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(self.memory.profile('PERSON_A')['claims'][0]['status'], 'revoked')
         self.assertNotIn('不喜欢被叫宝宝', self.memory.profile_card('PERSON_A'))
 
-    def test_claim_upsert_rejects_labels_and_context_quarantines_unverified_boundaries(self):
+    def test_claim_upsert_rejects_other_profile_fields_and_context_quarantines_unverified_boundaries(self):
         source = self.memory.source('PERSON_A', 'chat', '今天回复较慢')['source_id']
         request = dict(identifier='PERSON_A', expected=self.revision(), source_refs=[source],
                        evidence_type='inference', confidence='low', reason='stable_fact')
-        for field in ('基础', '节奏', '投入', '偏好', '边界', '反应', '待核实'):
+        for field in ('基础', '节奏', '投入', '偏好', '边界', '待核实'):
             with self.subTest(field=field):
                 result = self.command('claim-upsert', dict(request, content=f'[{field}] 旧命令提交'))
                 self.assertEqual(result.returncode, 1)

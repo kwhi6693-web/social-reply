@@ -214,7 +214,7 @@ class EvalPack(unittest.TestCase):
                       '{"字段名": 1}', "PERSON_X",
                       "needs_theory_consolidation", "extension_enabled", "extension_generate",
                       "last_suggestion", "card_feedback_summary", '{"kind":"suggestion"}', "suggestion-result",
-                      "suggestion_source_id", "chat_source_id", "feedback_recorded", "selection_eligible"):
+                      "suggestion_source_id", "chat_source_id", "feedback_recorded", "selection_eligible", "skipped_cards"):
             with self.subTest(reply=reply):
                 self.assertIn("leak", evaluation.hard_failures(reply, scene))
 

@@ -50,6 +50,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
         suggestion = self.suggestion(f'proposal-{index}', cards=cards)
         chat = self.chat(f'我：等你忙完再聊\n对方：嗯\n本轮 {index}', event or f'chat-{index}')
         receipt = self.memory.feedback_record('PERSON_A', chat, suggestion, result=result,
+                                              sent_reply='等你忙完再聊' if result == 'verbatim' else None,
                                               reaction=reaction, category=category)
         return suggestion, chat, receipt
 
@@ -107,8 +108,16 @@ class SuggestionFeedbackTests(unittest.TestCase):
         origin = self.chat('对方：今天聊得很开心', '多次改写')
         base = dict(identifier='PERSON_A', cards=['V20'], topic='daily', round=1,
                     event_group='多次改写', chat_source_id=origin)
-        for number in range(12):
-            delivery = self.memory.suggestion_record(**base, replies=[str(number) + '甲' * 1950])
+        for number in range(10):
+            delivery = self.memory.suggestion_record(
+                **base, replies=[f'第{number}版' + '甲' * 1950, f'可选{number}' + '乙' * 1900],
+            )
+        revision = self.store.revision('person:PERSON_A')
+        with self.assertRaisesRegex(Error, '10 versions per event'):
+            self.memory.suggestion_record(**base, replies=['第十一版'])
+        duplicate = self.memory.suggestion_record(**base, replies=['第0版' + '甲' * 1950, '可选0' + '乙' * 1900])
+        self.assertEqual(duplicate, dict(delivery, duplicate=True, version=1))
+        self.assertEqual(self.store.revision('person:PERSON_A'), revision)
         for expected_hit in (False, True):
             context = self.runtime.context('PERSON_A')
             self.assertEqual(context['path'], 'FAST')
@@ -119,8 +128,13 @@ class SuggestionFeedbackTests(unittest.TestCase):
             self.assertNotIn('versions', suggestion)
         source = self.command('source-get', dict(identifier='PERSON_A', source_id=delivery['source_id']))['result']
         versions = json.loads(source['content'])['versions']
-        self.assertEqual(len(versions), 12)
-        self.assertEqual(match_suggestion(versions, '11' + '甲' * 1950), (12, 'verbatim'))
+        self.assertEqual(len(versions), 10)
+        self.assertEqual(match_suggestion(versions, '第9版' + '甲' * 1950), (10, 'verbatim'))
+        header = self.memory.profile_card('PERSON_A').splitlines()[3]
+        self.assertTrue(header.startswith('上轮建议: V20 | "第9版'))
+        self.assertNotIn('第0版', header)
+        self.assertTrue(header.endswith('…'))
+        self.assertEqual(len(header), 120)
 
     def test_person_deletion_cascades_and_prevents_new_suggestions(self):
         self.outcome(1)
@@ -158,8 +172,15 @@ class SuggestionFeedbackTests(unittest.TestCase):
             (['好的'], None, 'unknown'),
             (['好的'], ['好', None], 'unknown'),
             (['好啊走吧'], ['好啊！！', '走吧。'], 'verbatim'),
+            (['明天我会去'], ['明天', '我不会去'], 'edited'),
+            (['行吧那就周六'], '行吧 那就周六！', 'verbatim'),
+            (['I can go'], "I can't go", 'edited'),
+            (['I can go'], ['I can!', 'go.'], 'verbatim'),
+            (['nowhere'], ['now', 'here'], 'edited'),
+            (['ありがとう'], 'あり がとう！', 'verbatim'),
+            (['좋아요'], '좋아 요.', 'verbatim'),
             (['……'], '行', 'unknown'),
-            (['甲' * 20], '甲' * 17 + '乙' * 3, 'verbatim'),
+            (['甲' * 20], '甲' * 17 + '乙' * 3, 'edited'),
             (['甲' * 20], '甲' * 7 + '乙' * 13, 'edited'),
             (['甲' * 20], '甲' * 6 + '乙' * 14, 'unused'),
         )
@@ -188,9 +209,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
         suggestion = self.suggestion('待回流')
         chat = self.chat('我：等你忙完再聊\n对方：嗯', '已发送')
         revision = self.store.revision('person:PERSON_A')
+        with self.assertRaisesRegex(Error, 'verbatim feedback requires sent_reply'):
+            self.memory.feedback_record('PERSON_A', chat, suggestion, result='verbatim',
+                                        sent_reply='等你忙完就别聊', reaction='对方只回“嗯”', category='冷淡单字')
         for category in (None, '没接话'):
             with self.subTest(category=category), self.assertRaisesRegex(Error, 'valid reaction category'):
-                self.memory.feedback_record('PERSON_A', chat, suggestion, result='verbatim',
+                self.memory.feedback_record('PERSON_A', chat, suggestion, sent_reply='等你忙完再聊',
                                             reaction='对方只回“嗯”', category=category)
         self.assertEqual(self.store.revision('person:PERSON_A'), revision)
         self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'"), [])
@@ -208,6 +232,33 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual(context['card_feedback_summary'][0]['event_group_count'], 13)
         self.assertIn('（×13）', self.memory.profile_card('PERSON_A'))
 
+    def test_profile_and_claim_writers_reject_card_linked_reactions_but_allow_free_text(self):
+        fake = '[反应] [V20] 自定义类别：补了一句'
+        source = self.chat('对方：补了一句', '已发')
+        op = dict(content=fake, evidence_type='fact', confidence='medium', reason='reaction')
+        expected = self.store.revision('person:PERSON_A')
+        claim = dict(identifier='PERSON_A', source_refs=[source], expected=expected, **op)
+        update = dict(identifier='PERSON_A', expected=expected,
+                      source=dict(kind='chat', content='对方：继续聊', event_group='继续聊'), ops=[op])
+        for command, request in [('claim-upsert', claim), ('profile-update', update)]:
+            error = self.command(command, request, expected_code=1)
+            self.assertIn('feedback-record', error['message'])
+        duplicate = dict(update, source=dict(kind='chat', content='对方：补了一句', event_group='已发'))
+        self.assertIn('feedback-record', self.command('profile-update', duplicate, expected_code=1)['message'])
+        self.assertEqual(self.store.revision('person:PERSON_A'), expected)
+        self.assertEqual(self.store.query('SELECT count(*) AS count FROM sources'), [{'count': 1}])
+        self.command('claim-upsert', dict(claim, content='[反应] 对方平静回了一句'))
+        self.command('profile-update', dict(update, expected=self.store.revision('person:PERSON_A'),
+                                            ops=[dict(op, content='[反应] 对方继续聊')]))
+        self.outcome(1)
+        self.outcome(2, reaction='后面只回了一个字')
+        structured = [item for item in self.memory.profile('PERSON_A')['claims'] if item['content'].startswith('[反应] [V20]')]
+        self.assertEqual(len(structured), 1)
+        self.assertTrue(structured[0]['content'].endswith('后面只回了一个字'))
+        claim = dict(claim, content='[反应] 绕过入口', claim_id=structured[0]['id'],
+                     expected=self.store.revision('person:PERSON_A'))
+        self.assertIn('feedback-record', self.command('claim-upsert', claim, expected_code=1)['message'])
+
     def test_full_reaction_lane_reuses_same_card_or_keeps_feedback_without_a_claim(self):
         _, chat, _ = self.outcome(1)
         prior = self.memory.profile('PERSON_A')['claims'][0]['id']
@@ -219,12 +270,14 @@ class SuggestionFeedbackTests(unittest.TestCase):
         profile = self.memory.profile('PERSON_A')
         self.assertIn('[反应] [V20] 主动推进：对方主动提出新时间',
                       next(claim['content'] for claim in profile['claims'] if claim['id'] == prior))
-        suggestion, chat, receipt = self.outcome(3, cards=['V21'])
+        suggestion, chat, receipt = self.outcome(3, cards=['V20', 'V21'], category='主动推进')
         self.assertTrue(receipt['recorded'])
-        self.assertEqual(receipt['changes'], [])
+        self.assertEqual(receipt['changes'], ['[反应] [V20] 主动推进：轻松调侃加班 → 对方只回“嗯”'])
+        self.assertEqual(receipt['skipped_cards'], ['V21'])
         self.assertIn('反应栏已满，未新增条目', receipt['warnings'])
-        retry = self.memory.feedback_record('PERSON_A', chat, suggestion, result='verbatim',
-                                            reaction='轻松调侃加班 → 对方只回“嗯”', category='冷淡单字')
+        request = dict(identifier='PERSON_A', chat_source_id=chat, suggestion_source_id=suggestion,
+                       sent_reply='等你忙完再聊', reaction='轻松调侃加班 → 对方只回“嗯”', category='主动推进')
+        retry = self.memory.feedback_record(**request)
         self.assertEqual(retry['warnings'], receipt['warnings'])
         context = self.runtime.context('PERSON_A')
         self.assertEqual(len(context['profile']['claims']), 12)
@@ -232,6 +285,35 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertIsNone(observation['claim_id'])
         self.assertEqual(observation['event_group_count'], 1)
         self.assertEqual(len(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'")), 3)
+        filler = next(claim for claim in context['profile']['claims'] if claim['content'] == '[反应] 已有反应 0')
+        self.memory.claim_upsert(identifier='PERSON_A', content=filler['content'], claim_id=filler['id'],
+                                 source_refs=filler['source_refs'], evidence_type='fact', confidence='medium',
+                                 reason='reaction', status='revoked', expected=self.store.revision('person:PERSON_A'))
+        retry = self.memory.feedback_record(**request)
+        self.assertTrue(retry['duplicate'])
+        self.assertEqual(retry['changes'], ['[反应] [V21] 主动推进：轻松调侃加班 → 对方只回“嗯”'])
+        self.assertEqual(retry['skipped_cards'], [])
+        self.assertEqual(retry['warnings'], [])
+        self.assertEqual(self.memory.feedback_record(**request)['changes'], [])
+        self.assertEqual(len(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'")), 3)
+        observations = {item['card']: item for item in self.runtime.context('PERSON_A')['card_feedback_summary']
+                        if item['category'] == '主动推进'}
+        self.assertEqual(observations['V20']['event_group_count'], 2)
+        self.assertEqual(observations['V21']['event_group_count'], 1)
+        self.assertIsNotNone(observations['V21']['claim_id'])
+
+    def test_feedback_consolidates_duplicate_keys_before_updating_the_description(self):
+        _, chat, _ = self.outcome(1, reaction='第一次')
+        with self.store.write('person:PERSON_A') as db:
+            self.memory._write_claim(db, 'PERSON_A', None, '[反应] [V20] 冷淡单字：另一条',
+                                     [chat], 'fact', 'medium', 'reaction', 'active')
+        rows = self.store.query('SELECT id,content FROM claims ORDER BY updated_at,id')
+        description = rows[1]['content'].split('：', 1)[1]
+        self.assertTrue(self.outcome(2, reaction=description)[2]['recorded'])
+        claims = self.memory.profile('PERSON_A')['claims']
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0]['content'], rows[1]['content'])
+        self.assertEqual(claims[0]['event_group_count'], 2)
 
     def test_unknown_skips_writes_and_interrupts_consecutive_unused(self):
         for index, result in enumerate(('unused', 'unknown', 'unused', 'unused', 'unused'), 1):
@@ -277,6 +359,16 @@ class SuggestionFeedbackTests(unittest.TestCase):
         result = self.memory.feedback_record('PERSON_A', now, old, result='unused')
         self.assertTrue(result['recorded'])
 
+    def test_feedback_rejects_another_transcript_of_the_suggestion_event(self):
+        suggestion = self.suggestion('原事件')
+        chat = self.chat('我：等你忙完再聊\n对方：补充同一段', '原事件')
+        request = dict(identifier='PERSON_A', chat_source_id=chat, suggestion_source_id=suggestion, result='unused')
+        revision = self.store.revision('person:PERSON_A')
+        error = self.command('feedback-record', request, expected_code=1)
+        self.assertIn('different event_group', error['message'])
+        self.assertEqual(self.store.revision('person:PERSON_A'), revision)
+        self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'"), [])
+
     def test_card_header_lists_pending_suggestion_and_clears_after_feedback(self):
         suggestion = self.suggestion('上轮', reply='等你忙完再聊。')
         card = self.command('profile-card', {'identifier': 'PERSON_A'})
@@ -303,3 +395,37 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.memory.delete_source(chat_2)
         self.assertEqual(self.runtime.context('PERSON_A')['card_feedback_summary'], [])
         self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion-result'"), [])
+        self.assertEqual(self.memory.profile('PERSON_A')['claims'], [])
+
+    def test_deleting_latest_chat_rebuilds_the_reaction_from_the_previous_event(self):
+        _, first, _ = self.outcome(1, reaction='第一轮只回复一个字')
+        suggestion, second, _ = self.outcome(2, reaction='第二轮只回复一个字')
+        cached = self.runtime.context('PERSON_A')
+        claim_id = cached['profile']['claims'][0]['id']
+        self.assertIn('第二轮', cached['profile']['claims'][0]['content'])
+        self.assertEqual(cached['card_feedback_summary'][0]['event_group_count'], 2)
+        receipt = self.memory.delete_source(second)
+        self.assertEqual(receipt['claims_retained'], [claim_id])
+        rebuilt = self.runtime.context('PERSON_A')
+        self.assertFalse(rebuilt['cache_hit'])
+        self.assertEqual(rebuilt['card_feedback_summary'][0]['event_group_count'], 1)
+        self.assertFalse(rebuilt['card_feedback_summary'][0]['selection_eligible'])
+        self.assertEqual(rebuilt['profile']['claims'][0]['source_refs'], [first])
+        self.assertIn('第一轮只回复一个字（×1）', self.memory.profile_card('PERSON_A'))
+        self.assertNotIn('第二轮只回复一个字', canonical(rebuilt))
+        self.memory.delete_source(suggestion)
+        self.memory.delete_source(first)
+        self.assertEqual(self.memory.profile('PERSON_A')['claims'], [])
+
+    def test_deleting_bound_origin_removes_its_suggestion_and_reaction(self):
+        _, evaluation, _ = self.outcome(1)
+        context = self.runtime.context('PERSON_A')
+        origin = context['last_suggestion']['chat_source_id']
+        deleted = self.memory.delete_source(origin)
+        self.assertEqual(deleted['claims_removed'], [context['profile']['claims'][0]['id']])
+        self.assertEqual(self.store.query('SELECT id FROM sources'), [{'id': evaluation}])
+        context = self.runtime.context('PERSON_A')
+        self.assertFalse(context['cache_hit'])
+        self.assertIsNone(context['last_suggestion'])
+        self.assertEqual(context['profile']['claims'], [])
+        self.assertEqual(context['card_feedback_summary'], [])

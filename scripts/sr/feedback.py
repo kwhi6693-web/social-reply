@@ -6,24 +6,40 @@ from difflib import SequenceMatcher
 from .integrity import Error, text
 from .knowledge import TOPICS
 
-VERBATIM_THRESHOLD = 0.85
 EDITED_THRESHOLD = 0.35
+MAX_SUGGESTION_VERSIONS = 10
+SUGGESTION_CARD_LINE_LIMIT = 120
 RESULTS = {'verbatim', 'edited', 'unused', 'unknown'}
 USED_RESULTS = {'verbatim', 'edited'}
 REACTION_CATEGORIES = ('接住展开', '平淡回应', '冷淡单字', '回避转移', '主动推进', '拒绝收住')
 CARD_ID = re.compile(r'V(?:0[1-9]|[1-3][0-9])')
-REACTION_CLAIM = re.compile(rf'\[反应\] \[(V\d{{2}})\] ({"|".join(REACTION_CATEGORIES)})：.+')
-LEGACY_REACTION = re.compile(r'\[反应\] \[(V\d{2})\|(?:原样|改写)\] .+')
+REACTION_PREFIX = re.compile(r'\[反应\]\s*\[V[0-9]{2}\]')
+REACTION_CLAIM = re.compile(rf'\[反应\] \[({CARD_ID.pattern})\] ({"|".join(REACTION_CATEGORIES)})：.+')
 SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_source_id'}
+CJK_NAMES = ('CJK ', 'HIRAGANA ', 'KATAKANA ', 'HANGUL ', 'IDEOGRAPHIC ')
+
+
+def _join_reply_parts(parts):
+    joined = []
+    previous = ''
+    for part in parts:
+        if not part:
+            continue
+        if previous and not (unicodedata.name(previous[-1], '').startswith(CJK_NAMES)
+                             and unicodedata.name(part[0], '').startswith(CJK_NAMES)):
+            joined.append(' ')
+        joined.append(part)
+        previous = part
+    return ''.join(joined)
 
 
 def _normalized_reply(reply):
     if not isinstance(reply, str):
         return ''
-    value = ''.join(unicodedata.normalize('NFKC', reply).casefold().split())
+    value = unicodedata.normalize('NFKC', reply).casefold().strip()
     while value and unicodedata.category(value[-1]).startswith('P'):
-        value = value[:-1]
-    return value
+        value = value[:-1].rstrip()
+    return _join_reply_parts(value.split())
 
 
 def match_suggestion(versions, sent_reply):
@@ -31,21 +47,21 @@ def match_suggestion(versions, sent_reply):
     if isinstance(sent_reply, list):
         if not sent_reply or any(not isinstance(part, str) or not part.strip() for part in sent_reply):
             return None, 'unknown'
-        sent = ''.join(_normalized_reply(part) for part in sent_reply)
+        sent = _join_reply_parts(_normalized_reply(part) for part in sent_reply)
     else:
         sent = _normalized_reply(sent_reply)
     if not sent:
         return None, 'unknown'
-    scores = (
-        (SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
-        for version, delivery in enumerate(versions, 1)
-        for reply in delivery['replies'] if (candidate := _normalized_reply(reply))
-    )
+    candidates = [(_normalized_reply(reply), version)
+                  for version, delivery in enumerate(versions, 1) for reply in delivery['replies']]
+    for candidate, version in reversed(candidates):
+        if candidate == sent:
+            return version, 'verbatim'
+    scores = ((SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
+              for candidate, version in candidates if candidate)
     score, version = max(scores, default=(0.0, None))
     if version is None:
         return None, 'unknown'
-    if score >= VERBATIM_THRESHOLD:
-        return version, 'verbatim'
     return version, 'edited' if score >= EDITED_THRESHOLD else 'unused'
 
 

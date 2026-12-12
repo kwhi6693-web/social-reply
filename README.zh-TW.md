@@ -117,10 +117,10 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | person-add / person-resolve / profile-get | identifier、可選aliases（未知時空列表）；或alias；或identifier |
 | aliases-set | identifier、aliases、expected；保持原人物ID |
 | source-add | identifier（全域為null）、kind、content；可選event_group、sent |
-| claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected；可選claim_id、status |
+| claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可選 claim_id、status。支援自由文字反應，帶卡號的反應使用 feedback-record。 |
 | profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、content、event_group。見[畫像記憶](references/profile-memory.md)。 |
-| suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每版已交付成稿綁定產生它的聊天，記為未傳送來源。 |
-| feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。寫入知識卡反應時須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
+| suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每輪最多儲存 10 版，綁定產生它們的聊天，記為未傳送來源。 |
+| feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。原樣須有相符的 sent_reply，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
 | profile-card | identifier；輸出純文字畫像卡 |
 | card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，略過 VOICE v2.3 節。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
