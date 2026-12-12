@@ -98,6 +98,28 @@ class SuggestionFeedbackTests(unittest.TestCase):
         result = self.command('feedback-record', feedback)['result']
         self.assertEqual((result['result'], result['suggestion_version'], result['cards']), ('verbatim', 2, ['V21']))
 
+    def test_feedback_uses_the_version_whose_internal_punctuation_matches(self):
+        origin = self.chat('对方：今晚有空', '计划')
+        first = '你今晚来？我等你'
+        second = '你今晚来，我等你'
+        base = dict(identifier='PERSON_A', chat_source_id=origin, round=1, topic='daily', event_group='计划')
+        suggestion = self.command('suggestion-record', dict(base, replies=[first], cards=['V20']))['result']
+        self.command('suggestion-record', dict(base, replies=[second], cards=['V21']))
+        chat = self.chat(f'我：{first}\n对方：来', '下一轮')
+        request = dict(identifier='PERSON_A', chat_source_id=chat, suggestion_source_id=suggestion['source_id'],
+                       sent_reply=first, category='接住展开', reaction='对方答应要来')
+        result = self.command('feedback-record', request)['result']
+        self.assertEqual((result['result'], result['suggestion_version'], result['cards']), ('verbatim', 1, ['V20']))
+
+    def test_suggestion_match_prefers_exact_versions_then_newest_within_the_same_tier(self):
+        sent = ['你今晚来', '我等你']
+        plain = {'replies': ['你今晚来我等你']}
+        question = {'replies': ['你今晚来？我等你']}
+        comma = {'replies': ['你今晚来，我等你']}
+        self.assertEqual(match_suggestion([plain, question, comma], sent), (1, 'verbatim'))
+        self.assertEqual(match_suggestion([question, comma], sent), (2, 'verbatim'))
+        self.assertEqual(match_suggestion([plain, plain, question], sent), (2, 'verbatim'))
+
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
         for card in ('V00', 'V40'):
             with self.subTest(card=card), self.assertRaisesRegex(Error, 'V01–V39'):
@@ -174,6 +196,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
             (['好的'], ['好', None], 'unknown'),
             (['好啊走吧'], ['好啊！！', '走吧。'], 'verbatim'),
             (['又加班？请你奶茶'], ['又加班？', '请你奶茶'], 'verbatim'),
+            (['又加班？请你奶茶'], ['又加班', '请你奶茶'], 'verbatim'),
+            (['又加班？「请你」奶茶，明天见'], ['又加班', '「请你」奶茶', '明天见'], 'verbatim'),
+            (['你今晚来？我等你，到了叫我'], ['你今晚来，我等你', '到了叫我'], 'edited'),
+            (['我1.5小时后到'], '我15小时后到', 'edited'),
+            (["I'll re-sign today."], "I'll resign today.", 'edited'),
+            (['选 #️⃣ 吧'], '选 *️⃣ 吧', 'edited'),
             (['明天我会去'], ['明天', '我不会去'], 'edited'),
             (['行吧那就周六'], '行吧 那就周六！', 'verbatim'),
             (['I can go'], "I can't go", 'edited'),

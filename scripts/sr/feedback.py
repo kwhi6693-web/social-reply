@@ -19,30 +19,59 @@ SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_
 CJK_NAMES = ('CJK ', 'HIRAGANA ', 'KATAKANA ', 'HANGUL ', 'IDEOGRAPHIC ')
 
 
+def _is_cjk(char):
+    return unicodedata.name(char, '').startswith(CJK_NAMES)
+
+
 def _join_reply_parts(parts):
     joined = []
     previous = ''
     for part in parts:
         if not part:
             continue
-        if previous and not (unicodedata.name(previous[-1], '').startswith(CJK_NAMES)
-                             and unicodedata.name(part[0], '').startswith(CJK_NAMES)):
+        if previous and not (_is_cjk(previous[-1]) and _is_cjk(part[0])):
             joined.append(' ')
         joined.append(part)
         previous = part
     return ''.join(joined)
 
 
-def _normalized_reply(reply, *, strip_all_punctuation=False):
+def _normalized_reply(reply):
     if not isinstance(reply, str):
         return ''
     value = unicodedata.normalize('NFKC', reply).casefold().strip()
-    if strip_all_punctuation:
-        value = ''.join(char for char in value if not unicodedata.category(char).startswith('P'))
-    else:
-        while value and unicodedata.category(value[-1]).startswith('P'):
-            value = value[:-1].rstrip()
+    while value and unicodedata.category(value[-1]).startswith('P'):
+        value = value[:-1].rstrip()
     return _join_reply_parts(value.split())
+
+
+def _skip_separators(reply, offset):
+    while offset < len(reply):
+        char = reply[offset]
+        if not (char.isspace() or unicodedata.category(char).startswith('P')):
+            break
+        offset += 1
+    return offset
+
+
+def _is_non_cjk_alnum(char):
+    return char.isalnum() and not _is_cjk(char)
+
+
+def _matches_message_boundaries(reply, parts):
+    if not reply.startswith(parts[0]):
+        return False
+    offset = len(parts[0])
+    for part in parts[1:]:
+        next_content = _skip_separators(reply, offset)
+        # Leading punctuation in the next message still has to match.
+        start = next_content - _skip_separators(part, 0)
+        if start < offset or not reply.startswith(part, start):
+            return False
+        if next_content == offset and _is_non_cjk_alnum(reply[offset - 1]) and _is_non_cjk_alnum(part[0]):
+            return False
+        offset = start + len(part)
+    return offset == len(reply)
 
 
 def match_suggestion(versions, sent_reply):
@@ -50,18 +79,22 @@ def match_suggestion(versions, sent_reply):
     messages = sent_reply if isinstance(sent_reply, list) else [sent_reply]
     if not messages or any(not isinstance(part, str) or not part.strip() for part in messages):
         return None, 'unknown'
-    exact_sent = _join_reply_parts(_normalized_reply(part, strip_all_punctuation=True) for part in messages)
-    if not exact_sent:
+    parts = [part for message in messages if (part := _normalized_reply(message))]
+    if not parts:
         return None, 'unknown'
-    candidates = [(reply, version)
+    sent = _join_reply_parts(parts)
+    candidates = [(_normalized_reply(reply), version)
                   for version, delivery in enumerate(versions, 1) for reply in delivery['replies']]
-    for reply, version in reversed(candidates):
-        if _normalized_reply(reply, strip_all_punctuation=True) == exact_sent:
+    for candidate, version in reversed(candidates):
+        if candidate == sent:
             return version, 'verbatim'
+    if len(parts) > 1:
+        for candidate, version in reversed(candidates):
+            if _matches_message_boundaries(candidate, parts):
+                return version, 'verbatim'
 
-    sent = _join_reply_parts(_normalized_reply(part) for part in messages)
     scores = ((SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
-              for reply, version in candidates if (candidate := _normalized_reply(reply)))
+              for candidate, version in candidates if candidate)
     score, version = max(scores, default=(0.0, None))
     if version is None:
         return None, 'unknown'
