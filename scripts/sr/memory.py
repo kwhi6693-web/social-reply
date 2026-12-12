@@ -15,7 +15,7 @@ from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLe
                     ordered_evidence, render_voice, sample_stats, scoped_mac, select_voice, signatures,
                     style_ready, verified_messages)
 
-ORIGIN_FIELDS = ('state', 'explicit', 'version', 'candidate', 'mixed', 'approved', 'unused_version', 'requested')
+ORIGIN_FIELDS = ('state', 'explicit', 'version', 'candidate', 'mixed', 'mixed_tail', 'approved', 'unused_version', 'requested')
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
@@ -179,6 +179,7 @@ class OriginScreens:
         self.sources = {}  # keyed chat digest -> live source ID, never persisted
         self.transitions = set()
         self.lines = {}
+        self.legacy = {token for token, raw in self.raw.items() if '"legacy":true' in raw}
 
     def get(self, key, default=None):
         if key not in self.raw:
@@ -363,11 +364,17 @@ class Memory:
                 legacy.add(sample['chat_source_id'])
         if legacy:
             mac = scoped_mac(db, owner)
-            for row in db.execute("SELECT id,content FROM sources WHERE person_id=? AND kind='chat' "
-                                  "AND sent=1 AND digest LIKE 'bubbles:%' ORDER BY created_at,id", (owner,)):
+            # 7d72a05 timestamps have only second precision. Index the
+            # narrower transcript before its extension on a tie. Alignment
+            # still requires the usual unique ID/context evidence.
+            pending = []
+            for row in db.execute("SELECT id,content,created_at FROM sources WHERE person_id=? AND kind='chat' "
+                                  "AND sent=1 AND digest LIKE 'bubbles:%'", (owner,)):
                 if row['id'] in legacy and mac('chat/' + row['id']) not in screens.raw:
-                    self._remember_screen(db, owner, row['id'], json.loads(row['content'])['bubbles'],
-                                          screens, legacy=True)
+                    bubbles = json.loads(row['content'])['bubbles']
+                    pending.append((row['created_at'], len(bubbles), row['id'], bubbles))
+            for _, _, source, bubbles in sorted(pending):
+                self._remember_screen(db, owner, source, bubbles, screens, legacy=True)
         return screens
 
     def _remember_screen(self, db, owner, source, bubbles, screens, legacy=False):
@@ -447,6 +454,8 @@ class Memory:
         screen['edge'] = edge
         screens.raw[token] = canonical(screen)
         screens.loaded[token] = screen
+        if legacy:
+            screens.legacy.add(token)
         self._insert_source(db, owner, 'style-origin', screens.raw[token], token, token, False)
         return screen
 
@@ -484,6 +493,20 @@ class Memory:
             prefix.insert(0, (key, lookup[key]))
         return prefix
 
+    @staticmethod
+    def _pending_tail(items, bubbles, start, event, resolved):
+        # No concatenation or comparison beyond the five-bubble window.
+        # Propagate uncertainty only, stopping at a known interruption.
+        for k in range(start, len(items)):
+            if bubbles[k]['speaker'] != '我' or (k > start and items[k-1].get('gap_after')):
+                break
+            item = items[k]
+            if item.get('state') in ('self', 'edited') and not item.get('mixed'):
+                # Ambiguity alone cannot revoke an independently verified sample.
+                continue
+            item.update(candidate=event, mixed_tail=True, mixed=True)
+            resolved[k] = ('pending', None)
+
     def _complete_pending(self, db, owner, screens, items, bubbles, mac, matchers):
         """Resolve a pending run against its original delivery before the new one."""
         resolved, predecessors = {}, {}
@@ -496,6 +519,9 @@ class Memory:
             if not matcher:
                 continue
             if item.get('state') != 'pending' and not replay:
+                continue
+            if item.get('mixed_tail') and not replay:
+                self._pending_tail(items, bubbles, i, event, resolved)
                 continue
             prefix = self._reply_prefix(db, owner, screens, event, item, mac) if i == 0 else []
             joined = ''.join(match_text(b['text']) for _, b in prefix)
@@ -534,6 +560,9 @@ class Memory:
                         resolved[k] = ('pending', None)
                         if mixed and not partial:
                             items[k]['mixed'] = True
+                    if mixed and not partial:
+                        self._pending_tail(items, bubbles, j, event, resolved)
+                        break
                 else:
                     break
         return resolved, predecessors
@@ -933,6 +962,63 @@ class Memory:
             return True
         return False
 
+    def _normalize_legacy(self, db, owner, screens, samples, mac):
+        """Regroup existing evidence after reliable alignment, before correction or deletion."""
+        if not screens.legacy:
+            return False, set()
+        # Only original, live sample rows are destinations. A moved row keeps
+        # its original event even when it now shares a crop with another row.
+        originals = {}
+        digests = dict(db.execute("SELECT id,digest FROM sources WHERE person_id='SELF' AND kind='style-sample'"))
+        for sid, sample in samples.items():
+            if sample['person_id'] == owner and digests[sid] == sha(sample['chat_source_id']):
+                token = mac('chat/' + sample['chat_source_id'])
+                if token in screens.legacy:
+                    originals[token] = sid
+        aligned = {item['key'] for token in originals for item in screens.get(token)['items']
+                   if item.get('aligned') and not item.get('ambiguous')}
+        changes = {}
+
+        def lines_for(ref):
+            if ref not in changes:
+                changes[ref] = {m['line']: m for m in samples[ref]['messages']}
+            return changes[ref]
+
+        for token, sid in originals.items():
+            for msg in samples[sid]['messages']:
+                loc = screens.locate(token, msg['line'])
+                if (loc.key not in aligned or loc.home not in originals or loc.storage != loc.home
+                        or loc.line is None or msg.get('instance', loc.key) != loc.key):
+                    continue
+                # Bind both sides, including a previously unselected home
+                # line. A lone line without independent alignment stays local.
+                if loc.home == token:
+                    if 'instance' not in msg:
+                        lines = lines_for(sid)
+                        lines[loc.line] = dict(lines[loc.line], instance=loc.key)
+                    continue
+                target = originals[loc.home]
+                previous = lines_for(target).get(loc.line)
+                if previous and (previous['text'], previous['kind']) != (msg['text'], msg['kind']):
+                    continue
+                support = set(msg['support']) | set((previous or {}).get('support', []))
+                changes[target][loc.line] = dict(msg, instance=loc.key, line=loc.line, support=sorted(support))
+                del lines_for(sid)[msg['line']]
+        removed = set()
+        for sid, lines in changes.items():
+            if not lines:
+                removed.add(sid)
+                continue
+            sample = samples[sid]
+            sample['messages'] = [lines[i] for i in sorted(lines)]
+            self._store_sample(db, sid, sample)
+            refs = {c for m in sample['messages'] for c in m['support']}
+            db.executemany('INSERT OR IGNORE INTO claim_sources VALUES(?,?)', [(c, sid) for c in sorted(refs)])
+        for sid in removed:
+            db.execute('DELETE FROM sources WHERE id=?', (sid,))
+            del samples[sid]
+        return bool(changes), removed
+
     def _write_samples(self, db, owner, samples, source, results, screens, selected=()):
         """Single admission point for replacements, restorations and explicit selections."""
         # Only admitted entries may reach either an occupied slot or a new row.
@@ -941,8 +1027,7 @@ class Memory:
         token = mac('chat/' + source)
         current = screens.get(token)['items']
         by_key = {current[i]['key']: pair for i, pair in results.items()}
-        removed = set()
-        changed = False
+        changed, removed = self._normalize_legacy(db, owner, screens, samples, mac)
         gained_body = False
         claims = {r['id']: mac(r['content']) for r in self._style_claims(db)}
         homes = {it['key']: screens.locate(token, i).home for i, it in enumerate(current)}
@@ -1672,7 +1757,7 @@ class Memory:
                     screen = self._remember_screen(db, identifier, source_id, bubbles, screens)
                     results, _ = self._classify_screen(db, identifier, source_id, bubbles, screens)
                     token = scoped_mac(db, identifier)('chat/' + source_id)
-                    if any(item.get('home') != token for item in screen['items']):
+                    if screens.legacy or any(item.get('home') != token for item in screen['items']):
                         corrected, _, _, _ = self._write_samples(
                             db, identifier, self._style_samples(db), source_id, results, screens)
                         if corrected:
@@ -2012,17 +2097,25 @@ class Memory:
 
     def _detach_chat_samples(self, db, owner, source, deleting_person=False):
         """Keep each surviving instance on a live crop with its original event."""
-        affected = [(sid, sample) for sid, sample in self._style_samples(db).items()
-                    if sample['person_id'] == owner and
-                    (deleting_person or sample['chat_source_id'] == source)]
         if deleting_person:
-            db.executemany('DELETE FROM sources WHERE id=?', [(sid,) for sid, _ in affected])
-            return len(affected)
+            ids = [(sid,) for sid, sample in self._style_samples(db).items() if sample['person_id'] == owner]
+            db.executemany('DELETE FROM sources WHERE id=?', ids)
+            return len(ids)
+        chat = self._owned_chat(db, owner, source)
+        if chat is None:
+            # Drafts never own learning evidence or recovery metadata.
+            return 0
         screens = self._origins(db, owner)
+        samples = self._style_samples(db)
         if not screens.raw:
-            db.executemany('DELETE FROM sources WHERE id=?', [(sid,) for sid, _ in affected])
-            return len(affected)
+            ids = [(sid,) for sid, sample in samples.items()
+                   if sample['person_id'] == owner and sample['chat_source_id'] == source]
+            db.executemany('DELETE FROM sources WHERE id=?', ids)
+            return len(ids)
         mac = scoped_mac(db, owner)
+        normalized, _ = self._normalize_legacy(db, owner, screens, samples, mac)
+        affected = [(sid, sample) for sid, sample in samples.items()
+                    if sample['person_id'] == owner and sample['chat_source_id'] == source]
         token = mac('chat/' + source)
         original = screens.get(token, {})
         live = {}
@@ -2036,14 +2129,15 @@ class Memory:
                     live.setdefault(item['key'], (row[0], line))
         # A withdrawn instance has no sample row. Move its storage binding
         # independently, preserving the original chat event until the last crop.
-        group = self._owned_chat(db, owner, source)['event_group']
+        group = chat['event_group']
         lost = set()
         for i, item in enumerate(original.get('items', ())):
             key, home, storage, _, event = screens.locate(token, i)
-            if storage != token or item.get('state') in ('ai-confirmed', 'off'):
+            terminal = item.get('state') in ('ai-confirmed', 'off')
+            if storage != token and not terminal:
                 continue
             origin = screens.get(home)
-            if key in live:
+            if key in live and not terminal:
                 target, line = live[key]
                 origin.setdefault('moved', {})[key] = dict(
                     target=mac('chat/' + target), line=line, event=group if event is None else event)
@@ -2081,7 +2175,7 @@ class Memory:
                                                 sample['event_group'])
                     db.execute('INSERT INTO claim_sources SELECT claim_id,? FROM claim_sources WHERE source_id=?',
                                (extra, sid))
-        return len(affected)
+        return len(affected) or int(normalized)
 
     def delete_source(self, source_id, retain_anonymized=None):
         if retain_anonymized is not None:

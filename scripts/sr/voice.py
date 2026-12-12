@@ -349,8 +349,29 @@ class ReplyMatcher:
                 if possible or continuation[0] == tail[0]:
                     possible = True
                     continue
-                block = SequenceMatcher(None, tail, continuation, autojunk=False).find_longest_match()
-                possible = block.size >= 3 or (block.size >= 2 and block.size * 2 >= len(tail))
+                # Count ordered matches across insertions/replacements. Only
+                # three matches are needed, so track the earliest ending offset
+                # for each subsequence length rather than building a diff tree.
+                ends = [0]
+                for ch in continuation:
+                    for size in range(len(ends), 0, -1):
+                        # The first scan per character was charged above.
+                        if size > 1:
+                            self.budget -= len(tail) - ends[size-1]
+                            if self.budget < 0:
+                                return True, False
+                        pos = tail.find(ch, ends[size-1])
+                        if pos < 0:
+                            continue
+                        if size == len(ends):
+                            ends.append(pos+1)
+                        else:
+                            ends[size] = min(ends[size], pos+1)
+                    if len(ends) == 4:
+                        break
+                matched = len(ends) - 1
+                possible = (matched >= 3 or (matched >= 2 and matched * 2 >= min(len(tail), len(continuation)))
+                            or (len(continuation) == 2 and tail[0] == continuation[1]))
         return possible, False
 
     def difference(self, raw, off, force=False, approved=()):

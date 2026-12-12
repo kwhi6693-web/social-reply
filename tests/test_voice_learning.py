@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import hmac
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -100,11 +101,11 @@ class VoiceLearningTests(unittest.TestCase):
 
     def test_H5_disabled_writers(self):
         from sr.voice import StyleLearningDisabled
-        for raw in ('好', '好！'):
+        for raw in ('好', '好！', '好的？'):
             for path in ('style', 'profile', 'verbatim', 'edited', 'unused', 'unknown', None,
                          'upgrade', 'line'):
                 with self.subTest(raw=raw, path=path):
-                    sid = self.delivery('好')
+                    sid = self.delivery(raw.rstrip('！？'))
                     chat, _ = self.learn('PERSON_A', '二', [raw])
                     self.store.configure('global', {'style_learning': False}, 0)
                     if path == 'style':
@@ -268,6 +269,327 @@ class VoiceLearningTests(unittest.TestCase):
         moved, = [row for row in self.samples() if row['event_group'] == '二']
         self.assertEqual([m['text'] for m in json.loads(moved['content'])['messages']], [raw, '夏天烈日炎炎'])
         self.assertEqual(len(self.store.query('SELECT * FROM claim_sources')), 2)
+
+    def _history_case(self, original, parts, boundary=None):
+        self.delivery('下班后' + original)
+        first, initial = self.learn('PERSON_A', '二', parts[:1])
+        self.assert_excluded(initial)
+        # Beyond an interruption the new delivery independently covers the
+        # suffix. It must be recognized on its own, never joined across the gap.
+        suffix = ''.join(parts[boundary:]) if boundary is not None else ''
+        self.suggest(first, '二', suffix or '早安', 2)
+        bubbles = [dict(speaker='我', text=w, id=str(i)) for i, w in enumerate(parts)]
+        expected = ['pending'] * len(parts)
+        if boundary is not None:
+            expected[boundary:] = ['ai-confirmed' if len(w) >= 3 else 'ai-inferred' for w in parts[boundary:]]
+            bubbles.insert(boundary, dict(speaker='对方', text='换个话题'))
+            bubbles.append(dict(speaker='我', text='独立回复'))
+            expected.append('self')
+        wide = self.save('PERSON_A', '三', bubbles)
+        for _ in range(2):
+            r = self.memory.style_update(wide, [b['text'] for b in bubbles if b['speaker'] == '我'])
+            actual = [m['text'] for row in self.samples() for m in json.loads(row['content'])['messages']]
+            self.assertEqual(actual, [] if boundary is None else ['独立回复'])
+            self.assertEqual(self.states(r), expected)
+            if boundary is None:
+                self.assert_excluded(self.memory.style_update(first, parts[:1]))
+
+    def test_H6_history_after_modified_middle_bubble(self):
+        cases = [('我们一起去看电影然后吃饭', ['我们一起', '去看电影呀', '然后吃饭']),
+                 ('我们一起去看电影', ['我们一起', '去呀', '看电影']),
+                 ('我们一起去看场电影', ['我们一起', '先去看个电影呀']),
+                 ('我们一起去看电影然后吃饭', ['我们一起', '去看电影呀', '然后', '吃饭', '明天见']),
+                 ('我们一起去看电影然后吃饭', ['我们一起', '去看电影呀', '然后吃饭', '再聊', '回家', '晚安'])]
+        for original, parts in cases:
+            with self.subTest(parts=parts):
+                self._history_case(original, parts)
+            self.doCleanups()
+            self.setUp()
+
+        for gap in (False, True):
+            with self.subTest(gap=gap):
+                self.delivery('下班后我们一起去看电影然后吃饭')
+                first, _ = self.learn('PERSON_A', '二', ['我们一起'])
+                self.suggest(first, '二', '早安', 2)
+                a, b, c = [dict(speaker='我', text=w, id=w) for w in ('我们一起', '去看电影呀', '然后吃饭')]
+                if gap:
+                    self.save('PERSON_A', '三', [a, b, dict(speaker='对方', text='插话'), c])
+                    crop = self.save('PERSON_A', '四', [a, b, c])
+                    self.assertEqual(self.states(self.memory.style_update(crop, [c['text']])), ['self'])
+                else:
+                    self.save('PERSON_A', '三', [a, b])
+                    crop = self.save('PERSON_A', '四', [b, c])
+                    r = self.memory.style_update(crop, [c['text']])
+                    self.assertEqual(self.states(r), ['pending'])
+                    self.assert_excluded(r)
+            self.doCleanups()
+            self.setUp()
+
+    def test_H6_random_splits(self):
+        rng = random.Random(82406)
+        for n in range(40):
+            original = '我们一起去海边看日落然后坐地铁回家吃饭'
+            cuts = [0, *sorted(rng.sample(range(3, len(original)-1), rng.randint(2, 4))), len(original)]
+            parts = [original[a:b] for a, b in zip(cuts, cuts[1:])]
+            j = rng.randrange(1, len(parts)-1)
+            k = rng.randrange(len(parts[j])+1)
+            parts[j] = parts[j][:k] + '呀' + parts[j][k:]
+            # Insert the other speaker at a random boundary. The original
+            # run ends there. An unrelated new reply must remain eligible.
+            stop = rng.randint(j+1, len(parts)) if rng.randrange(2) else None
+            with self.subTest(n=n, parts=parts, stop=stop):
+                self._history_case(original, parts, stop)
+            self.doCleanups()
+            self.setUp()
+
+    def _legacy_writer(self):
+        # Full checkouts run the actual pinned writer. Shallow CI and source
+        # archives also exercise its line-only fixture below without networking.
+        import shutil
+        import zipfile
+        rev = '7d72a055e3573b4097ff7e42a32b8532247cee1b'
+        if not shutil.which('git') or subprocess.run(
+                ['git', 'cat-file', '-e', rev], cwd=ROOT, capture_output=True).returncode:
+            return None
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        archive = root / 'writer.zip'
+        subprocess.run(['git', 'archive', '--format=zip', '-o', str(archive), rev, 'scripts', 'assets'],
+                       cwd=ROOT, check=True)
+        with zipfile.ZipFile(archive) as files:
+            files.extractall(root)
+        return root / 'scripts'
+
+    def _seed_overlap(self, root, mode, rows, selections, ops):
+        if isinstance(mode, Path):
+            script = """
+from contextlib import closing
+from pathlib import Path
+import json, sys
+from sr.integrity import Store
+from sr.knowledge import Knowledge
+from sr.memory import Memory
+rows, selections, ops = json.load(sys.stdin)
+with closing(Store(Path(sys.argv[1]), create=True)) as store:
+    Knowledge(store).initialize()
+    m = Memory(store)
+    m.person('PERSON_A', [])
+    ids = [m.profile_update('PERSON_A', row, [], store.revision('person:PERSON_A'))['source_id']
+           for row in rows]
+    for source, words in zip(ids, selections):
+        m.style_update(source, words, ops=ops[:1] if source == ids[0] else ops)
+"""
+            subprocess.run([sys.executable, '-B', '-c', script, str(root)], cwd=mode, check=True,
+                           input=json.dumps([rows, selections, ops]), text=True)
+            return
+        with closing(Store(root, create=True)) as store:
+            Knowledge(store).initialize()
+            m = Memory(store)
+            m.person('PERSON_A', [])
+            ids = [m.profile_update('PERSON_A', row, [], store.revision('person:PERSON_A'))['source_id']
+                   for row in rows]
+            if mode == 'fresh':
+                for source, words in zip(ids, selections):
+                    m.style_update(source, words, ops=ops[:1] if source == ids[0] else ops)
+                return
+            from sr.integrity import STYLE_REASON
+            with store.write('person:SELF') as db:
+                db.execute("DELETE FROM sources WHERE kind='style-origin'")
+                db.execute("INSERT INTO people VALUES('SELF','[]')")
+                refs = []
+                for source, row, words in zip(ids, rows, selections):
+                    messages = [dict(line=i, kind='self', text=b['text']) for i, b in enumerate(row['bubbles'])
+                                if b['text'] in words]
+                    payload = dict(chat_source_id=source, person_id='PERSON_A', messages=messages)
+                    refs.append(m._insert_source(db, 'SELF', 'style-sample', canonical(payload),
+                                                 sha(source), row['event_group']))
+                m._write_claim(db, 'SELF', None, ops[0]['content'], refs, 'fact', 'medium', STYLE_REASON, 'active')
+                m._write_claim(db, 'SELF', None, ops[1]['content'], refs[1:], 'fact', 'low', STYLE_REASON, 'pending')
+
+    def test_H7_legacy_split_selection_same_original_event(self):
+        writer = self._legacy_writer()
+        for independent in (False, True):
+            own = [dict(speaker='我', text=w) for w in '甲乙丙丁戊']
+            extra = [dict(speaker='对方', text='后来呢')]
+            if independent:
+                extra.append(dict(speaker='我', text='己'))
+            rows = [dict(kind='chat', event_group='A', bubbles=own),
+                    dict(kind='chat', event_group='B', bubbles=own + extra)]
+            selections = [list('甲乙丙'), list('丁戊己' if independent else '丁戊')]
+            for order in ('AB', 'BA', 'delete-first', 'delete-wide'):
+                for mode in ['fresh', 'fixture'] + ([writer] if writer else []):
+                    with self.subTest(independent=independent, order=order, mode=str(mode)):
+                        temp = tempfile.TemporaryDirectory()
+                        self.addCleanup(temp.cleanup)
+                        root = Path(temp.name).resolve() / 'private'
+                        ops = [dict(content='[风格:句长] 短句'), dict(content='[风格:标点] 少用句号')]
+                        self._seed_overlap(root, mode, rows, selections, ops)
+                        with closing(Store(root)) as store:
+                            m = Memory(store)
+                            db = store.db
+                            ids = dict(db.execute("SELECT event_group,id FROM sources WHERE kind='chat'"))
+                            if order in ('AB', 'BA'):
+                                for group in order:
+                                    m.style_update(ids[group], selections['AB'.index(group)])
+                                    self.assertEqual(m.voice_style('PERSON_A')['ready'], independent)
+                            remaining = 'A' if order == 'delete-wide' else 'B'
+                            m.delete_source(ids['B' if remaining == 'A' else 'A'])
+                            style = m.voice_style('PERSON_A')
+                            claim, marks = [next(c for c in m._style_claims(db) if c['content'] == op['content'])
+                                            for op in ops]
+                            self.assertEqual((marks['status'], marks['confidence']), ('pending', 'low'))
+                            refs = {r[0] for r in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                                                            (claim['id'],))}
+                            samples = m._style_samples(db)
+                            self.assertEqual(refs, set(samples))
+                            linked = {r[0] for r in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                                                               (marks['id'],))}
+                            actual, mark_refs = [], set()
+                            for sid, sample in samples.items():
+                                self.assertEqual(sample['chat_source_id'], ids[remaining])
+                                for msg in sample['messages']:
+                                    if msg['text'] in '甲乙丙丁戊':
+                                        self.assertIn('instance', msg)
+                                    support = [claim['id']]
+                                    if msg['text'] in selections[1]:
+                                        support.append(marks['id'])
+                                        mark_refs.add(sid)
+                                    self.assertEqual(msg['support'], sorted(support))
+                                    actual.append((msg['text'], sample['event_group'], msg['line']))
+                            self.assertEqual(linked, mark_refs)
+                            result = (style['samples'], style['ready'], style['global'], claim['status'],
+                                      claim['confidence'], len(refs), sorted(actual))
+                            if mode == 'fresh':
+                                expected = result
+                                has_extra = independent and remaining == 'B'
+                                self.assertEqual(style['samples'], dict(messages=5+has_extra, chats=1+has_extra))
+                                self.assertEqual(style['global'], {'length': '短句'} if has_extra else {})
+                            else:
+                                self.assertEqual(result, expected)
+
+    def test_M8_delete_unsent_chat_with_existing_origins(self):
+        for setup in ('empty', 'active', 'suspended'):
+            with self.subTest(setup=setup):
+                if setup == 'active':
+                    self.learn('PERSON_A', 'A', ['合法样本'])
+                elif setup == 'suspended':
+                    self._suspend_fifth()
+                before = self.samples(), self._suspended()
+                draft = self.memory.source('PERSON_A', 'chat', '未发草稿', sent=False)['source_id']
+                self.assertTrue(self.memory.delete_source(draft)['source_deleted'])
+                self.assertEqual((self.samples(), self._suspended()), before)
+                with self.assertRaisesRegex(Error, 'source not found'):
+                    self.memory.delete_source(draft)
+            self.doCleanups()
+            self.setUp()
+
+    def test_M9_confirmed_instance_clears_dead_recovery_metadata(self):
+        from sr.voice import scoped_mac
+        for order in ('move-first', 'confirm-first'):
+            with self.subTest(order=order):
+                sid = self.delivery('好')
+                a, _ = self.learn('PERSON_A', '二', ['好！'])
+                b = self.chat('PERSON_A', '三', ['好！', '其他内容'])
+                mac = scoped_mac(self.store.db, 'PERSON_A')
+                key = self.memory._origins(self.store.db, 'PERSON_A').get(mac('chat/' + a))['items'][1]['key']
+                if order == 'move-first':
+                    self.memory.delete_source(a)
+                self.memory.feedback_record('PERSON_A', b, sid, result='verbatim', sent_reply='好！', cards=[])
+                if order == 'confirm-first':
+                    self.memory.delete_source(a)
+                self.memory.delete_source(b)
+                for row in self.store.query("SELECT content FROM sources WHERE kind='style-origin'"):
+                    screen = json.loads(row['content'])
+                    for field in ('moved', 'suspended'):
+                        self.assertNotIn(key, screen.get(field, {}))
+                    for item in screen['items']:
+                        if item['key'] == key:
+                            self.assertEqual(item['state'], 'ai-confirmed')
+                            self.assertNotIn('requested', item)
+                self.assertFalse(self.samples())
+            self.doCleanups()
+            self.setUp()
+
+    def test_recovery_boundaries(self):
+        for case in (1, 2, 3, 4, 6, 7, 8, 10, 15):
+            with self.subTest(case=case):
+                self._check_boundary(case)
+            self.doCleanups()
+            self.setUp()
+
+    def _check_boundary(self, case):
+        person = 'PERSON_A'
+        if case in (1, 2, 3, 4):
+            a, b, raw, confirm = self._suspend_fifth()
+            if case == 1:
+                self.memory.delete_source(b)
+                self.assertEqual(len(self._suspended()), 1)
+                self.memory.delete_source(a)
+            if case == 2:
+                self.memory.delete_source(a)
+                self.store.configure('global', {'style_learning': False}, 0)
+                confirm()
+                self.assertEqual(self.voice()['samples'], dict(messages=4, chats=1))
+                self.assertTrue(self._suspended())
+                self.store.configure('global', {'style_learning': True}, 1)
+                self.memory.style_update(b, [raw])
+                self._check_fifth(b, raw)
+            if case == 3:
+                self.memory.delete_source(a)
+                self.memory.style_reset()
+                confirm()
+                self.assertFalse(self.samples())
+            if case == 4:
+                c = self.save(person, '四', [dict(speaker='对方', text='这句只能留在私聊'),
+                                            dict(speaker='我', id='right', text=raw),
+                                            dict(speaker='对方', text='补图')])
+                for source in (a, b):
+                    self.memory.delete_source(source)
+                    self.assertEqual(len(self._suspended()), 1)
+                self.memory.delete_source(c)
+            self.assertFalse(self._suspended())
+        elif case == 8:
+            from sr.voice import ReplyMatcher, scoped_mac
+            m = ReplyMatcher([], [('甲'*5000 + '乙', 1)], scoped_mac(self.store.db, person))
+            self.assertTrue(m.historical_fragment('甲', '丙'*1000)[0])
+            self.assertLess(m.budget, 0)
+        elif case == 10:
+            sid = self.delivery('明天去散步吧')
+            chat, r = self.learn(person, '二', ['明天去散步呀'])
+            self.assertEqual(self.states(r), ['edited'])
+            self.store.configure('global', {'style_learning': False}, 0)
+            self.memory.feedback_record(person, chat, sid, sent_reply='明天去散步呀', result='unused', cards=[])
+            self.assertNotIn('明天去散步呀', canonical(self.samples()))
+            self.assertEqual(self.voice()['samples'], dict(messages=0, chats=0))
+        else:
+            own = [dict(speaker='我', text=w, id=w) for w in '甲乙丙丁戊己']
+            if case == 15:
+                a = self.save(person, 'A', own)
+                self.memory.style_update(a, list('甲乙丙丁戊己'))
+                b = self.save(person, 'B', own[:3])
+                self.save(person, 'C', own[3:])
+                self.memory.delete_source(a)
+                self.assertEqual(self.voice()['samples'], dict(messages=6, chats=1))
+                self.memory.delete_source(b)
+                self.assertEqual(self.voice()['samples'], dict(messages=3, chats=1))
+                return
+            a = self.save(person, 'A', own[:2])
+            self.memory.style_update(a, list('甲乙'))
+            b = self.save(person, 'B', own[:4])
+            if case == 7:
+                self.store.configure('global', {'style_learning': False}, 0)
+                self.save(person, 'C', own)
+                self.memory.delete_source(a)
+                self.memory.delete_source(b)
+                self.assertFalse(self.samples())
+            if case == 6:
+                self.memory.delete_source(a)
+                self.memory.style_update(b, list('丙丁'))
+                c = self.save(person, 'C', own)
+                self.memory.delete_source(b)
+                self.memory.style_update(c, list('甲乙丙丁戊己'))
+                self.assertEqual(self.voice()['samples'], dict(messages=6, chats=3))
 
     def test_H1_history(self):
         for n, tail in enumerate(('先去看电影呀', '去先看电影呀', '看电影呀', '先去看电影吧')):
