@@ -12,10 +12,11 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode=True
-from sr.integrity import Store, StorageBinding, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
+from sr.integrity import Store, StorageBinding, STYLE_DEFAULTS, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
 from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
+from sr.voice import StyleLearningDisabled
 
 def restore(source, destination, expected_sha256=None):
     source=private_path(source);root=private_path(destination)
@@ -92,6 +93,8 @@ def dispatch(store, command, request):
     if command=='profile-card':return m.profile_card(**request)
     if command=='suggestion-record':return m.suggestion_record(**request)
     if command=='feedback-record':return m.feedback_record(**request)
+    if command=='style-update':return m.style_update(**request)
+    if command=='style-reset':return m.style_reset(**request)
     if command=='claim-upsert':return m.claim_upsert(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
@@ -108,7 +111,9 @@ def dispatch(store, command, request):
     if command=='config-get':
         scope=request.get('scope','global')
         row=store.query('SELECT (SELECT data FROM config WHERE scope=?) AS data, COALESCE((SELECT value FROM revisions WHERE scope=?),0) AS revision',(scope,'config:'+scope))[0]
-        return {'config':json.loads(row['data']) if row['data'] else {},'revision':row['revision']}
+        config=json.loads(row['data']) if row['data'] else {}
+        if scope=='global':config=dict(STYLE_DEFAULTS,**config)
+        return {'config':config,'revision':row['revision']}
     if command=='config-set':return store.configure(**request)
     if command=='config-reset':
         scope=request['scope']
@@ -150,7 +155,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -196,6 +201,8 @@ def main():
         print(canonical({'status':'failed','error':'version_conflict','message':str(exc)}));return 2
     except CardCheckError as exc:
         print(canonical({'status':'failed','error':exc.code,'message':str(exc)}));return 1
+    except StyleLearningDisabled as exc:
+        print(canonical({'status':'failed','error':'style_learning_disabled','message':str(exc)}));return 1
     except Error as exc:
         print(canonical({'status':'failed','error':'operation_failed','message':str(exc)}));return 1
     except (OSError,ValueError,TypeError,KeyError,sqlite3.DatabaseError,zipfile.BadZipFile):

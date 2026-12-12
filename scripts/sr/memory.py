@@ -2,17 +2,20 @@
 import json
 import re
 import uuid
-from .integrity import Error, canonical, now, person_id, sha, text, expected_version
+from .integrity import (Error, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FIELDS, STYLE_REASON, canonical, now,
+                        person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
                        USED_RESULTS, card_ids, match_suggestion, reaction_text, suggestion_data)
+from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
+                    classify_samples, render_voice, sample_stats, select_voice, style_ready, verified_messages)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
 REASONS = {'stable_fact','preference','boundary','correction','stable_pattern','reaction','hypothesis'}
 DIMENSIONS = ('边界', '基础', '节奏', '投入', '偏好', '反应', '待核实')
-STYLE_DIMENSIONS = ('风格:句长', '风格:标点', '风格:口头禅', '风格:表情', '风格:幽默')
+STYLE_DIMENSIONS = tuple(STYLE_LABELS)
 DIMENSION_LIMITS = dict.fromkeys(DIMENSIONS[1:], 6)
 DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
@@ -21,8 +24,6 @@ TRANSCRIPT_LIMIT = 2 * 1024 * 1024
 PROFILE_HEADER = '[SOCIAL-REPLY PROFILE v2.3]'
 PROFILE_HEADERS = {'[SOCIAL-REPLY PROFILE v2.2]', PROFILE_HEADER}
 PROFILE_END = '[/SOCIAL-REPLY PROFILE]'
-VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
-VOICE_END = '[/SOCIAL-REPLY VOICE]'
 OWNED_SOURCE_SQL = 's.person_id=c.person_id AND s.sent=1'
 OWNED_EVIDENCE_SQL = f"""
     EXISTS (
@@ -96,12 +97,15 @@ class CardCheckError(Error):
 def check_card(identifier, content, *, matches_alias=None):
     identifier = text(identifier, 80)
     header = None
+    voice_sections = []
     in_profile = in_voice = saw_profile = saw_voice = False
     for line in text(content, TRANSCRIPT_LIMIT).splitlines():
         line = line.strip()
         if in_voice:
             if line == VOICE_END:
                 in_voice = False
+            elif line:
+                voice_sections[-1].append(line)
         elif in_profile:
             if line == PROFILE_END:
                 in_profile = False
@@ -111,6 +115,7 @@ def check_card(identifier, content, *, matches_alias=None):
                 header = line
         elif line == VOICE_HEADER:
             in_voice = saw_voice = True
+            voice_sections.append([])
         elif line in PROFILE_HEADERS:
             if saw_profile:
                 raise CardCheckError('invalid_profile_card', 'Paste one complete profile card')
@@ -122,10 +127,12 @@ def check_card(identifier, content, *, matches_alias=None):
         raise CardCheckError('invalid_profile_card', 'Paste a complete v2.2 or v2.3 profile card with an 对象 header')
     target = text(match[1], 80)
     if target == identifier:
-        return {'matched_by': 'identifier'}
-    if matches_alias is not None and matches_alias(identifier, target):
-        return {'matched_by': 'alias'}
-    raise CardCheckError('target_mismatch', 'The pasted profile card does not belong to the current target')
+        matched_by = 'identifier'
+    elif matches_alias is not None and matches_alias(identifier, target):
+        matched_by = 'alias'
+    else:
+        raise CardCheckError('target_mismatch', 'The pasted profile card does not belong to the current target')
+    return dict(matched_by=matched_by, **select_voice(voice_sections, {target, identifier}))
 
 
 class Memory:
@@ -262,7 +269,7 @@ class Memory:
         ).fetchone()
 
     @classmethod
-    def _latest_suggestion(cls, db, identifier, before=None):
+    def _latest_suggestion(cls, db, identifier, before=None, *, different_event=None):
         rows = db.execute(
             "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
             "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
@@ -271,7 +278,8 @@ class Memory:
         for row in rows:
             data = json.loads(row['content'])
             origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
-            if origin and (before is None or origin['rowid'] < before):
+            if (origin and (before is None or origin['rowid'] < before)
+                    and origin['event_group'] != different_event):
                 return row, data
         return None
 
@@ -289,6 +297,178 @@ class Memory:
         row, data = suggestion
         return dict(data, source_id=row['id'],
                     feedback_recorded=self._feedback_result(self.s.db, identifier, row['id']) is not None)
+
+    def style_switches(self, global_config=None):
+        if global_config is None:
+            global_config = self.s.get_config('global')
+        return dict({key: global_config.get(key, default) for key, default in STYLE_DEFAULTS.items()},
+                    notice_shown=bool(self.s.revision(NOTICE_SCOPE)))
+
+    @staticmethod
+    def _style_samples(db):
+        return {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
+                for row in db.execute("SELECT id,content,event_group FROM sources "
+                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1")}
+
+    @staticmethod
+    def _style_claims(db):
+        return db.execute("SELECT id,content,confidence,status FROM claims WHERE person_id='SELF' AND reason=?",
+                          (STYLE_REASON,)).fetchall()
+
+    def voice_style(self, identifier, *, global_config=None, person_config=None):
+        stats = sample_stats(self._style_samples(self.s.db).values())
+        ready = style_ready(stats)
+        if person_config is None:
+            person_config = self.s.get_config(identifier) if identifier not in (None, 'SELF') else {}
+        tuning = person_config.get('style_tuning', {}) if identifier not in (None, 'SELF') else {}
+        descriptions = {}
+        active = {}
+        for claim in self._style_claims(self.s.db):
+            key = STYLE_LABELS[claim_label(claim['content'])]
+            descriptions[key] = claim['content'].partition(']')[2].strip()
+            if ready and claim['status'] == 'active':
+                active[key] = descriptions[key]
+        tuning = tuning if isinstance(tuning, dict) else {}
+        deltas = {key: value for key, value in tuning.items()
+                  if key in STYLE_FIELDS and isinstance(value, str) and value != descriptions.get(key)}
+        return {**self.style_switches(global_config), 'samples': stats, 'ready': ready,
+                'global': active, 'style_tuning': deltas}
+
+    @staticmethod
+    def _style_ops(ops):
+        ops = [] if ops is None else ops
+        if not isinstance(ops, list) or len(ops) > len(STYLE_FIELDS):
+            raise Error('style ops must list up to five field updates')
+        updates = {}
+        for op in ops:
+            if not isinstance(op, dict) or 'content' not in op or set(op) - {'content', 'source_refs'}:
+                raise Error('a style op requires content and may name supporting sample IDs')
+            content = text(op['content'], STYLE_DESCRIPTION_LIMIT + 16)
+            label = claim_label(content)
+            if label not in STYLE_LABELS or label in updates:
+                raise Error('style ops must use distinct SELF style field labels')
+            description = text(content.partition(']')[2].strip(), STYLE_DESCRIPTION_LIMIT)
+            refs = op.get('source_refs', [])
+            if (not isinstance(refs, list) or len(refs) > MAX_SOURCE_REFS
+                    or any(not isinstance(ref, str) for ref in refs)):
+                raise Error('style source_refs must list supporting sample IDs')
+            updates[label] = (f"[{label}] {' '.join(description.split())}", refs)
+        return updates
+
+    def _write_style_ops(self, db, updates, sample_id, samples):
+        existing = {claim_label(row['content']): row for row in self._style_claims(db)}
+        changed = False
+        for label, (content, sources) in updates.items():
+            if set(sources) - samples.keys():
+                raise Error('style evidence must refer to saved SELF style samples')
+            previous = existing.get(label)
+            refs = {sample_id, *sources}
+            if previous and previous['content'] == content:
+                historical = {row[0] for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                                                           (previous['id'],))}
+                if refs <= historical:
+                    continue
+                refs.update(historical & samples.keys())
+            else:
+                # Adopt an identical older manual entry without treating its old raw sources as style evidence.
+                identical = db.execute("SELECT id FROM claims WHERE person_id='SELF' AND content=?", (content,)).fetchone()
+                if identical:
+                    if previous:
+                        db.execute('DELETE FROM claims WHERE id=?', (previous['id'],))
+                    previous = identical
+            self._write_claim(db, 'SELF', previous['id'] if previous else None, content, refs,
+                              'fact', 'low', STYLE_REASON, 'pending')
+            changed = True
+        return changed
+
+    def _refresh_style_claims(self, db, samples):
+        removed = []
+        for claim in self._style_claims(db):
+            surviving = [samples[row[0]] for row in db.execute(
+                'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],),
+            ) if row[0] in samples]
+            if not surviving:
+                db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
+                removed.append(claim['id'])
+                continue
+            ready = style_ready(sample_stats(surviving))
+            confidence, status = ('medium', 'active') if ready else ('low', 'pending')
+            if (confidence, status) != (claim['confidence'], claim['status']):
+                db.execute('UPDATE claims SET confidence=?,status=?,updated_at=? WHERE id=?',
+                           (confidence, status, now(), claim['id']))
+        return removed
+
+    def style_update(self, chat_source_id, messages, ops=None, tuning=None):
+        chat_source_id = text(chat_source_id, 80)
+        updates = self._style_ops(ops)
+        try:
+            with self.s.write('person:SELF') as db:
+                switches = self.style_switches()
+                if not switches['style_learning']:
+                    raise StyleLearningDisabled('风格学习已关闭，未保存样本。可随时说“开启风格学习”。')
+                chat = db.execute("SELECT person_id,content,event_group,rowid FROM sources "
+                                  "WHERE id=? AND kind='chat' AND sent=1 AND person_id<>'SELF'",
+                                  (chat_source_id,)).fetchone()
+                if chat is None:
+                    raise Error('style-update needs a saved one-to-one private chat with a person')
+                owner = chat['person_id']
+                if tuning is not None:
+                    validate_configuration({'style_tuning': tuning}, scope=owner)
+                verified = verified_messages(chat['content'], messages, TRANSCRIPT_LIMIT)
+                suggestion = self._latest_suggestion(db, owner, before=chat['rowid'], different_event=chat['event_group'])
+                accepted, outcomes = classify_samples(suggestion[1]['versions'] if suggestion else [], verified)
+                samples = self._style_samples(db)
+                receipt = {'sample_source_id': None, 'messages': outcomes,
+                           'suggestion_source_id': suggestion[0]['id'] if suggestion else None,
+                           'samples': sample_stats(samples.values()), 'show_notice': False}
+                if not accepted:
+                    raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
+                if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
+                    raise Error('SELF was deleted; explicit recreation is required')
+                db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
+                digest = sha(chat_source_id)
+                existing = self._find_source(db, 'SELF', 'style-sample', digest)
+                by_line = {item['line']: item for item in samples[existing[0]]['messages']} if existing else {}
+                changed = any(by_line.get(item['line']) != item for item in accepted)
+                by_line.update((item['line'], item) for item in accepted)
+                sample = dict(chat_source_id=chat_source_id, person_id=owner,
+                              messages=[by_line[line] for line in sorted(by_line)])
+                if existing:
+                    sample_id = existing[0]
+                    if changed:
+                        db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(sample), sample_id))
+                else:
+                    sample_id = self._insert_source(db, 'SELF', 'style-sample', canonical(sample),
+                                                    digest, chat['event_group'])
+                samples[sample_id] = dict(sample, event_group=chat['event_group'])
+                claims_changed = self._write_style_ops(db, updates, sample_id, samples)
+                if changed or claims_changed:
+                    self._refresh_style_claims(db, samples)
+                tuning_changed = False
+                if tuning is not None:
+                    current = self.s.get_config(owner).get('style_tuning', {})
+                    merged = self.s.patch_configuration(db, owner, {'style_tuning': tuning})
+                    if current != merged['style_tuning']:
+                        self.s.advance_revision('config:' + owner)
+                        tuning_changed = True
+                show_notice = switches['style_learning_notice'] and not switches['notice_shown']
+                if show_notice:
+                    self.s.advance_revision(NOTICE_SCOPE)
+                stats = sample_stats(samples.values())
+                receipt.update(sample_source_id=sample_id, samples=stats, ready=style_ready(stats),
+                               show_notice=show_notice)
+                if not (changed or claims_changed or tuning_changed or show_notice):
+                    raise NoMemoryChange(receipt)
+        except NoMemoryChange as unchanged:
+            return unchanged.receipt
+        return receipt
+
+    def style_reset(self):
+        with self.s.write('person:SELF') as db:
+            removed = db.executemany("DELETE FROM claims WHERE person_id='SELF' AND content LIKE ?",
+                                     ((f'[{label}]%',) for label in STYLE_DIMENSIONS)).rowcount
+            samples = db.execute("DELETE FROM sources WHERE person_id='SELF' AND kind='style-sample'").rowcount
+        return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
                         sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None):
@@ -515,6 +695,8 @@ class Memory:
             if claim_id:
                 previous = self._claim_by_id(db, identifier, claim_id)
                 require_unstructured_claim(previous['content'])
+                if previous['reason'] == STYLE_REASON:
+                    raise Error('use style-update for learned style claims')
                 if claim_dimension(previous['content']) == '边界':
                     raise Error('use profile-update with a direct statement to change a tagged boundary')
             elif db.execute(f'SELECT count(*) FROM claims c WHERE c.person_id=? AND {VALID_CLAIM_SQL}',
@@ -547,7 +729,7 @@ class Memory:
         for ref in dict.fromkeys(source_refs):
             row = db.execute(
                 'SELECT id,event_group,created_at,rowid AS insertion_order FROM sources '
-                'WHERE id=? AND person_id=? AND sent=1',
+                "WHERE id=? AND person_id=? AND sent=1 AND kind<>'style-sample'",
                 (ref, identifier),
             ).fetchone()
             if not row:
@@ -688,6 +870,8 @@ class Memory:
         merged = [self._claim_by_id(db, identifier, ref) for ref in merge_from]
         for claim in ([existing] if existing else []) + merged:
             require_unstructured_claim(claim['content'])
+            if claim['reason'] == STYLE_REASON:
+                raise Error('use style-update for learned style claims')
         if merged:
             candidates = [existing, *merged]
             if any(claim_label(row['content']) != dimension or row['status'] not in {'active', 'pending'}
@@ -821,7 +1005,8 @@ class Memory:
                 source_dates.append(latest[:10])
             result.update(round=count, updated_date=max(source_dates, default='未知'),
                           last_suggestion=self.last_suggestion(identifier),
-                          card_feedback_summary=self.card_feedback_summary(identifier, claims))
+                          card_feedback_summary=self.card_feedback_summary(identifier, claims),
+                          voice_style=self.voice_style(identifier))
         return result
 
     def profile_card(self, identifier):
@@ -842,7 +1027,7 @@ class Memory:
         feedback_counts = {item['claim_id']: item['event_group_count'] for item in profile['card_feedback_summary']}
         groups = {dimension: [] for dimension in (*DIMENSIONS, UNCLASSIFIED)}
         for claim in profile['claims']:
-            if claim['status'] not in {'active', 'pending'}:
+            if claim['status'] not in {'active', 'pending'} or claim_label(claim['content']) in STYLE_DIMENSIONS:
                 continue
             dimension = claim['dimension']
             content = claim['content'] if dimension == UNCLASSIFIED else claim['content'].partition(']')[2]
@@ -861,6 +1046,11 @@ class Memory:
             if dimension != UNCLASSIFIED or entries:
                 lines.extend(['', f'[{dimension}]', *entries])
         lines.append(PROFILE_END)
+        style = profile['voice_style']
+        for key in ('global', 'style_tuning'):
+            style[key] = {field: ' '.join(LOCAL_PATH.sub('[路径已省略]', value).split())
+                          for field, value in style[key].items()}
+        lines.extend(('', render_voice(identifier, style)))
         return '\n'.join(lines)
 
     @staticmethod
@@ -926,11 +1116,18 @@ class Memory:
                     removed.extend(claims)
         return general, rebuilt, removed
 
+    @staticmethod
+    def _delete_style_samples(db, chat_source_ids):
+        return db.executemany(
+            "DELETE FROM sources WHERE COALESCE(person_id,'')='SELF' AND kind='style-sample' AND digest=?",
+            ((sha(source_id),) for source_id in chat_source_ids),
+        ).rowcount
+
     def delete_source(self, source_id, retain_anonymized=None):
         if retain_anonymized is not None:
             retain_anonymized=text(retain_anonymized,1000)
             require_unstructured_claim(retain_anonymized)
-        row=self.s.db.execute('SELECT person_id,event_group FROM sources WHERE id=?',(source_id,)).fetchone()
+        row=self.s.db.execute('SELECT person_id,event_group,kind FROM sources WHERE id=?',(source_id,)).fetchone()
         if not row:
             raise Error('source not found; nothing deleted')
         identifier=row[0]
@@ -944,11 +1141,17 @@ class Memory:
                 existing = self._claim_by_content(db, identifier, retain_anonymized)
             affected = db.execute(
                 'SELECT c.id,c.person_id,c.content FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
-                'WHERE cs.source_id=?', (source_id,),
+                'WHERE cs.source_id=? AND c.reason<>?', (source_id, STYLE_REASON),
             ).fetchall()
             removed_keys = self._delete_bound_feedback(db, identifier, source_id, row['event_group'])
+            derived = self._delete_style_samples(db, [source_id]) if row['kind'] == 'chat' else 0
             if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
                 raise Error('source not found; nothing deleted')
+            styles_removed = []
+            if derived or row['kind'] == 'style-sample':
+                styles_removed = self._refresh_style_claims(db, self._style_samples(db))
+                if identifier != 'SELF':
+                    self.s.advance_revision('person:SELF')
             affected, rebuilt, removed_reactions = self._rebuild_deleted_reactions(db, affected, identifier, removed_keys)
             kept.extend(claim['id'] for claim in rebuilt)
             orphans = []
@@ -971,7 +1174,7 @@ class Memory:
             self._remove_unsupported_claims(db, orphans, identifier, rebuilt)
             from .knowledge import Knowledge
             Knowledge(self.s).purge_source(db,source_id)
-        return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans],'claims_retained':kept,
+        return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans] + styles_removed,'claims_retained':kept,
                 'legacy_cleaned':legacy_cleaned,
                 'boundary':'local managed records only; external originals and platform backups are outside this operation'}
 
@@ -989,7 +1192,15 @@ class Memory:
             db.execute('DELETE FROM extension_history WHERE scope=?',(identifier,))
             db.execute('DELETE FROM extensions WHERE scope=?',(identifier,))
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
+            chat_ids = [row[0] for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat'",
+                                                    (identifier,))]
+            derived = self._delete_style_samples(db, chat_ids)
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
+            if derived and identifier != 'SELF':
+                self._refresh_style_claims(db, self._style_samples(db))
+                self.s.advance_revision('person:SELF')
+            if identifier == 'SELF':
+                db.execute('DELETE FROM revisions WHERE scope=?', (NOTICE_SCOPE,))
             affected, rebuilt, removed_reactions = self._rebuild_deleted_reactions(db, affected, identifier)
             orphans = [claim for claim in affected if not self._has_owned_evidence(db, claim)]
             self._remove_unsupported_claims(db, [*orphans, *removed_reactions], identifier, rebuilt)

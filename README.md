@@ -118,6 +118,8 @@ context input:
 
 context returns material for the host model to turn into a reply. Do not display the full JSON to a user who asked for one sentence.
 
+Voice learning defaults to on and uses only verified messages the user sent in one-to-one private chats. Global style becomes available after at least five eligible messages across two distinct chat events. Differences for a specific person stay in that person's configuration. The learning and first-use notice switches can be turned off separately. See [Voice](references/voice.md).
+
 Since 2.0.1, when topic-specific plus general rules exceed 16, processing explicitly switches to STANDARD and requests topic consolidation instead of silently dropping approved rules. Unrelated topics or people do not trigger this limit; existing rules and private data are preserved.
 
 | Command | JSON fields |
@@ -129,8 +131,10 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | profile-update | identifier, expected, source, ops (up to five tagged changes). For one-to-one private chats, source contains kind set to chat, content, and event_group. See [Profiles and memory](references/profile-memory.md). |
 | suggestion-record | identifier, chat_source_id, replies, cards, topic, round, event_group. Stores up to 10 delivered versions per event as unsent, bound to the chat that generated them. |
 | feedback-record | identifier, chat_source_id, suggestion_source_id. Optional result, sent_reply (string or ordered array), cards, and suggestion_version. Verbatim requires matching sent_reply. Card reactions require category and reaction. See [Profiles and memory](references/profile-memory.md). |
-| profile-card | identifier; returns a plain-text card |
-| card-check | identifier, content; checks a pasted PROFILE v2.2 or v2.3 card against the target ID or a registered alias. Skips a VOICE v2.3 section. Read-only. |
+| style-update | chat_source_id, ordered messages, optional ops and tuning. Verifies the user's own messages, skips verbatim suggestions and records edits for style learning. |
+| style-reset | Empty object. Clears SELF style samples and conclusions. |
+| profile-card | identifier. Returns PROFILE and VOICE as two plain-text sections for one copy block. |
+| card-check | identifier, content. Checks a pasted PROFILE v2.2 or v2.3 card against the target ID or registered alias and drops VOICE tuning for a different person. Read-only. |
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
 | source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected |
 | config-get / config-set / config-reset | scope; scope, data, expected; scope, expected |

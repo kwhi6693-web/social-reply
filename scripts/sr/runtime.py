@@ -3,12 +3,13 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from . import __version__
-from .integrity import Error, CONFIG_KEYS, canonical, sha, validate_configuration
-from .memory import DIMENSIONS, UNCLASSIFIED, Memory, claim_dimension
+from .integrity import Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
+from .memory import DIMENSIONS, UNCLASSIFIED, STYLE_DIMENSIONS, Memory, claim_dimension, claim_label
 from .knowledge import Knowledge, TOPICS
+from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 5
+CONTEXT_CACHE_FORMAT = 6
 
 class Runtime:
     def __init__(self, store):
@@ -92,16 +93,23 @@ class Runtime:
             if identifier is not None and not self.s.query('SELECT id FROM people WHERE id=?',(identifier,)):
                 return {'needs_identity':True,'profile_loaded':False}
             config={};origins={};revisions={}
+            global_config=self.s.get_config('global')
             for scope in dict.fromkeys(['global','SELF']+([identifier] if identifier else [])):
-                values=self.s.get_config(scope)
+                stored=global_config if scope=='global' else self.s.get_config(scope)
+                values={key:value for key,value in stored.items() if key not in STYLE_DEFAULTS and key!='style_tuning'}
                 config.update(values)
                 origins.update({key:scope for key in values})
                 revisions[scope]=self.s.revision('config:'+scope)
+            memory=Memory(self.s)
+            switches = memory.style_switches(global_config)
+            learning, notice = describe_switches(switches)
             result={'person_id':identifier,'config':config,'origins':origins,'config_revisions':revisions,
                     'extensions':{'apply':config.get('extension_enabled',False),'propose':config.get('extension_generate',False)},
+                    '说话风格': {'学习': '已' + learning,
+                               '首次提示': '已开启（' + notice + '）' if switches['style_learning_notice'] else notice},
                     'inspection_only':True}
             if identifier:
-                profile=Memory(self.s).profile(identifier)
+                profile=memory.profile(identifier)
                 result['profile']=profile
                 count=len(profile['claims'])
                 result['profile_capacity']={'used':count,'limit':48,'maintenance_recommended':count>=40}
@@ -114,7 +122,6 @@ class Runtime:
         custom={} if custom is None else custom
         if not isinstance(custom,dict):raise Error('custom must be a JSON object')
         validate_configuration(custom)
-        if not isinstance(custom,dict) or set(custom)-CONFIG_KEYS: raise Error('invalid one-turn configuration')
         if mode in {'learn','import','audit','migrate','archive','extend'}:
             return {'path':'DEEP','generation':'host model required','extension_default':False}
         if mode not in {None,'reply','analysis','review'}: raise Error('unknown output mode')
@@ -133,6 +140,7 @@ class Runtime:
         previous_suggestion = result.get('last_suggestion')
         hit = (result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
                and 'last_suggestion' in result and 'card_feedback_summary' in result
+               and 'voice_style' in result
                and (previous_suggestion is None or 'versions' in previous_suggestion
                     or previous_suggestion.get('suggestion_versions_omitted') is True)
                and all('category' in item for item in result['card_feedback_summary']))
@@ -143,10 +151,18 @@ class Runtime:
             user_profile=memory.profile('SELF') if own and identifier!='SELF' else {'claims':[]}
             feedback = {'last_suggestion': memory.last_suggestion(identifier),
                         'card_feedback_summary': memory.card_feedback_summary(identifier, profile['claims'])}
-            profile['claims']=[c for c in profile['claims'] if c['status'] in {'active','pending'}]
-            user_profile['claims']=[c for c in user_profile['claims'] if c['status'] in {'active','pending'}]
+            for view in (profile, user_profile):
+                view['claims'] = [claim for claim in view['claims'] if claim['status'] in {'active','pending'}
+                                  and claim_label(claim['content']) not in STYLE_DIMENSIONS]
+            global_config=self.s.get_config('global')
+            person_config=self.s.get_config(identifier) if identifier!='SELF' else {}
+            feedback['voice_style'] = memory.voice_style(identifier, global_config=global_config,
+                                                         person_config=person_config)
             cfg={}
-            for scope in dict.fromkeys(['global','SELF',identifier]): cfg.update(self.s.get_config(scope))
+            for scoped_config in (global_config, self.s.get_config('SELF')):
+                cfg.update({key:value for key,value in scoped_config.items()
+                            if key not in STYLE_DEFAULTS and key!='style_tuning'})
+            cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS})
             rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
                               (core_version,topic,'general',topic))
             if len(rows)>16:

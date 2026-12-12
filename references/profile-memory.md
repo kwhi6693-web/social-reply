@@ -14,7 +14,7 @@ claim 字段：id、person_id、content、evidence_type、source_refs、confiden
 
 reason 可用 stable_fact、preference、boundary、correction、stable_pattern、reaction、hypothesis。单次有依据的反应可用 reaction，稳定模式至少需要两个独立 event_group，hypothesis 必须是 pending，inference 和 unknown 不能标为 high。普通问候无需晋升。旧 `claim-upsert` 仍可处理无栏位标签的结论。带七栏标签的新写入应使用 `profile-update`。迁移仍保留旧文本，缺少 statement|high 证据的旧边界标签在读取时归入未分栏。
 
-七栏的新写入只允许用于非 SELF 人物。SELF 保留 `[风格:句长]`、`[风格:标点]`、`[风格:口头禅]`、`[风格:表情]`、`[风格:幽默]` 五个标签，本地工具对写入范围做校验。SELF 旧条目照常可读、可删。个人微调的 `style_tuning` 预留在该人物的 config 作用域，后续版本再提供写入方式。
+七栏的新写入只允许用于非 SELF 人物。SELF 保留 `[风格:句长]`、`[风格:标点]`、`[风格:口头禅]`、`[风格:表情]`、`[风格:幽默]` 五个标签。SELF 旧条目照常可读、可删。自动积累及生效的风格证据由 `style-update` 管理。个人微调的 `style_tuning` 归该人物的配置作用域。
 
 ### profile-update
 
@@ -44,11 +44,11 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 
 `profile-get` 的每条结论附加 `dimension`、独立 `event_group_count` 和 `latest_source_date`。这些字段只从已关联的来源派生，SQLite schema 保持 2。没有来源时次数为 0、日期为 null。
 
-`profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本 v2.3 画像卡](profile-engine.md)，失败仍返回 JSON。有待核对的上轮建议时，第 4 行只显示最新一版的卡号和成稿，最多 120 字，截断以“…”标记。完整版本可用 `source-get` 读取。已完成回流时省略此行。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。普通结论的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8，回流反应按留存的独立事件计数。卡片不读取原始聊天正文。识别到路径前缀时，从前缀到该条文本末尾统一替换为“[路径已省略]”。路径识别偏向多遮，极少数以斜杠开头的普通用语也会被遮盖。独立导出时“本轮变化”显示“未提供”，本轮变化从写入回执读取。
+`profile-card` 传 `identifier`，成功时从 stdout 输出[纯文本 v2.3 的 PROFILE 与 VOICE 两节](profile-engine.md)，失败仍返回 JSON。两节一起放入一个复制块。VOICE 至多 200 字，只展示当前对象微调。待核对的上轮建议只显示最新一版的卡号和成稿，最多 120 字，截断以“…”标记。完整版本可用 `source-get` 读取。已完成回流时省略此行。卡片使用人物代号，显示有效及待核实条目，旧无标签条目放在末尾的 “[未分栏]”。日期是来源写入存储的 UTC 记录日期，不是消息发送日期。普通结论的 ×次数按已关联来源的独立 event_group 数计算，最多显示到 ×8，回流反应按留存的独立事件计数。卡片不展示原始聊天正文或表达样本。识别到路径前缀时，从前缀到该条文本末尾统一替换为“[路径已省略]”。独立导出时“本轮变化”显示“未提供”，本轮变化从写入回执读取。
 
 ### card-check
 
-通过 JSON stdin 传 `identifier`（当前目标代号）和 `content`（贴回的文本）。工具识别完整的 PROFILE v2.2 或 v2.3，并跳过同一复制块中的 VOICE v2.3 节。对象直接匹配不依赖本地存储。存在授权库时可只读核对已登记且无歧义的别名。JSON 成功结果的 `matched_by` 为 `identifier` 或 `alias`。错误码 `target_mismatch` 表示对象不匹配，`voice_card_only` 表示只贴了风格节，`invalid_profile_card` 表示画像卡不完整或格式有误。指定或已绑定的库不可读时，别名核对返回 `alias_unverifiable`。宿主跳过旧卡合并，用一句话说明无法核对，照常给回复。
+通过 JSON stdin 传 `identifier`（当前目标代号）和 `content`（贴回的文本）。目标只与完整的 PROFILE v2.2 或 v2.3 卡头核对。对象直接匹配不依赖本地存储。存在授权库时可只读核对已登记且无歧义的别名。JSON 成功结果的 `matched_by` 为 `identifier` 或 `alias`。有多个有效 VOICE 节时取样本条数最多的一节，同数取较后的一节。回执的 `voice` 保留全局风格，还会用 `voice_tuning_discarded` 说明是否剔除了与 PROFILE 对象或其已核对代号不符的微调段。错误码 `target_mismatch` 表示对象不匹配，`voice_card_only` 表示只贴了风格节，`invalid_profile_card` 表示画像卡不完整或格式有误。指定或已绑定的库不可读时，别名核对返回 `alias_unverifiable`。宿主跳过旧卡合并，用一句话说明无法核对，照常给回复。
 
 ## 关联删除
 
@@ -59,6 +59,8 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 删除来源或人物时，如旧库的跨人关联导致其他人物的结论失去全部本人有效来源，同一事务内移除该结论并清除受影响人物的缓存。
 
 删除建议、生成建议的聊天或记录结果的聊天时，在同一事务清除相关回流事件并重建受影响的结构化 `[反应]`。描述取仍有效的最新事件，次数按仍有效的独立事件重算。没有有效事件时删除该条目。
+
+删除私聊来源或人物时，在同一事务清除由相应私聊派生的 SELF 风格样本。仍有样本支撑的标签按剩余证据重算，完全失去样本的标签删除。删除人物还会删除该人物的微调。全局风格变化会使相关上下文缓存失效。
 
 ## 恢复与导出
 
@@ -76,8 +78,18 @@ context只在精简画像上附加temporal读取提示，不写入claims，不�
 
 `context` 保留 `profile.claims` 与 `user_profile.claims`，同时返回按栏有序的 `claim_groups`。各组的 `claim_ids` 引用原列表，边界放第一组，待核实单列，未分栏在末尾。最终输出受 64 KiB 预算限制。
 
-user-status为只读查询，仅合并global、SELF及指定人物的设置，返回逐字段来源和版本；不会读取原始sources正文或遍历其他画像。40条起建议在维护时合并，48条仍为硬上限；不静默删去证据、待核实结论或边界。
+user-status 为只读查询，只合并 global、SELF 和指定人物的设置。返回逐字段来源和版本，用日常语言显示风格学习与首次提示开关。40 条起建议合并，48 条为画像硬上限。查看设置时不读取原始聊天正文。
 
 ## 用户说话样本
 
-用户可以在对话里贴自己平时发的消息作为说话样本，默认只用于本轮。只有用户明确要求长期保存，并且已配置私有存储时，才写入 SELF 资料。样本只用于学习 [说话方式](voice.md) 第 4 节列出的五个表达特征（句长与连发、标点、口头禅、表情频率、幽默程度）；样本里提到的人、地点、经历和关系不是本轮事实，也不晋升为画像结论。
+### style-update 与 style-reset
+
+全局配置的 `style_learning` 与 `style_learning_notice` 均为布尔值，默认开启。用 `config-get` 读当前版本，用 `config-set` 修改。人物配置可以设置 `style_tuning`，只接受 `length`、`punctuation`、`catchphrases`、`emoji`、`humor`，每个值限 120 字。传空字典清除该人物微调，与全局描述完全一致的值不保存为差异。开关和微调均使用各自允许的作用域。
+
+`style-update` 传 `chat_source_id` 和有序的 `messages` 字符串数组。逐条对应来源中独立的“我：”原话，工具会拒绝归属不符的消息。命令只检查已保存且已发送的一对一私聊。`style_learning_disabled` 表示关闭学习。通过同一人物上轮的所有建议版本排除原样发送，含按原话拆开的连发。编辑过的消息标记为 `edited`，其余可用样本标为 `self`。派生来源固定以 SELF 名义保存为已发 `style-sample`，每个聊天来源保留一个样本记录。
+
+直接积累时可先调用一次 `style-update` 取得 `messages` 的逐条分类。如果需要更新描述，再用相同聊天及原话重试并传 `ops` 或 `tuning`。同一来源的重试按转写位置去重。回执中的 `suggestion_source_id` 和编辑项的版本号供宿主核对改写差异。只有 `show_notice` 为真时在整条回复末尾加首次提示。如果该轮有两次调用，保留任一次要求显示提示的回执。
+
+`ops` 最多五项，每项提交一个带风格标签的 `content`，描述至多 120 字。可选 `source_refs` 仅接受已保存 SELF 样本 ID，用于说明已有历史支持。每次更新自动关联本轮样本。同文更新累计既有支持，改写描述后按显式引用及本轮证据重新判断。只有达到两次独立事件及五条消息的标签才生效，少于门槛时为低可信度。可选 `tuning` 用与人物配置相同的字典格式覆盖当前对象微调。没有可保存样本的请求跳过风格和微调写入。
+
+`context` 的 `voice_style` 包含已生效的全局描述、当前人物微调、样本统计、门槛和两个开关状态。缓存格式为 6。宿主只将描述作为表达偏好使用。`style-reset` 无参数，只清除 SELF 风格结论和样本。其他 SELF 条目、人物画像、人物微调和开关保持原样。更多规则见[说话风格](voice.md)。

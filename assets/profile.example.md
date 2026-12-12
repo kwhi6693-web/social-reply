@@ -32,5 +32,11 @@
 - (user_statement|medium) 用户说：她近期在准备考试
 [/SOCIAL-REPLY PROFILE]
 [SOCIAL-REPLY VOICE v2.3]
+状态: 学习开启 | 提示: 已显示 | 样本: 3 次聊天 / 11 条 | 生效: 是
+[全局]
+- 句长: 多数是短句
+- 标点: 中文习惯省句号
+[对当前对象微调: 小林]
+- 表情: 偶尔用笑脸
 [/SOCIAL-REPLY VOICE]
 ```
