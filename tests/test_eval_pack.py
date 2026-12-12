@@ -211,7 +211,9 @@ class EvalPack(unittest.TestCase):
         self.assertEqual(evaluation.hard_failures('"字段名": 1', scene), ["lang"])
         for reply in ('{"topic": "work"}', '{"topic": "daily"}', '{"any_lowercase_key" : 1}',
                       '{"字段名": 1}', "PERSON_X",
-                      "needs_theory_consolidation", "extension_enabled", "extension_generate"):
+                      "needs_theory_consolidation", "extension_enabled", "extension_generate",
+                      "last_suggestion", "card_feedback_summary", "suggestion",
+                      "suggestion_source_id", "chat_source_id", "feedback_recorded", "selection_eligible"):
             with self.subTest(reply=reply):
                 self.assertIn("leak", evaluation.hard_failures(reply, scene))
 

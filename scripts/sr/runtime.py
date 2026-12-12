@@ -119,7 +119,8 @@ class Runtime:
         fingerprint=sha(canonical([__version__,CONTEXT_CACHE_FORMAT,identifier,topic,revisions,core_version]))
         cached=self.s.query('SELECT fingerprint,payload FROM cache WHERE person_id=? AND topic=?',(identifier,topic))
         result=json.loads(cached[0]['payload']) if cached and cached[0]['fingerprint']==fingerprint else {}
-        hit = result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
+        hit = (result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
+               and 'last_suggestion' in result and 'card_feedback_summary' in result)
         if not hit:
             memory=Memory(self.s)
             profile=memory.profile(identifier)
@@ -127,6 +128,8 @@ class Runtime:
             user_profile=memory.profile('SELF') if own and identifier!='SELF' else {'claims':[]}
             profile['claims']=[c for c in profile['claims'] if c['status'] in {'active','pending'}]
             user_profile['claims']=[c for c in user_profile['claims'] if c['status'] in {'active','pending'}]
+            feedback = {'last_suggestion': memory.last_suggestion(identifier),
+                        'card_feedback_summary': memory.card_feedback_summary(identifier, profile['claims'])}
             cfg={}
             for scope in dict.fromkeys(['global','SELF',identifier]): cfg.update(self.s.get_config(scope))
             rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
@@ -135,11 +138,13 @@ class Runtime:
                 return {'path':'STANDARD','person_id':identifier,'profile':profile,'user_profile':user_profile,
                         'config':dict(cfg,**custom),'core_version':core_version,'profile_loaded':True,
                         'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':17,
-                        'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules'}
+                        'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules',
+                        **feedback}
             theory=[json.loads(r['data']) for r in rows]
-            # Cache contains only compact decision data, never raw sources or drafts.
+            # Keep only compact decision data and the current person's latest suggestion.
             result={'path':'FAST','person_id':identifier,'profile':profile,'user_profile':user_profile,'config':cfg,
-                    'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required'}
+                    'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required',
+                    **feedback}
             payload = canonical(result)
             if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
                 return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}

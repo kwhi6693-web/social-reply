@@ -366,7 +366,7 @@ class ProfileStorageTests(unittest.TestCase):
         card = result.stdout
         self.assertEqual(card, self.memory.profile_card('PERSON_A') + '\n')
         self.assertEqual(card.splitlines()[:3], [
-            '[SOCIAL-REPLY PROFILE v2.2]', '对象: PERSON_A | 更新: 2025-01-02 | 轮次: 1',
+            '[SOCIAL-REPLY PROFILE v2.3]', '对象: PERSON_A | 更新: 2025-01-02 | 轮次: 1',
             '本轮变化: 未提供',
         ])
         self.assertEqual([line for line in card.splitlines()[1:-1] if line.startswith('[')], [
