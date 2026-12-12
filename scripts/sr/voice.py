@@ -2,8 +2,9 @@
 import hmac
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
-from .feedback import _normalized_reply, match_suggestion
+from .feedback import _normalized_reply, EDITED_THRESHOLD
 from .integrity import Error, STYLE_FIELDS, canonical, text, voice_key
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
@@ -47,7 +48,7 @@ def _windows(words, width, mac):
 
 
 def fingerprint(words, mac):
-    """Unordered MACs only. Keep storage linear even for long replies."""
+    """Legacy window format used only for off-period exclusions."""
     parts = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in words).split()
     hashes = {mac(part) for part in parts}
     for width in (1, 2, 3):
@@ -55,28 +56,14 @@ def fingerprint(words, mac):
     return sorted(hashes)
 
 
-class StyleFilter:
-    """Index one person's deliveries for the duration of one style-update."""
+class LegacyExclusions:
+    """Off-period and pre-upgrade window hashes can only prevent sampling."""
 
-    def __init__(self, deliveries, mac):
+    def __init__(self, mac):
         self.mac = mac
-        self.versions = []
-        self.refs = []
-        self.live = {}
-        for source_id, versions in deliveries:
-            for number, version in enumerate(versions, 1):
-                self.versions.append(version)
-                self.refs.append((source_id, number))
-                for reply in version['replies']:
-                    self.live[normalized_words(reply)] = (source_id, number)
         self.archived = {}
 
     def excluded(self, words):
-        if words in self.live:
-            return self.live[words]
-        for reply, ref in self.live.items():
-            if words in reply:
-                return ref
         if self.archived:
             digest = self.mac(words)
             if digest in self.archived:
@@ -94,17 +81,212 @@ class StyleFilter:
                 return (None, None)
         return None
 
-    def classify(self, line, words):
-        ref = self.excluded(normalized_words(words))
-        result = {'line': line + 1, 'kind': 'verbatim' if ref else 'self'}
-        if not ref and self.versions:
-            version, kind = match_suggestion(self.versions, words)
-            if kind == 'edited':
-                result['kind'] = kind
-                ref = self.refs[version - 1]
-        if ref and ref[0]:
-            result.update(suggestion_source_id=ref[0], suggestion_version=ref[1])
-        return result
+
+# Learning keeps the original spelling. Matching uses a separate coordinate map.
+def projection(raw):
+    letters, offsets, marks = [], [], {}
+    for pos, ch in enumerate(raw):
+        if unicodedata.category(ch).startswith('P'):
+            marks[len(letters)] = marks.get(len(letters), '') + ch
+        elif not ch.isspace():
+            for c in unicodedata.normalize('NFKC', ch).casefold():
+                if not c.isspace():
+                    letters.append(c)
+                    offsets.append(pos)
+    return ''.join(letters), offsets, marks
+
+
+def match_text(raw):
+    return projection(raw)[0] or normalized_words(raw)
+
+
+def ordered_evidence(versions, mac, anchor, round_number):
+    for number, version in enumerate(versions, 1):
+        remaining = 32
+        records = []
+        for index, raw in enumerate(version['replies']):
+            chunks = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in raw).split()
+            parts = [match_text(c) for c in chunks[:remaining]]
+            remaining -= len(parts)
+            runs = [mac(''.join(parts[i:j])) for i in range(len(parts)) for j in range(i+1, len(parts)+1)]
+            records.append(dict(anchor=anchor, round=round_number, version=number, index=index,
+                                whole=mac(match_text(raw)), parts=list(map(mac, parts)), runs=runs,
+                                complete=len(chunks) == len(parts)))
+        complete = all(r['complete'] for r in records)
+        for record in records:
+            yield dict(record, complete=complete)
+
+
+def signatures(bubbles, mac, source):
+    return [dict(body=mac(canonical([b['speaker'], b['text']])),
+                 stable=mac('id/' + b['id']) if 'id' in b else None,
+                 key=mac(canonical([source, i])), long=len(match_text(b['text'])) >= 3)
+            for i, b in enumerate(bubbles)]
+
+
+def align(current, previous):
+    """Collect maximal contiguous runs. Never choose a tie by iteration order."""
+    pairs, unsure = {}, set()
+    positions = {}
+    ids = {}
+    for j, old in enumerate(previous):
+        positions.setdefault(old['body'], []).append(j)
+        if old['stable']:
+            ids.setdefault(old['stable'], []).append(j)
+    runs, weak = {}, set()
+    work = 0
+    for i, item in enumerate(current):
+        stable = item['stable']
+        if stable and stable in ids:
+            js = ids[stable]
+            if len(js) != 1 or previous[js[0]]['body'] != item['body']:
+                unsure.add(i)
+            else:
+                pairs[i] = js[0]
+            continue
+        for j in positions.get(item['body'], []):
+            work += 1
+            if work > 50000:
+                return {}, set(range(len(current)))
+            if stable and previous[j]['stable']:
+                continue
+            # An exact stable neighbour is also valid context for a missing ID.
+            if i and j and current[i-1]['body'] == previous[j-1]['body']:
+                a, b = current[i-1]['stable'], previous[j-1]['stable']
+                if not (a and b and a != b):
+                    if not (a and b):
+                        continue
+            n = 0
+            while i+n < len(current) and j+n < len(previous):
+                a, b = current[i+n], previous[j+n]
+                if a['body'] != b['body'] or (a['stable'] and b['stable'] and a['stable'] != b['stable']):
+                    break
+                n += 1
+                work += 1
+                if work > 50000:
+                    return {}, set(range(len(current)))
+            if n == 1 and not item['long']:
+                continue
+            if not any(x['long'] or (x['stable'] and previous[j+k]['stable'])
+                       for k, x in enumerate(current[i:i+n])) and len({x['body'] for x in current[i:i+n]}) < 3:
+                weak.update(range(i, i+n))
+                continue
+            for k in range(n):
+                runs.setdefault(i+k, []).append((n, j+k))
+    for i, choices in runs.items():
+        if i in pairs:
+            continue
+        length = max(n for n, _ in choices)
+        best = {j for n, j in choices if n == length}
+        if len(best) != 1:
+            unsure.add(i)
+        else:
+            pairs[i] = best.pop()
+    unsure.update(weak - pairs.keys())
+    ordered = sorted(pairs)
+    if any(pairs[a] >= pairs[b] for a, b in zip(ordered, ordered[1:])):
+        unsure.update(ordered)
+    return {i: j for i, j in pairs.items() if i not in unsure}, unsure
+
+
+def punctuation(raw, by_body):
+    body, _, marks = projection(raw)
+    known = by_body.get(body)
+    if not body or not known:
+        return ''
+    added = []
+    for pos, mark in marks.items():
+        variants = {other.get(pos, '') for other in known}
+        if mark in variants or len(variants) != 1:
+            continue
+        prior = variants.pop()
+        if len(prior) * len(mark) > 10000:
+            continue
+        for tag, _, _, a, b in SequenceMatcher(None, prior, mark, autojunk=False).get_opcodes():
+            if tag in ('insert', 'replace'):
+                added.append(mark[a:b])
+    return ''.join(added)
+
+
+class ReplyMatcher:
+    """One delivery event, all versions. Bound quadratic work across a screenshot."""
+    def __init__(self, records, originals, mac):
+        self.mac = mac
+        self.exact = {}
+        self.complete = bool(originals) and all(r['complete'] for r in records)
+        self.budget = 2_000_000
+        for r in records:
+            for digest in [*r['runs'], r['whole']]:
+                self.exact[digest] = r['version']
+        self.candidates = []
+        self.marks = {}
+        for raw, version in originals:
+            body, _, marks = projection(raw)
+            body = body or normalized_words(raw)
+            self.marks.setdefault(body, []).append(marks)
+            self.candidates.append((body, version))
+            self.exact[mac(body)] = version
+
+    def sequence(self, bubbles, gaps):
+        hits = {}
+        bodies = [match_text(b['text']) if b['speaker'] == '我' else None for b in bubbles]
+        for i, body in enumerate(bodies):
+            if not body:
+                continue
+            joined = ''
+            for j in range(i, min(i+5, len(bodies))):
+                if not bodies[j] or (j > i and j-1 in gaps):
+                    break
+                joined += bodies[j]
+                version = self.exact.get(self.mac(joined))
+                if version:
+                    for k in range(i, j+1):
+                        if k not in hits or j-i > hits[k][1]:
+                            hits[k] = version, j-i
+        return hits
+
+    def difference(self, raw, force=False):
+        body, positions, _ = projection(raw)
+        if not self.complete:
+            return 'pending', None, ''
+        if not body:
+            return 'self', None, raw
+        covered = bytearray(len(body))
+        best, version = 0, None
+        spans = []
+        for index, (candidate, v) in enumerate(self.candidates):
+            self.budget -= len(body) * len(candidate)
+            if self.budget < 0 or body in candidate:
+                return 'pending', None, ''
+            if len(candidate) >= 2 and body.count(candidate) > 1:
+                return 'pending', None, ''
+            matcher = SequenceMatcher(None, candidate, body, autojunk=False)
+            score = matcher.ratio()
+            if score >= best:
+                best, version = score, v
+            for block in matcher.get_matching_blocks():
+                if block.size:
+                    spans.append((block.b, block.size, score, index))
+        edited = force or best >= EDITED_THRESHOLD
+        joint = len({x[3] for x in spans if x[1] >= 2}) > 1
+        for start, size, score, index in spans:
+            full_reply = size >= 3 and size == len(self.candidates[index][0])
+            if full_reply or (joint and size >= 2) or (
+                    (score >= EDITED_THRESHOLD or force) and score == best):
+                covered[start:start+size] = b'1' * size
+        if all(covered):
+            return 'ai-inferred' if len(body) < 3 else 'ai-confirmed', version, ''
+        if not edited and not any(covered):
+            return 'self', None, raw
+        if not any(covered):
+            return 'edited', version, ''
+        pieces = []
+        for uncovered in re.finditer(b'\x00+', covered):
+            a, b = uncovered.span()
+            if (a and positions[a] == positions[a-1]) or (b < len(body) and positions[b] == positions[b-1]):
+                return 'pending', None, ''
+            pieces.append(raw[positions[a] if a else 0:positions[b] if b < len(body) else len(raw)].strip())
+        return 'edited', version, '\n'.join(pieces)
 
 
 def verified_messages(bubbles, messages, limit):
@@ -126,6 +308,8 @@ def sample_stats(samples):
     seen, groups = set(), set()
     for sample in samples:
         for message in sample['messages']:
+            if message['kind'] == 'punctuation':
+                continue
             key = (sample['person_id'], normalized_words(message['text']))
             if key not in seen:
                 seen.add(key)

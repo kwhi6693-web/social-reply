@@ -99,9 +99,14 @@ def dispatch(store, command, request):
     if command=='source-add':return m.source(**request)
     if command=='source-get':
         rows=store.query("SELECT * FROM sources WHERE id=? AND person_id IS ? "
-                         "AND kind NOT IN ('style-fingerprint','style-off-fingerprint')",
+                         "AND kind NOT IN ('style-fingerprint','style-off-fingerprint','style-origin')",
                          (request['source_id'],request.get('identifier')))
         if not rows:raise Error('source not found in authorized scope')
+        if rows[0]['kind']=='style-sample':
+            sample=json.loads(rows[0]['content'])
+            for message in sample['messages']:
+                message.pop('instance', None)
+            return dict(rows[0], content=canonical(sample))
         if rows[0]['kind']=='chat' and rows[0]['digest'].startswith('bubbles:'):
             return dict(rows[0], **json.loads(rows[0]['content']))
         return rows[0]
@@ -109,7 +114,7 @@ def dispatch(store, command, request):
         limit=request.get('limit',50);offset=request.get('offset',0)
         if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or offset<0:raise Error('invalid page')
         return store.query("SELECT id,kind,digest,event_group,created_at FROM sources WHERE person_id IS ? "
-                           "AND kind NOT IN ('style-fingerprint','style-off-fingerprint') ORDER BY id LIMIT ? OFFSET ?",
+                           "AND kind NOT IN ('style-fingerprint','style-off-fingerprint','style-origin') ORDER BY id LIMIT ? OFFSET ?",
                            (request.get('identifier'),limit,offset))
     if command=='source-delete':return m.delete_source(**request)
     if command=='person-delete':return m.delete_person(**request)

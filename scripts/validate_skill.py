@@ -30,6 +30,7 @@ SYNTHETIC_SCREENSHOTS = {
 
 ALLOWED = {
     "docs/design-baseline-v2.3.md",
+    "docs/plan-v2.3-style-strengthening.md",
     *SYNTHETIC_SCREENSHOTS,
     "SKILL.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "LICENSE", ".gitignore", ".gitattributes",
     ".github/workflows/validate.yml", "agents/openai.yaml",

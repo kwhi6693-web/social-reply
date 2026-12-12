@@ -34,7 +34,7 @@ class Knowledge:
         for ref in refs:
             if re.fullmatch(r'builtin:V(?:0[1-9]|[1-3][0-9])',str(ref)):
                 continue
-            row=self.s.db.execute("SELECT person_id,sent FROM sources WHERE id=? AND kind<>'style-sample'",(ref,)).fetchone()
+            row=self.s.db.execute("SELECT person_id,sent FROM sources WHERE id=? AND kind NOT IN ('style-sample','style-origin','style-fingerprint','style-off-fingerprint')",(ref,)).fetchone()
             owner=None if scope=='global' else scope
             if not row or row[0]!=owner or not row[1]:
                 raise Error('missing or cross-scope theory source')

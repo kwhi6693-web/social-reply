@@ -131,3 +131,23 @@ def suggestion_data(replies, cards, topic, round, event_group):
 
 def reaction_text(value):
     return text(' '.join(unicodedata.normalize('NFKC', text(value, 900)).split()), 900)
+
+
+def feedback_positions(bubbles, sent_reply, sent_lines):
+    """Only a unique, contiguous sequence can establish message identity."""
+    parts = sent_reply if isinstance(sent_reply, list) else [sent_reply]
+    if not parts or not all(isinstance(p, str) and p.strip() for p in parts):
+        if sent_lines is not None:
+            raise Error('sent_lines requires sent_reply')
+        return []
+    matches = []
+    for start in range(len(bubbles) - len(parts) + 1):
+        lines = list(range(start+1, start+1+len(parts)))
+        if sent_lines is not None and sent_lines != lines:
+            continue
+        if all(bubbles[i-1]['speaker'] == '我' and bubbles[i-1]['text'] == part
+               for i, part in zip(lines, parts)):
+            matches.append(lines)
+    if sent_lines is not None and (not matches or any(type(i) is not int for i in sent_lines)):
+        raise Error('sent_lines must locate consecutive matching user bubbles')
+    return matches

@@ -54,7 +54,7 @@ def voice_key(db, *, create=False):
         if not isinstance(row[0], bytes) or len(row[0]) != 32:
             raise Error('invalid voice fingerprint key; restore a complete private snapshot')
         return row[0]
-    if db.execute("SELECT 1 FROM sources WHERE kind IN ('style-fingerprint','style-off-fingerprint') "
+    if db.execute("SELECT 1 FROM sources WHERE kind IN ('style-fingerprint','style-off-fingerprint','style-origin') "
                   "OR digest LIKE 'hmac:%' OR digest LIKE 'bubbles:hmac:%' LIMIT 1").fetchone():
         raise Error('missing voice fingerprint key; restore a complete private snapshot')
     if create:
