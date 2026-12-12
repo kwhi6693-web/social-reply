@@ -236,3 +236,177 @@ class OriginSequences(unittest.TestCase):
             self.delete(sid)
         for source in rng.sample([a, c, reply, short], rng.randint(1, 4)):
             self.delete(source)
+
+
+class MixedReplay(unittest.TestCase):
+    """Replay identical facts from one backup, ignoring generated database IDs."""
+
+    def snapshot(self):
+        owners = self.db.execute("SELECT DISTINCT person_id FROM sources WHERE kind='style-origin'").fetchall()
+        instances, keys = [], {}
+        for owner, in owners:
+            for row in self.db.execute("SELECT content FROM sources WHERE person_id=? AND kind='style-origin'",
+                                       (owner,)):
+                for item in json.loads(row[0])['items']:
+                    if 'state' in item:
+                        keys[item['key']] = (owner, item['stable'])
+                        instances.append((owner, item['stable'], item['state']))
+        claims = {r['id']: (r['content'], r['status']) for r in self.memory._style_claims(self.db)}
+        samples = self.memory._style_samples(self.db)
+        rows = {sid: (s['event_group'], tuple(sorted(
+            (keys[m['instance']], m['kind'], m['text'], tuple(sorted(claims[c] for c in m['support'])))
+            for m in s['messages']))) for sid, s in samples.items()}
+        refs = [(claims[c], rows[s]) for c, s in self.db.execute('SELECT claim_id,source_id FROM claim_sources')]
+        style = self.memory.voice_style(OWNER)
+        return (sorted(instances), sorted(rows.values()), sorted(refs), sorted(claims.values()),
+                style['global'], style['samples'], style['notice_shown'])
+
+    def test_mixed_replay(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        store = Store(Path(temporary.name).resolve() / 'private', create=True)
+        self.addCleanup(store.close)
+        self.memory = Memory(store)
+        self.db = store.db
+        for person in (OWNER, 'PERSON_B', 'PERSON_C', 'PERSON_D', 'PERSON_E'):
+            self.memory.person(person)
+        with store.write("person:" + OWNER) as db:
+            from sr.integrity import voice_key
+            voice_key(db, create=True)
+        initial = sqlite3.connect(':memory:')
+        self.addCleanup(initial.close)
+        self.db.backup(initial)
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                initial.backup(self.db)
+                batch = list(self.scenario(random.Random(seed), store, True))
+                initial.backup(self.db)
+                steps = list(self.scenario(random.Random(seed), store, False))
+                self.assertEqual(len(batch), len(steps))
+                for i, (a, b) in enumerate(zip(batch, steps)):
+                    self.assertEqual(a, b, (seed, i))
+
+    def scenario(self, rng, store, batch):
+        memory = self.memory
+        def bubble(key, text):
+            return dict(speaker='我', id=key, text=text)
+
+        anchor = dict(speaker='对方', id='anchor', text='最近在忙什么')
+        def save(owner, group, bubbles):
+            return memory.profile_update(owner, dict(kind='chat', event_group=group, bubbles=bubbles),
+                                         [], store.revision('person:' + owner))['source_id']
+
+        def deliver(owner, text):
+            base = save(owner, '起点', [anchor])
+            return memory.suggestion_record(owner, [text], [], 'daily', 1, '起点', base)['source_id']
+
+        def learn(source, words, label=None):
+            ops = [dict(content=label)] if label else []
+            for part in ([words] if batch else [[w] for w in words]):
+                receipt = memory.style_update(source, part, ops=ops)
+            return receipt
+
+        # M3: the very first safe body is recovered through explicit feedback.
+        sid = deliver('PERSON_B', '好')
+        yield self.snapshot()
+        short = save('PERSON_B', '短', [anchor, bubble('short', '好')])
+        yield self.snapshot()
+        learn(short, ['好'])
+        yield self.snapshot()
+        r = memory.feedback_record('PERSON_B', short, sid, result='unused', cards=[], sent_reply='好')
+        self.assertTrue(r.get('show_notice'))
+        yield self.snapshot()
+
+        # H3/H2: one unsupported body, a wide crop and deletion of its original.
+        words = rng.sample(list('甲乙丙丁戊己庚辛'), 5)
+        own = [bubble(str(i), w) for i, w in enumerate(words)]
+        original = save(OWNER, 'A', own[:3])
+        yield self.snapshot()
+        wide = save(OWNER, 'B', own)
+        yield self.snapshot()
+        learn(original, words[:3], LENGTH)
+        yield self.snapshot()
+        learn(wide, words[3:4], LENGTH)
+        yield self.snapshot()
+        learn(wide, words[4:])
+        self.assertEqual(self.memory.voice_style(OWNER)['global'], {})
+        yield self.snapshot()
+        memory.delete_source(original)
+        before = self.snapshot()
+        yield before
+        learn(wide, words)
+        self.assertEqual(before, self.snapshot())
+        yield self.snapshot()
+
+        store.configure('global', {'style_learning': False}, store.revision('config:global'))
+        yield self.snapshot()
+        secret = rng.choice(['海边集合', '车站碰头'])
+        off = save(OWNER, '关', [bubble('off', secret)])
+        yield self.snapshot()
+        store.configure('global', {'style_learning': True}, store.revision('config:global'))
+        yield self.snapshot()
+        early = rng.choice([True, False])
+        if early:
+            memory.delete_source(off)
+            yield self.snapshot()
+        mixed = save(OWNER, '开', [bubble('mix', '先去' + secret + '呀')])
+        yield self.snapshot()
+        self.assertEqual(learn(mixed, ['先去' + secret + '呀'])['messages'][0]['state'], 'pending')
+        yield self.snapshot()
+
+        if not early:
+            memory.delete_source(off)
+            yield self.snapshot()
+            self.assertEqual(learn(mixed, ['先去' + secret + '呀'])['messages'][0]['state'], 'pending')
+            yield self.snapshot()
+
+        # M2: auto must not free either ambiguous instance or its punctuation.
+        sid = deliver('PERSON_C', '好')
+        yield self.snapshot()
+        mark = rng.choice(['！', '？'])
+        pair = ['好' + mark] * 2
+        chat = save('PERSON_C', '同文', [anchor, bubble('one', pair[0]), bubble('two', pair[1])])
+        yield self.snapshot()
+        # Identical text is positioned by sequence, so preserve both positions.
+        memory.style_update(chat, pair)
+        yield self.snapshot()
+        memory.feedback_record('PERSON_C', chat, sid, sent_reply=pair[0], sent_lines=[2], cards=[])
+        self.assertFalse(any(s['person_id'] == 'PERSON_C' for s in memory._style_samples(self.db).values()))
+        yield self.snapshot()
+
+        # M1 then H1: restore the same support, then interleave new deliveries.
+        person = 'PERSON_D'
+        sid = deliver(person, '明天一起去看电影')
+        yield self.snapshot()
+        left = bubble('left', '明天一起')
+        raw = '去看电影呀' + rng.choice(['天空白云', '星星月亮']) * 6
+        right = bubble('right', raw)
+        original = save(person, '二', [anchor, right])
+        yield self.snapshot()
+        learn(original, [raw], LENGTH)
+        self.assertIn('length', memory.voice_style(OWNER)['global'])
+        yield self.snapshot()
+        save(person, '二', [anchor, left])
+        yield self.snapshot()
+        crop = save(person, '二', [anchor, left, right])
+        yield self.snapshot()
+        learn(crop, [raw])
+        self.assertEqual(memory.voice_style(OWNER)['global'], {})
+        yield self.snapshot()
+        memory.feedback_record(person, original, sid, result='unused', sent_reply=raw, cards=[])
+        self.assertIn('length', memory.voice_style(OWNER)['global'])
+        yield self.snapshot()
+        person = 'PERSON_E'
+        deliver(person, '明天一起去看电影')
+        yield self.snapshot()
+        first = save(person, '二', [anchor, left])
+        yield self.snapshot()
+        learn(first, [left['text']])
+        yield self.snapshot()
+        memory.suggestion_record(person, ['吃饭吗'], [], 'daily', 2, '二', first)
+        yield self.snapshot()
+        tail = rng.choice(['先去看电影呀', '看电影呀', '去先看电影呀'])
+        last = save(person, '三', [anchor, left, bubble('tail', tail)])
+        yield self.snapshot()
+        self.assertEqual(learn(last, [left['text'], tail])['messages'][-1]['state'], 'pending')
+        yield self.snapshot()
