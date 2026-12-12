@@ -449,6 +449,34 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertTrue(other['show_notice'])
         self.assertEqual(other['samples']['messages'], 3)
 
+    def check_off_text_overlap(self, entry, content, words):
+        self.store.configure('global', {'style_learning': False}, 0)
+        source = dict(kind='chat', content=content, event_group='旧')
+        if entry == 'profile-update':
+            request = dict(identifier='PERSON_A', source=source, ops=[],
+                           expected=self.store.revision('person:PERSON_A'))
+        else:
+            request = dict(identifier='PERSON_A', **source)
+        saved = self.command(entry, request)['result']['source_id']
+        self.assertEqual(self.samples(), [])
+        self.store.configure('global', {'style_learning': True}, 1)
+        self.assertEqual(self.memory.style_update(saved, words)['status'], 'learning_was_off_not_sampled')
+        _, result = self.learn('PERSON_A', '新', words)
+        self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+        self.assertFalse(result['show_notice'])
+        self.assertFalse(self.voice()['notice_shown'])
+        self.assertEqual(self.samples(), [])
+
+    def test_off_text_profile_overlap(self):
+        self.check_off_text_overlap('profile-update', '我：甲\n我：乙\n我：丙', ['甲', '乙', '丙'])
+
+    def test_off_text_source_overlap(self):
+        self.check_off_text_overlap('source-add', '我：甲\n我：乙\n我：丙', ['甲', '乙', '丙'])
+
+    def test_off_text_unknown_and_mixed_prefixes(self):
+        self.check_off_text_overlap('source-add', '无前缀消息\r\n  \n我: 今天下雨\n对方：记得带伞\n对方: 周末见\n备注:未确认',
+                                    ['无前缀消息', '今天下雨', '记得带伞', '周末见', '备注:未确认'])
+
     def test_off_fingerprints_owned_by_individual_sources_and_person(self):
         self.store.configure('global', {'style_learning': False}, 0)
         a = self.chat('PERSON_A', '一', ['晚安呀', '独有'])

@@ -200,7 +200,7 @@ class Memory:
                 source_id = self._insert_source(db, identifier, kind, content, digest,
                                                 text(event_group or digest, 120), sent)
                 if kind == 'chat' and sent and identifier not in (None, 'SELF'):
-                    self._mark_learning_off(db, identifier, source_id, [])
+                    self._mark_learning_off(db, identifier, source_id, content)
         except NoMemoryChange as duplicate:
             return duplicate.receipt
         return {'source_id':source_id,'duplicate':False}
@@ -212,14 +212,21 @@ class Memory:
                     or self._find_source(db, owner, kind, prefix + sha(content)))
         return digest, existing
 
-    def _mark_learning_off(self, db, owner, source_id, bubbles):
+    def _mark_learning_off(self, db, owner, source_id, content, bubbles=()):
         if self.style_switches()['style_learning']:
             return
         mac = scoped_mac(db, owner)
         blocked = {}
-        for bubble in bubbles:
-            if bubble['speaker'] == '我':
-                words = normalized_words(bubble['text'])
+        if bubbles:
+            bodies = (b['text'] for b in bubbles if b['speaker'] == '我')
+        else:
+            # Plain transcripts have no verified speakers. Exclude every body,
+            # keeping unknown prefixes intact, without creating learning samples.
+            bodies = (re.sub(r'^(?:我|对方)\s*[:：]', '', line.strip()).strip()
+                      for line in content.splitlines())
+        for body in bodies:
+            if body:
+                words = normalized_words(body)
                 blocked[mac(words)] = fingerprint(words, mac)
         # Even an empty map marks the source as ineligible. Each source owns
         # its own copy so deletion never removes another source's exclusion.
@@ -955,7 +962,7 @@ class Memory:
                         return receipt
                     raise NoMemoryChange(receipt)
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
-                self._mark_learning_off(db, identifier, source_id, bubbles)
+                self._mark_learning_off(db, identifier, source_id, content, bubbles)
                 changed_ids = set()
                 for op in ops:
                     claim_ids, change, unlinked = self._profile_op(
