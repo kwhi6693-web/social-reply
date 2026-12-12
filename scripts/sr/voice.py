@@ -1,6 +1,6 @@
 """Private-chat style evidence and the portable VOICE section."""
 import re
-from collections import Counter, defaultdict
+import unicodedata
 
 from .feedback import _normalized_reply, match_suggestion
 from .integrity import Error, STYLE_FIELDS, text
@@ -12,31 +12,36 @@ MIN_CHATS = 2
 MIN_MESSAGES = 5
 NOTICE_SCOPE = 'notice:SELF'
 STYLE_LABELS = {f'风格:{name}': key for key, name in STYLE_FIELDS.items()}
-VOICE_STATS = re.compile(r'样本\s*[:：]\s*\d+\s*次聊天\s*/\s*(\d+)\s*条')
-VOICE_TARGET = re.compile(r'\[对当前对象微调\s*[:：]\s*(.+?)\s*\]')
+VOICE_STATS = re.compile(
+    r'状态[:：]\s*学习(?:开启|关闭)\s*\|\s*提示[:：]\s*(?:已关闭|已显示|未显示)\s*\|\s*'
+    r'样本\s*[:：]\s*\d+\s*次聊天\s*/\s*(\d{1,18})\s*条\s*\|\s*生效[:：]\s*[是否]')
+VOICE_TARGET = re.compile(r'\[(?:对当前对象微调|對當前對象微調)\s*[:：]\s*(.+?)\s*\]')
+VOICE_FIELD = re.compile(r'-\s*([^:：]+?)\s*[:：]\s*(.+)')
 
 
 class StyleLearningDisabled(Error):
     pass
 
 
-def verified_messages(transcript, messages, limit):
-    """Match each supplied message to a different, ordered 我 line."""
+def message_key(item):
+    if 'id' in item:
+        return ('id', item['id'])
+    words = item['text']
+    return ('text', _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip())
+
+
+def verified_messages(bubbles, messages, limit):
+    """Select ordered positions without interpreting quoted lines as speakers."""
     if not isinstance(messages, list):
         raise Error('messages must be an ordered list of the user’s sent messages')
-    own_lines = []
-    for index, line in enumerate(line for line in transcript.splitlines() if line.strip()):
-        speaker, separator, words = line.strip().replace('：', ':', 1).partition(':')
-        if separator and speaker.strip() == '我' and words.strip():
-            own_lines.append((index, words.strip()))
-    available = iter(own_lines)
+    available = ((i, item['text']) for i, item in enumerate(bubbles) if item['speaker'] == '我')
     verified = []
     for message in messages:
         message = text(message, limit)
         match = next(((index, words) for index, words in available if words == message), None)
         if match is None:
-            raise Error('each message must match its own 我：line in the saved private chat, in order')
-        verified.append(match)
+            raise Error('each message must match its own 我：bubble in the saved private chat, in order')
+        verified.append(match[0])
     return verified
 
 
@@ -47,8 +52,6 @@ def _split_verbatim(versions, verified):
     lengths = [len(_normalized_reply(words)) for _, words in verified]
     matches = {}
     for start, (line, words) in enumerate(verified):
-        if line in matches:
-            continue
         parts = [words]
         size = lengths[start]
         matched_to = start
@@ -69,8 +72,7 @@ def _split_verbatim(versions, verified):
 
 def classify_samples(versions, verified):
     split_matches = _split_verbatim(versions, verified) if versions and len(verified) > 1 else {}
-    accepted = []
-    outcomes = []
+    outcomes = {}
     for line, words in verified:
         if line in split_matches:
             version, result = split_matches[line], 'verbatim'
@@ -80,23 +82,19 @@ def classify_samples(versions, verified):
         outcome = {'line': line + 1, 'kind': kind}
         if kind != 'self':
             outcome['suggestion_version'] = version
-        outcomes.append(outcome)
-        if kind != 'verbatim':
-            accepted.append({'line': line, 'text': words, 'kind': kind})
-    return accepted, outcomes
+        outcomes[line] = outcome
+    return outcomes
 
 
 def sample_stats(samples):
-    """Count repeated lines within one transcript, without inflating overlapping snapshots."""
-    groups = set()
-    messages_by_chat = defaultdict(Counter)
+    seen, groups = set(), set()
     for sample in samples:
-        group = sample['event_group']
-        groups.add(group)
-        occurrence = Counter(message['text'] for message in sample['messages'])
-        messages_by_chat[sample['person_id'], group] |= occurrence
-    count = sum(sum(messages.values()) for messages in messages_by_chat.values())
-    return {'chats': len(groups), 'messages': count}
+        for message in sample['messages']:
+            key = (sample['person_id'], message_key(message))
+            if key not in seen:
+                seen.add(key)
+                groups.add(sample['event_group'])
+    return {'chats': len(groups), 'messages': len(seen)}
 
 
 def style_ready(stats):
@@ -149,22 +147,31 @@ def render_voice(identifier, style):
 def select_voice(sections, targets):
     candidates = []
     for lines in sections:
-        stats = VOICE_STATS.search(lines[0]) if lines and lines[0].startswith(('状态:', '状态：')) else None
+        stats = VOICE_STATS.fullmatch(lines[0]) if lines else None
         if stats:
             candidates.append((int(stats[1]), lines))
     if not candidates:
         return {}
     _, best = max(reversed(candidates), key=lambda entry: entry[0])
-    kept = [VOICE_HEADER]
-    discarded = skip = False
-    for line in best:
+    kept = [VOICE_HEADER, best[0]]
+    discarded = False
+    section = None
+    fields = {}
+    for line in best[1:]:
         tuning = VOICE_TARGET.fullmatch(line)
         if tuning:
-            skip = tuning[1].strip() not in targets
-            discarded |= skip
+            matches = tuning[1].strip() in targets
+            discarded |= not matches
+            section = f'[对当前对象微调: {tuning[1].strip()}]' if matches else None
         elif line == '[全局]':
-            skip = False
-        if not skip:
-            kept.append(line)
+            section = line
+        elif section and (field := VOICE_FIELD.fullmatch(line)):
+            if field[1] in STYLE_FIELDS.values():
+                fields.setdefault(section, {})[field[1]] = field[2]
+        else:
+            section = None
+    for heading, values in fields.items():
+        kept.append(heading)
+        kept.extend(f'- {name}: {value}' for name, value in values.items())
     kept.append(VOICE_END)
     return {'voice': '\n'.join(kept), 'voice_tuning_discarded': discarded}

@@ -100,6 +100,8 @@ def dispatch(store, command, request):
     if command=='source-get':
         rows=store.query('SELECT * FROM sources WHERE id=? AND person_id IS ?',(request['source_id'],request.get('identifier')))
         if not rows:raise Error('source not found in authorized scope')
+        if rows[0]['kind']=='chat' and rows[0]['digest'].startswith('bubbles:'):
+            return dict(rows[0], **json.loads(rows[0]['content']))
         return rows[0]
     if command=='memory-list':
         limit=request.get('limit',50);offset=request.get('offset',0)

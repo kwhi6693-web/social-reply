@@ -18,7 +18,7 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 
 ### profile-update
 
-JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 仅包含 `kind: "chat"`、转写文本 `content` 和独立事件标识 `event_group`，同人物单聊按内容哈希去重。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
+JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[七栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
 - 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时只继承本人已发送的原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
@@ -86,10 +86,10 @@ user-status 为只读查询，只合并 global、SELF 和指定人物的设置�
 
 全局配置的 `style_learning` 与 `style_learning_notice` 均为布尔值，默认开启。用 `config-get` 读当前版本，用 `config-set` 修改。人物配置可以设置 `style_tuning`，只接受 `length`、`punctuation`、`catchphrases`、`emoji`、`humor`，每个值限 120 字。传空字典清除该人物微调，与全局描述完全一致的值不保存为差异。开关和微调均使用各自允许的作用域。
 
-`style-update` 传 `chat_source_id` 和有序的 `messages` 字符串数组。逐条对应来源中独立的“我：”原话，工具会拒绝归属不符的消息。命令只检查已保存且已发送的一对一私聊。`style_learning_disabled` 表示关闭学习。通过同一人物上轮的所有建议版本排除原样发送，含按原话拆开的连发。编辑过的消息标记为 `edited`，其余可用样本标为 `self`。派生来源固定以 SELF 名义保存为已发 `style-sample`，每个聊天来源保留一个样本记录。
+`style-update` 传 `chat_source_id` 和有序的 `messages` 字符串数组。逐条对应来源中独立的“我：”原话，工具会拒绝归属不符的消息。命令只检查已保存且已发送的一对一私聊。`style_learning_disabled` 表示关闭学习。纯文本来源返回 `status: legacy_transcript_not_sampled`，不采样。按同人物首次保存的气泡归因，优先用稳定 ID，无 ID 时用规范化原文。只比对首次出现前该人物最近一个不同事件的全部建议版本。先对整份来源检测相邻连发，再筛选请求。重叠气泡沿用首次分类并标记 `duplicate`，不再采样。只有贡献新样本的事件计入次数。重试若发现误存原样消息，同一事务撤回并重算门槛与结论状态。编辑过的消息标记为 `edited`，其余可用样本标为 `self`。派生来源固定以 SELF 名义保存为已发 `style-sample`，每个聊天来源保留一个样本记录。
 
 直接积累时可先调用一次 `style-update` 取得 `messages` 的逐条分类。如果需要更新描述，再用相同聊天及原话重试并传 `ops` 或 `tuning`。同一来源的重试按转写位置去重。回执中的 `suggestion_source_id` 和编辑项的版本号供宿主核对改写差异。只有 `show_notice` 为真时在整条回复末尾加首次提示。如果该轮有两次调用，保留任一次要求显示提示的回执。
 
 `ops` 最多五项，每项提交一个带风格标签的 `content`，描述至多 120 字。可选 `source_refs` 仅接受已保存 SELF 样本 ID，用于说明已有历史支持。每次更新自动关联本轮样本。同文更新累计既有支持，改写描述后按显式引用及本轮证据重新判断。只有达到两次独立事件及五条消息的标签才生效，少于门槛时为低可信度。可选 `tuning` 用与人物配置相同的字典格式覆盖当前对象微调。没有可保存样本的请求跳过风格和微调写入。
 
-`context` 的 `voice_style` 包含已生效的全局描述、当前人物微调、样本统计、门槛和两个开关状态。缓存格式为 6。宿主只将描述作为表达偏好使用。`style-reset` 无参数，只清除 SELF 风格结论和样本。其他 SELF 条目、人物画像、人物微调和开关保持原样。更多规则见[说话风格](voice.md)。
+`context` 的 `voice_style` 包含已生效的全局描述、当前人物微调、样本统计、门槛和两个开关状态。缓存格式为 6。宿主只将描述作为表达偏好使用。`style-reset` 无参数，在同一事务清除 SELF 风格结论、样本和所有人物的 `style_tuning`，使相关缓存失效。其他 SELF 条目、人物画像、其他配置及两个开关保持原样。更多规则见[说话风格](voice.md)。

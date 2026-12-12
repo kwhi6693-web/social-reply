@@ -8,7 +8,7 @@ from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CL
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
                        USED_RESULTS, card_ids, match_suggestion, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
-                    classify_samples, render_voice, sample_stats, select_voice, style_ready, verified_messages)
+                    classify_samples, message_key, render_voice, sample_stats, select_voice, style_ready, verified_messages)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
@@ -398,6 +398,54 @@ class Memory:
                            (confidence, status, now(), claim['id']))
         return removed
 
+    def _attribute_chat(self, db, chat, bubbles):
+        """Replay first appearances in save order, independent of style-update order."""
+        keys = {i: message_key(b) for i, b in enumerate(bubbles) if b['speaker'] == '我'}
+        wanted = set(keys.values())
+        seen, first = set(), {}
+        history = db.execute(
+            "SELECT rowid,content,event_group FROM sources WHERE person_id=? AND kind='chat' "
+            "AND sent=1 AND digest LIKE 'bubbles:%' AND rowid<? ORDER BY rowid",
+            (chat['person_id'], chat['rowid']))
+
+        def classify(row, items, positions):
+            suggestion = self._latest_suggestion(db, chat['person_id'], before=row['rowid'],
+                                                 different_event=row['event_group'])
+            own = [(i, items[i]['text']) for i in positions]
+            results = classify_samples(suggestion[1]['versions'] if suggestion else [], own)
+            return results, suggestion[0]['id'] if suggestion else None
+
+        for row in history:
+            if not wanted:
+                break
+            prior = json.loads(row['content'])['bubbles']
+            prior_keys = {i: message_key(b) for i, b in enumerate(prior) if b['speaker'] == '我'}
+            fresh = {i: key for i, key in prior_keys.items() if key not in seen}
+            seen.update(fresh.values())
+            if wanted.isdisjoint(fresh.values()):
+                continue
+            # Reproduce the original adjacency gaps left by earlier screenshots.
+            prior_results, _ = classify(row, prior, fresh)
+            for i, key in fresh.items():
+                if key in wanted:
+                    first[key] = prior_results[i]
+                    wanted.remove(key)
+
+        positions = [i for i, key in keys.items() if key not in first]
+        results, suggestion_id = classify(chat, bubbles, positions) if positions else ({}, None)
+        eligible = {}
+        for i, key in keys.items():
+            if key in first:
+                results[i] = dict(first[key], line=i + 1, duplicate=True)
+                continue
+            first[key] = results[i]
+            if results[i]['kind'] != 'verbatim':
+                item = dict(line=i, text=bubbles[i]['text'], kind=results[i]['kind'])
+                if 'id' in bubbles[i]:
+                    item['id'] = bubbles[i]['id']
+                eligible[i] = item
+        return eligible, results, suggestion_id
+
     def style_update(self, chat_source_id, messages, ops=None, tuning=None):
         chat_source_id = text(chat_source_id, 80)
         updates = self._style_ops(ops)
@@ -406,7 +454,7 @@ class Memory:
                 switches = self.style_switches()
                 if not switches['style_learning']:
                     raise StyleLearningDisabled('风格学习已关闭，未保存样本。可随时说“开启风格学习”。')
-                chat = db.execute("SELECT person_id,content,event_group,rowid FROM sources "
+                chat = db.execute("SELECT person_id,content,digest,event_group,rowid FROM sources "
                                   "WHERE id=? AND kind='chat' AND sent=1 AND person_id<>'SELF'",
                                   (chat_source_id,)).fetchone()
                 if chat is None:
@@ -414,25 +462,34 @@ class Memory:
                 owner = chat['person_id']
                 if tuning is not None:
                     validate_configuration({'style_tuning': tuning}, scope=owner)
-                verified = verified_messages(chat['content'], messages, TRANSCRIPT_LIMIT)
-                suggestion = self._latest_suggestion(db, owner, before=chat['rowid'], different_event=chat['event_group'])
-                accepted, outcomes = classify_samples(suggestion[1]['versions'] if suggestion else [], verified)
                 samples = self._style_samples(db)
-                receipt = {'sample_source_id': None, 'messages': outcomes,
-                           'suggestion_source_id': suggestion[0]['id'] if suggestion else None,
+                receipt = {'sample_source_id': None, 'messages': [], 'suggestion_source_id': None,
                            'samples': sample_stats(samples.values()), 'show_notice': False}
-                if not accepted:
-                    raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
+                if not chat['digest'].startswith('bubbles:'):
+                    raise NoMemoryChange(dict(receipt, status='legacy_transcript_not_sampled',
+                                              ready=style_ready(receipt['samples'])))
+                bubbles = json.loads(chat['content'])['bubbles']
+                eligible, results, suggestion_id = self._attribute_chat(db, chat, bubbles)
+                requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
+                receipt.update(messages=[results[i] for i in requested], suggestion_source_id=suggestion_id)
+                digest = sha(chat_source_id)
+                existing = self._find_source(db, 'SELF', 'style-sample', digest)
+                old = samples[existing[0]]['messages'] if existing else []
+                lines = {item['line'] for item in old} | set(requested)
+                kept = [eligible[i] for i in sorted(lines) if i in eligible]
+                changed = old != kept
+                if not kept:
+                    if not existing:
+                        raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
+                    db.execute('DELETE FROM sources WHERE id=?', (existing[0],))
+                    del samples[existing[0]]
+                    self._refresh_style_claims(db, samples)
+                    stats = sample_stats(samples.values())
+                    return dict(receipt, samples=stats, ready=style_ready(stats))
                 if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
                     raise Error('SELF was deleted; explicit recreation is required')
                 db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
-                digest = sha(chat_source_id)
-                existing = self._find_source(db, 'SELF', 'style-sample', digest)
-                by_line = {item['line']: item for item in samples[existing[0]]['messages']} if existing else {}
-                changed = any(by_line.get(item['line']) != item for item in accepted)
-                by_line.update((item['line'], item) for item in accepted)
-                sample = dict(chat_source_id=chat_source_id, person_id=owner,
-                              messages=[by_line[line] for line in sorted(by_line)])
+                sample = dict(chat_source_id=chat_source_id, person_id=owner, messages=kept)
                 if existing:
                     sample_id = existing[0]
                     if changed:
@@ -441,6 +498,12 @@ class Memory:
                     sample_id = self._insert_source(db, 'SELF', 'style-sample', canonical(sample),
                                                     digest, chat['event_group'])
                 samples[sample_id] = dict(sample, event_group=chat['event_group'])
+                if not any(i in eligible for i in requested):
+                    if not changed:
+                        raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
+                    self._refresh_style_claims(db, samples)
+                    stats = sample_stats(samples.values())
+                    return dict(receipt, samples=stats, ready=style_ready(stats))
                 claims_changed = self._write_style_ops(db, updates, sample_id, samples)
                 if changed or claims_changed:
                     self._refresh_style_claims(db, samples)
@@ -468,6 +531,10 @@ class Memory:
             removed = db.executemany("DELETE FROM claims WHERE person_id='SELF' AND content LIKE ?",
                                      ((f'[{label}]%',) for label in STYLE_DIMENSIONS)).rowcount
             samples = db.execute("DELETE FROM sources WHERE person_id='SELF' AND kind='style-sample'").rowcount
+            for row in db.execute("SELECT scope,data FROM config WHERE scope NOT IN ('SELF','global')").fetchall():
+                if json.loads(row['data']).get('style_tuning'):
+                    self.s.patch_configuration(db, row['scope'], {'style_tuning': {}})
+                    self.s.advance_revision('config:' + row['scope'])
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
@@ -786,7 +853,7 @@ class Memory:
     def profile_update(self, identifier, source, ops, expected):
         person_id(identifier)
         expected_version(expected)
-        content, target_statements = self._profile_chat(source)
+        content, target_statements, digest = self._profile_chat(source)
         group = text(source['event_group'], 120)
         if not isinstance(ops, list) or any(not isinstance(op, dict) for op in ops):
             raise Error('profile ops must be a list of objects')
@@ -797,7 +864,6 @@ class Memory:
                 require_unstructured_claim(op['content'].strip())
         changes = dict(added=0, merged=0, corrected=0)
         unlinked_source_ids = []
-        digest = sha(content)
         try:
             with self.s.write('person:' + identifier, expected) as db:
                 if not db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone():
@@ -838,16 +904,34 @@ class Memory:
     def _profile_chat(source):
         if isinstance(source, dict) and 'chat_type' in source:
             raise Error('Profile updates support only one-to-one private chats. '
-                        'Skip profile updates for group chats. For a private chat, send kind, content and event_group only.')
-        if not isinstance(source, dict) or set(source) != {'kind', 'content', 'event_group'} or source['kind'] != 'chat':
-            raise Error('private chat source needs kind set to chat, content and event_group')
+                        'Skip profile updates for group chats. For a private chat, send kind, content or bubbles, and event_group.')
+        if (not isinstance(source, dict) or source.get('kind') != 'chat'
+                or set(source) not in ({'kind', 'content', 'event_group'}, {'kind', 'bubbles', 'event_group'})):
+            raise Error('private chat source needs kind set to chat, content or bubbles, and event_group')
+        if 'bubbles' in source:
+            if not isinstance(source['bubbles'], list) or not source['bubbles']:
+                raise Error('expected a nonempty list of bubbles')
+            bubbles = []
+            for item in source['bubbles']:
+                if (not isinstance(item, dict) or set(item) - {'speaker', 'text', 'id'}
+                        or item.get('speaker') not in ('我', '对方')):
+                    raise Error('invalid private chat bubble')
+                bubble = dict(speaker=item['speaker'], text=text(item.get('text'), TRANSCRIPT_LIMIT))
+                if 'id' in item:
+                    bubble['id'] = text(item['id'], 120)
+                bubbles.append(bubble)
+            transcript = text('\n'.join(f"{b['speaker']}：{b['text']}" for b in bubbles), TRANSCRIPT_LIMIT)
+            statements = [b['text'] for b in bubbles if b['speaker'] == '对方']
+            # A plain source-add digest can never opt into the structured format.
+            payload = canonical(dict(content=transcript, bubbles=bubbles))
+            return payload, statements, 'bubbles:' + sha(payload)
         content = text(source['content'], TRANSCRIPT_LIMIT)
         statements = []
         for line in content.splitlines():
             speaker, separator, words = line.strip().replace('：', ':', 1).partition(':')
             if separator and speaker.strip() == '对方':
                 statements.append(words.strip())
-        return content, statements
+        return content, statements, sha(content)
 
     def _profile_op(self, db, identifier, source_id, target_statements, *, content, evidence_type, confidence,
                     reason, claim_id=None, status='active', source_refs=None, merge_from=None, boundary_statement=None):

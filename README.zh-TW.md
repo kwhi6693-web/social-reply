@@ -120,11 +120,11 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | aliases-set | identifier、aliases、expected；保持原人物ID |
 | source-add | identifier（全域為null）、kind、content；可選event_group、sent |
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可選 claim_id、status。支援自由文字反應，帶卡號的反應使用 feedback-record。 |
-| profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、content、event_group。見[畫像記憶](references/profile-memory.md)。 |
+| profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、bubbles（舊版 content 不採樣）、event_group。見[畫像記憶](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每輪最多儲存 10 版，綁定產生它們的聊天，記為未傳送來源。 |
 | feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。原樣須有相符的 sent_reply，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
 | style-update | chat_source_id、有序的 messages，可選 ops、tuning。核驗使用者原話，排除原樣建議，標記改寫。 |
-| style-reset | 空物件。清除 SELF 風格樣本與結論。 |
+| style-reset | 空物件。清除 SELF 風格樣本、結論及所有人物微調。 |
 | profile-card | identifier。輸出 PROFILE 與 VOICE 兩節純文字，放在同一個複製區塊。 |
 | card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，丟棄對象不符的 VOICE 微調。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
