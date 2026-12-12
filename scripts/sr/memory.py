@@ -883,6 +883,10 @@ class Memory:
         by_key = {current[i]['key']: pair for i, pair in results.items()}
         removed = set()
         changed = False
+        claims = {r['id']: mac(r['content']) for r in self._style_claims(db)}
+        token = mac('chat/' + source)
+        homes = {it['key']: it.get('home', token) for it in current}
+        dirty = set()
         for sid, sample in list(samples.items()):
             if sample['person_id'] != owner:
                 continue
@@ -898,6 +902,12 @@ class Memory:
                     kept.append(msg)
                     continue
                 outcome, replacement = by_key[key]
+                if outcome['state'] == 'pending' and msg.get('support'):
+                    home = homes[key]
+                    screen = screens.get(home)
+                    screen.setdefault('suspended', {})[key] = dict(
+                        body=mac(msg['text']), claims={c: claims[c] for c in msg['support'] if c in claims})
+                    dirty.add(home)
                 if replacement:
                     updated = dict(replacement, line=line, support=[])
                     if msg['text'] == updated['text'] and msg['kind'] == updated['kind']:
@@ -926,6 +936,27 @@ class Memory:
         if restored and self.style_switches()['style_learning']:
             saved, _ = self._save_selected(db, owner, source, screens, samples, results, restored)
             changed |= saved
+            for i in restored:
+                key = current[i]['key']
+                home = homes[key]
+                prior = screens.get(home).get('suspended', {}).pop(key, None)
+                if not prior:
+                    continue
+                dirty.add(home)
+                for sid, sample in samples.items():
+                    for message in sample['messages']:
+                        if (message.get('instance') != key or message['kind'] not in ('self', 'edited')
+                                or mac(message['text']) != prior['body']):
+                            continue
+                        refs = {c for c, digest in prior['claims'].items() if claims.get(c) == digest}
+                        message['support'] = sorted(set(message['support']) | refs)
+                        self._store_sample(db, sid, sample)
+                        db.executemany('INSERT OR IGNORE INTO claim_sources VALUES(?,?)',
+                                       [(c, sid) for c in sorted(refs)])
+                        changed = True
+        for home in dirty:
+            db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
+                       (canonical(screens.get(home)), owner, home))
         if changed:
             self._refresh_style_claims(db, samples)
         return changed, removed
@@ -1081,8 +1112,9 @@ class Memory:
                                      ((f'[{label}]%',) for label in STYLE_DIMENSIONS)).rowcount
             samples = db.execute("DELETE FROM sources WHERE person_id='SELF' AND kind='style-sample'").rowcount
             for row in db.execute("SELECT id,content FROM sources WHERE kind='style-origin' "
-                                  "AND content LIKE '%requested%' ORDER BY id").fetchall():
+                                  "AND (content LIKE '%requested%' OR content LIKE '%suspended%') ORDER BY id").fetchall():
                 screen = json.loads(row['content'])
+                screen.pop('suspended', None)
                 for item in screen['items']:
                     item.pop('requested', None)
                 db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(screen), row['id']))

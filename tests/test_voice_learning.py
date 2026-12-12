@@ -105,6 +105,31 @@ class VoiceLearningTests(unittest.TestCase):
         self.memory.style_update(b, [long], ops=op)
         self.assertEqual(self.voice()['global'], {'length': '短句'})
 
+    def test_M1_restore_support(self):
+        op = [dict(content='[风格:句长] 短句')]
+        self.learn('PERSON_A', 'A', list('甲乙丙丁'), ops=op)
+        sid = self.delivery('明天一起去看电影')
+        anchor = dict(speaker='对方', text='这句只能留在私聊')
+        left = dict(speaker='我', id='left', text='明天一起')
+        raw = '去看电影呀' + '天空白云' * 6
+        right = dict(speaker='我', id='right', text=raw)
+        a = self.save('PERSON_A', '二', [anchor, right])
+        self.memory.style_update(a, [raw], ops=op)
+        def check(count, status):
+            claim, = self.memory.profile('SELF')['claims']
+            self.assertEqual(claim['status'], status)
+            refs = self.store.query('SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],))
+            self.assertEqual(len(refs), count)
+            self.assertCountEqual([r['source_id'] for r in refs], [r['id'] for r in self.samples()])
+            self.assertEqual(self.voice()['global'], {'length': '短句'} if count == 2 else {})
+        check(2, 'active')
+        self.save('PERSON_A', '二', [anchor, left])
+        wide = self.save('PERSON_A', '二', [anchor, left, right])
+        self.memory.style_update(wide, [raw])
+        check(1, 'pending')
+        self.memory.feedback_record('PERSON_A', a, sid, result='unused', cards=[], sent_reply=raw)
+        check(2, 'active')
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:
