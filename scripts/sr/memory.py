@@ -949,7 +949,7 @@ class Memory:
             if not message:
                 continue
             home = item.get('home', token)
-            target = screens.sources.get(home)
+            target = source if home == token else screens.sources.get(home)
             if target is None:
                 # Never manufacture a new event for an orphaned crop.
                 continue
