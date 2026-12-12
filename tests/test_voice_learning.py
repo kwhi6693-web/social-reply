@@ -224,15 +224,15 @@ class VoiceLearningTests(unittest.TestCase):
     def suggest(self, chat, group, message, number=1):
         self.memory.suggestion_record('PERSON_A', [message], ['V20'], 'daily', number, group, chat)
 
-    def test_overlap_uses_first_saved_chat_even_without_sampling_it(self):
+    def test_overlap_and_independent_reuse_of_an_older_version_are_both_excluded(self):
         origin = self.chat('PERSON_A', '一', [])
         self.suggest(origin, '一', '又加班？老板欠你一顿饭')
         self.suggest(origin, '一', '好呀')
         second = self.chat('PERSON_A', '二', ['又加班？老板欠你一顿饭'])
         self.suggest(second, '二', '周末去公园', 2)
         _, receipt = self.learn('PERSON_A', '三', ['又加班？老板欠你一顿饭', '好呀'])
-        self.assertEqual([m['kind'] for m in receipt['messages']], ['verbatim', 'self'])
-        self.assertEqual([m['text'] for m in json.loads(self.samples()[0]['content'])['messages']], ['好呀'])
+        self.assertEqual([m['kind'] for m in receipt['messages']], ['verbatim', 'verbatim'])
+        self.assertEqual(self.samples(), [])
 
     def test_overlap_contributes_no_new_event(self):
         own = ['甲', '乙', '丙']
@@ -245,7 +245,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertFalse(result['ready'])
         self.assertEqual(len(self.samples()), 1)
 
-    def test_stable_ids_and_normalized_fallback(self):
+    def test_same_text_with_distinct_stable_ids_counts_once(self):
         for n in (1, 2):
             own = ['好', '行' + '！' * n, '好']
             chat = self.save('PERSON_A', str(n), [
@@ -253,7 +253,7 @@ class VoiceLearningTests(unittest.TestCase):
                 {'speaker': '我', 'text': own[1]},
                 {'speaker': '我', 'text': own[2], 'id': str(n)}])
             result = self.memory.style_update(chat, own)
-        self.assertEqual(result['samples'], {'chats': 2, 'messages': 4})
+        self.assertEqual(result['samples'], {'chats': 1, 'messages': 2})
 
     def test_partial_split_and_repair_of_stale_evidence(self):
         op = {'content': '[风格:句长] 短句'}
@@ -286,7 +286,7 @@ class VoiceLearningTests(unittest.TestCase):
         origin = self.chat('PERSON_A', '一', [])
         self.suggest(origin, '一', '明天见，晚安')
         chat = self.chat('PERSON_A', '二', ['明天见', '晚安'])
-        with patch('sr.voice._split_verbatim', return_value={}):
+        with patch('sr.voice.StyleFilter.excluded', return_value=None):
             stale = self.memory.style_update(chat, ['晚安'], ops=[{'content': '[风格:句长] 短句'}])
         self.assertIsNotNone(stale['sample_source_id'])
         self.assertEqual(len(self.memory.profile('SELF')['claims']), 1)
@@ -295,16 +295,121 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.samples(), [])
         self.assertEqual(self.memory.profile('SELF')['claims'], [])
 
-    def test_overlap_preserves_first_edit_and_self_even_if_new_suggestion_matches(self):
+    def test_new_suggestion_prunes_prior_self_and_preserves_unrelated_edit(self):
         origin = self.chat('PERSON_A', '一', [])
         self.suggest(origin, '一', '明天一起去散步')
         words = ['明天去散步吧', '收到']
         second, _ = self.learn('PERSON_A', '二', words)
         self.suggest(second, '二', '收到', 2)
         _, result = self.learn('PERSON_A', '三', words + ['另外一句'])
-        self.assertEqual([m['kind'] for m in result['messages'][:2]], ['edited', 'self'])
-        self.assertTrue(all(m['duplicate'] for m in result['messages'][:2]))
+        self.assertEqual([m['kind'] for m in result['messages'][:2]], ['edited', 'verbatim'])
+        self.assertTrue(result['messages'][0]['duplicate'])
+        self.assertNotIn('收到', canonical(self.samples()))
+        self.assertEqual(result['samples'], {'chats': 2, 'messages': 2})
+
+    def fingerprints(self, person='PERSON_A'):
+        return self.store.query("SELECT * FROM sources WHERE person_id=? AND kind='style-fingerprint'", (person,))
+
+    def test_split_delivery_across_two_saved_screenshots(self):
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', '又加班？老板欠你一顿饭')
+        parts = ['又加班？', '老板欠你一顿饭']
+        for end in (1, 2):
+            chat = self.save('PERSON_A', '二', [
+                dict(speaker='我', text=word, id=str(i)) for i, word in enumerate(parts[:end])])
+            result = self.memory.style_update(chat, parts[:end])
+            self.assertEqual([m['kind'] for m in result['messages']], ['verbatim'] * end)
+            self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+            self.assertEqual(self.samples(), [])
+
+    def test_deleted_suggestion_retains_only_hashes_across_reset_and_retry(self):
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', '收到')
+        self.suggest(origin, '一', '说好的今晚一起散步，晚点见')
+        suggestion = self.memory.last_suggestion('PERSON_A')['source_id']
+        words = ['收到', '好的', '今晚一起散步', '晚点见', '收到！！']
+        chat, before = self.learn('PERSON_A', '二', words)
+        self.assertEqual([m['kind'] for m in before['messages']], ['verbatim'] * len(words))
+        self.memory.delete_source(suggestion)
+        self.memory.style_reset()
+        self.assertIsNone(self.memory.last_suggestion('PERSON_A'))
+        self.assertEqual(len(self.fingerprints()), 2)
+        for row in self.fingerprints():
+            self.assertEqual(row['sent'], 0)
+            for value in [row['digest'], *json.loads(row['content'])]:
+                self.assertRegex(value, r'^[0-9a-f]{64}$')
+        after = self.memory.style_update(chat, words)
+        self.assertEqual([m['kind'] for m in after['messages']], ['verbatim'] * len(words))
+        self.assertEqual(after['samples'], {'chats': 0, 'messages': 0})
+
+    def test_pre_fingerprint_delivery_backfilled_on_bound_chat_deletion(self):
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', 'Ｆｉｎｅ, tomorrow morning!')
+        with self.store.write('person:PERSON_A') as db:
+            db.execute("DELETE FROM sources WHERE kind='style-fingerprint'")
+        self.memory.delete_source(origin)
+        self.assertEqual(len(self.fingerprints()), 1)
+        _, result = self.learn('PERSON_A', '二', ['fine!', 'tomorrow MORNING', 'unrelated'])
+        self.assertEqual([m['kind'] for m in result['messages']], ['verbatim', 'verbatim', 'self'])
+
+    def test_pruning_rolls_back_on_invalid_request_then_commits_on_legacy_update(self):
+        origin, _ = self.learn('PERSON_A', '一', ['收到'])
+        self.suggest(origin, '一', '收到')
+        with self.assertRaises(Error):
+            self.memory.style_update(origin, ['不存在'])
+        self.assertEqual(len(self.samples()), 1)
+        legacy = self.memory.source('PERSON_A', 'chat', '我：其他话')['source_id']
+        result = self.memory.style_update(legacy, ['其他话'])
+        self.assertEqual(result['status'], 'legacy_transcript_not_sampled')
+        self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+        self.assertEqual(self.samples(), [])
+
+    def test_person_scoped_substring_exclusion_and_recreation(self):
+        origin = self.chat('PERSON_A', '一', [])
+        self.suggest(origin, '一', '好的那就明天见')
+        # Deliberate tradeoff: even an independently written substring is excluded.
+        _, a = self.learn('PERSON_A', '二', ['好的'])
+        _, b = self.learn('PERSON_B', '乙', ['好的'])
+        self.assertEqual(a['messages'][0]['kind'], 'verbatim')
+        self.assertEqual(b['messages'][0]['kind'], 'self')
+        self.assertEqual(self.fingerprints('PERSON_B'), [])
+        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'))
+        self.assertEqual(self.fingerprints(), [])
+        self.memory.person('PERSON_A', allow_recreate=True)
+        _, new = self.learn('PERSON_A', '三', ['好的'])
+        self.assertEqual(new['samples'], {'chats': 2, 'messages': 2})
+
+    def test_mixed_id_overlap_in_both_orders(self):
+        for person, ids_first in [('PERSON_A', False), ('PERSON_B', True)]:
+            self.memory.style_reset()
+            for n, with_ids in enumerate((ids_first, not ids_first)):
+                words = ['甲', '乙', '丙']
+                bubbles = [dict(speaker='我', text=w, **({'id': str(i)} if with_ids else {}))
+                           for i, w in enumerate(words)]
+                if n:
+                    bubbles.append(dict(speaker='对方', text='补一句'))
+                chat = self.save(person, '事件' + str(n), bubbles)
+                result = self.memory.style_update(chat, words)
+            samples = [r for r in self.samples() if json.loads(r['content'])['person_id'] == person]
+            self.assertEqual(len(samples), 1)
+            self.assertEqual(len(json.loads(samples[0]['content'])['messages']), 3)
+            self.assertEqual(result['samples'], {'chats': 1, 'messages': 3})
+            self.assertFalse(result['ready'])
+
+    def test_unrelated_update_retracts_across_sources_and_invalidates_caches(self):
+        op = {'content': '[风格:句长] 短句'}
+        self.learn('PERSON_A', '甲', ['甲', '乙', '丙'], ops=[op])
+        origin, _ = self.learn('PERSON_A', '乙', ['丁', '戊'], ops=[op])
+        self.suggest(origin, '乙', '甲和丁')
+        self.assertTrue(self.voice('PERSON_B')['ready'])
+        chat = self.chat('PERSON_A', '丙', ['甲和丁'])
+        result = self.memory.style_update(chat, ['甲和丁'])
         self.assertEqual(result['samples'], {'chats': 2, 'messages': 3})
+        self.assertFalse(result['ready'])
+        ctx = self.runtime.context('PERSON_B')
+        self.assertFalse(ctx['cache_hit'])
+        self.assertEqual(ctx['voice_style']['global'], {})
+        self.assertEqual(self.memory.profile('SELF')['claims'][0]['status'], 'pending')
 
     def test_multiline_forward_and_legacy_are_not_own_messages(self):
         bubbles = [{'speaker': '对方', 'text': '转发\n我：冒名'},

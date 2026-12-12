@@ -131,7 +131,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | profile-update | identifier, expected, source, ops (up to five tagged changes). For one-to-one private chats, source contains kind set to chat, bubbles (legacy content is not sampled), and event_group. See [Profiles and memory](references/profile-memory.md). |
 | suggestion-record | identifier, chat_source_id, replies, cards, topic, round, event_group. Stores up to 10 delivered versions per event as unsent, bound to the chat that generated them. |
 | feedback-record | identifier, chat_source_id, suggestion_source_id. Optional result, sent_reply (string or ordered array), cards, and suggestion_version. Verbatim requires matching sent_reply. Card reactions require category and reaction. See [Profiles and memory](references/profile-memory.md). |
-| style-update | chat_source_id, ordered messages, optional ops and tuning. Verifies the user's own messages, skips verbatim suggestions and records edits for style learning. |
+| style-update | chat_source_id, ordered messages, optional ops and tuning. Verifies the user's own messages, excludes substrings of all suggestions for this person and counts distinct normalized messages. Suggestion hashes survive deletion of the suggestion and style reset until the person is deleted. |
 | style-reset | Empty object. Clears SELF style samples, conclusions and all per-person tuning. |
 | profile-card | identifier. Returns PROFILE and VOICE as two plain-text sections for one copy block. |
 | card-check | identifier, content. Checks a pasted PROFILE v2.2 or v2.3 card against the target ID or registered alias and drops VOICE tuning for a different person. Read-only. |

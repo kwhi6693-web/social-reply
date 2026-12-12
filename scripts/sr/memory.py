@@ -8,7 +8,8 @@ from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CL
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
                        USED_RESULTS, card_ids, match_suggestion, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
-                    classify_samples, message_key, render_voice, sample_stats, select_voice, style_ready, verified_messages)
+                    StyleFilter, fingerprint, normalized_words, render_voice, sample_stats, select_voice,
+                    style_ready, verified_messages)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
@@ -212,6 +213,19 @@ class Memory:
                    (source_id, identifier, kind, content, digest, event_group, int(sent), now()))
         return source_id
 
+    def _save_fingerprints(self, db, owner, versions):
+        # Share a fingerprint across versions with identical normalized text.
+        added = False
+        for version in versions:
+            for reply in version['replies']:
+                words = normalized_words(reply)
+                digest = sha(words)
+                if not self._find_source(db, owner, 'style-fingerprint', digest):
+                    self._insert_source(db, owner, 'style-fingerprint', canonical(fingerprint(words)),
+                                        digest, digest, sent=False)
+                    added = True
+        return added
+
     def suggestion_record(self, identifier, replies, cards, topic, round, event_group, chat_source_id):
         person_id(identifier)
         validated = suggestion_data(replies, cards, topic, round, event_group)
@@ -238,8 +252,11 @@ class Memory:
                     # Pre-fix records had a single delivery and no chat binding.
                     versions = data.get('versions') or [{key: data[key] for key in ('replies', 'cards', 'topic')}]
                     if delivery in versions and data.get('chat_source_id'):
-                        raise NoMemoryChange({'source_id': existing['id'], 'duplicate': True,
-                                              'version': versions.index(delivery) + 1})
+                        receipt = {'source_id': existing['id'], 'duplicate': True,
+                                   'version': versions.index(delivery) + 1}
+                        if self._save_fingerprints(db, identifier, versions):
+                            return receipt
+                        raise NoMemoryChange(receipt)
                 else:
                     versions = []
                 if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 AND rowid>? LIMIT 1",
@@ -251,6 +268,7 @@ class Memory:
                     versions.append(delivery)
                 data = {'chat_source_id': chat_source_id, 'event_group': event_group,
                         'round': round, 'versions': versions}
+                self._save_fingerprints(db, identifier, versions)
                 if existing:
                     source_id = existing['id']
                     db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(data), source_id))
@@ -269,7 +287,7 @@ class Memory:
         ).fetchone()
 
     @classmethod
-    def _latest_suggestion(cls, db, identifier, before=None, *, different_event=None):
+    def _latest_suggestion(cls, db, identifier, before=None):
         rows = db.execute(
             "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
             "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
@@ -278,8 +296,7 @@ class Memory:
         for row in rows:
             data = json.loads(row['content'])
             origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
-            if (origin and (before is None or origin['rowid'] < before)
-                    and origin['event_group'] != different_event):
+            if origin and (before is None or origin['rowid'] < before):
                 return row, data
         return None
 
@@ -308,7 +325,7 @@ class Memory:
     def _style_samples(db):
         return {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
                 for row in db.execute("SELECT id,content,event_group FROM sources "
-                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1")}
+                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY rowid")}
 
     @staticmethod
     def _style_claims(db):
@@ -398,53 +415,42 @@ class Memory:
                            (confidence, status, now(), claim['id']))
         return removed
 
-    def _attribute_chat(self, db, chat, bubbles):
-        """Replay first appearances in save order, independent of style-update order."""
-        keys = {i: message_key(b) for i, b in enumerate(bubbles) if b['speaker'] == '我'}
-        wanted = set(keys.values())
-        seen, first = set(), {}
-        history = db.execute(
-            "SELECT rowid,content,event_group FROM sources WHERE person_id=? AND kind='chat' "
-            "AND sent=1 AND digest LIKE 'bubbles:%' AND rowid<? ORDER BY rowid",
-            (chat['person_id'], chat['rowid']))
+    @staticmethod
+    def _style_filter(db, owner):
+        rows = db.execute("SELECT id,content FROM sources WHERE person_id=? AND kind='suggestion' "
+                          "AND sent=0 ORDER BY rowid", (owner,))
+        deliveries = []
+        for row in rows:
+            data = json.loads(row['content'])
+            if data.get('chat_source_id'):
+                deliveries.append((row['id'], data.get('versions') or [data]))
+        rules = StyleFilter(deliveries)
+        live = {sha(words) for words in rules.live}
+        for row in db.execute("SELECT digest,content FROM sources WHERE person_id=? AND kind='style-fingerprint'",
+                              (owner,)):
+            if row['digest'] not in live:
+                rules.archived[row['digest']] = set(json.loads(row['content']))
+        return rules
 
-        def classify(row, items, positions):
-            suggestion = self._latest_suggestion(db, chat['person_id'], before=row['rowid'],
-                                                 different_event=row['event_group'])
-            own = [(i, items[i]['text']) for i in positions]
-            results = classify_samples(suggestion[1]['versions'] if suggestion else [], own)
-            return results, suggestion[0]['id'] if suggestion else None
-
-        for row in history:
-            if not wanted:
-                break
-            prior = json.loads(row['content'])['bubbles']
-            prior_keys = {i: message_key(b) for i, b in enumerate(prior) if b['speaker'] == '我'}
-            fresh = {i: key for i, key in prior_keys.items() if key not in seen}
-            seen.update(fresh.values())
-            if wanted.isdisjoint(fresh.values()):
+    def _prune_style_samples(self, db, owner, samples, rules):
+        changed = False
+        for sid, sample in list(samples.items()):
+            if sample['person_id'] != owner:
                 continue
-            # Reproduce the original adjacency gaps left by earlier screenshots.
-            prior_results, _ = classify(row, prior, fresh)
-            for i, key in fresh.items():
-                if key in wanted:
-                    first[key] = prior_results[i]
-                    wanted.remove(key)
-
-        positions = [i for i, key in keys.items() if key not in first]
-        results, suggestion_id = classify(chat, bubbles, positions) if positions else ({}, None)
-        eligible = {}
-        for i, key in keys.items():
-            if key in first:
-                results[i] = dict(first[key], line=i + 1, duplicate=True)
+            kept = [m for m in sample['messages'] if not rules.excluded(normalized_words(m['text']))]
+            if len(kept) == len(sample['messages']):
                 continue
-            first[key] = results[i]
-            if results[i]['kind'] != 'verbatim':
-                item = dict(line=i, text=bubbles[i]['text'], kind=results[i]['kind'])
-                if 'id' in bubbles[i]:
-                    item['id'] = bubbles[i]['id']
-                eligible[i] = item
-        return eligible, results, suggestion_id
+            changed = True
+            if kept:
+                sample['messages'] = kept
+                payload = {k: v for k, v in sample.items() if k != 'event_group'}
+                db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), sid))
+            else:
+                db.execute('DELETE FROM sources WHERE id=?', (sid,))
+                del samples[sid]
+        if changed:
+            self._refresh_style_claims(db, samples)
+        return changed
 
     def style_update(self, chat_source_id, messages, ops=None, tuning=None):
         chat_source_id = text(chat_source_id, 80)
@@ -454,7 +460,7 @@ class Memory:
                 switches = self.style_switches()
                 if not switches['style_learning']:
                     raise StyleLearningDisabled('风格学习已关闭，未保存样本。可随时说“开启风格学习”。')
-                chat = db.execute("SELECT person_id,content,digest,event_group,rowid FROM sources "
+                chat = db.execute("SELECT person_id,content,digest,event_group FROM sources "
                                   "WHERE id=? AND kind='chat' AND sent=1 AND person_id<>'SELF'",
                                   (chat_source_id,)).fetchone()
                 if chat is None:
@@ -463,29 +469,47 @@ class Memory:
                 if tuning is not None:
                     validate_configuration({'style_tuning': tuning}, scope=owner)
                 samples = self._style_samples(db)
+                rules = self._style_filter(db, owner)
+                pruned = self._prune_style_samples(db, owner, samples, rules)
+                stats = sample_stats(samples.values())
                 receipt = {'sample_source_id': None, 'messages': [], 'suggestion_source_id': None,
-                           'samples': sample_stats(samples.values()), 'show_notice': False}
+                           'samples': stats, 'ready': style_ready(stats), 'show_notice': False}
                 if not chat['digest'].startswith('bubbles:'):
-                    raise NoMemoryChange(dict(receipt, status='legacy_transcript_not_sampled',
-                                              ready=style_ready(receipt['samples'])))
+                    receipt['status'] = 'legacy_transcript_not_sampled'
+                    if pruned:
+                        return receipt
+                    raise NoMemoryChange(receipt)
                 bubbles = json.loads(chat['content'])['bubbles']
-                eligible, results, suggestion_id = self._attribute_chat(db, chat, bubbles)
                 requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
-                receipt.update(messages=[results[i] for i in requested], suggestion_source_id=suggestion_id)
                 digest = sha(chat_source_id)
                 existing = self._find_source(db, 'SELF', 'style-sample', digest)
                 old = samples[existing[0]]['messages'] if existing else []
-                lines = {item['line'] for item in old} | set(requested)
-                kept = [eligible[i] for i in sorted(lines) if i in eligible]
+                by_line = {m['line']: m for m in old}
+                seen = {normalized_words(m['text']) for sample in samples.values()
+                        if sample['person_id'] == owner for m in sample['messages']}
+                accepted = False
+                for i in requested:
+                    words = bubbles[i]['text']
+                    outcome = rules.classify(i, words)
+                    receipt['messages'].append(outcome)
+                    if outcome['kind'] == 'verbatim':
+                        continue
+                    key = normalized_words(words)
+                    if key in seen and i not in by_line:
+                        outcome['duplicate'] = True
+                        continue
+                    seen.add(key)
+                    accepted = True
+                    by_line[i] = dict(line=i, text=words, kind=outcome['kind'])
+                refs = {m['suggestion_source_id'] for m in receipt['messages'] if 'suggestion_source_id' in m}
+                if len(refs) == 1:
+                    receipt['suggestion_source_id'] = refs.pop()
+                if not accepted:
+                    if pruned:
+                        return receipt
+                    raise NoMemoryChange(receipt)
+                kept = [by_line[i] for i in sorted(by_line)]
                 changed = old != kept
-                if not kept:
-                    if not existing:
-                        raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
-                    db.execute('DELETE FROM sources WHERE id=?', (existing[0],))
-                    del samples[existing[0]]
-                    self._refresh_style_claims(db, samples)
-                    stats = sample_stats(samples.values())
-                    return dict(receipt, samples=stats, ready=style_ready(stats))
                 if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
                     raise Error('SELF was deleted; explicit recreation is required')
                 db.execute("INSERT OR IGNORE INTO people VALUES('SELF', '[]')")
@@ -498,12 +522,6 @@ class Memory:
                     sample_id = self._insert_source(db, 'SELF', 'style-sample', canonical(sample),
                                                     digest, chat['event_group'])
                 samples[sample_id] = dict(sample, event_group=chat['event_group'])
-                if not any(i in eligible for i in requested):
-                    if not changed:
-                        raise NoMemoryChange(dict(receipt, ready=style_ready(receipt['samples'])))
-                    self._refresh_style_claims(db, samples)
-                    stats = sample_stats(samples.values())
-                    return dict(receipt, samples=stats, ready=style_ready(stats))
                 claims_changed = self._write_style_ops(db, updates, sample_id, samples)
                 if changed or claims_changed:
                     self._refresh_style_claims(db, samples)
@@ -520,7 +538,7 @@ class Memory:
                 stats = sample_stats(samples.values())
                 receipt.update(sample_source_id=sample_id, samples=stats, ready=style_ready(stats),
                                show_notice=show_notice)
-                if not (changed or claims_changed or tuning_changed or show_notice):
+                if not (pruned or changed or claims_changed or tuning_changed or show_notice):
                     raise NoMemoryChange(receipt)
         except NoMemoryChange as unchanged:
             return unchanged.receipt
@@ -1155,7 +1173,16 @@ class Memory:
             "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion' AND event_group=?",
             (identifier, event_group),
         )
-        bound = [row['id'] for row in suggestions if json.loads(row['content']).get('chat_source_id') == source_id]
+        bound = []
+        for row in suggestions:
+            data = json.loads(row['content'])
+            if data.get('chat_source_id') == source_id:
+                bound.append(row['id'])
+            elif row['id'] != source_id:
+                continue
+            # Backfill bound deliveries written before fingerprinting was available.
+            if data.get('chat_source_id'):
+                self._save_fingerprints(db, identifier, data.get('versions') or [data])
         removed = {}
         for related in [source_id, *bound]:
             for row in db.execute(
@@ -1214,6 +1241,8 @@ class Memory:
         row=self.s.db.execute('SELECT person_id,event_group,kind FROM sources WHERE id=?',(source_id,)).fetchone()
         if not row:
             raise Error('source not found; nothing deleted')
+        if row['kind'] == 'style-fingerprint':
+            raise Error('style fingerprints are removed with their person')
         identifier=row[0]
         kept = []
         with self.s.write('person:'+identifier if identifier else 'knowledge') as db:

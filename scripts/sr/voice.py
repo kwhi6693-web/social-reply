@@ -3,7 +3,7 @@ import re
 import unicodedata
 
 from .feedback import _normalized_reply, match_suggestion
-from .integrity import Error, STYLE_FIELDS, text
+from .integrity import Error, STYLE_FIELDS, sha, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
@@ -23,11 +23,73 @@ class StyleLearningDisabled(Error):
     pass
 
 
-def message_key(item):
-    if 'id' in item:
-        return ('id', item['id'])
-    words = item['text']
-    return ('text', _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip())
+def normalized_words(words):
+    # Keep punctuation-only bubbles distinct instead of matching the empty substring.
+    return _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip()
+
+
+def _windows(words, width):
+    return (sha(words[i:i + width]) for i in range(len(words) - width + 1))
+
+
+def fingerprint(words):
+    """Unordered hashes only. Keep storage linear even for long replies."""
+    parts = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in words).split()
+    hashes = {sha(part) for part in parts}
+    for width in (1, 2, 3):
+        hashes.update(_windows(words, width))
+    return sorted(hashes)
+
+
+class StyleFilter:
+    """Index one person's deliveries for the duration of one style-update."""
+
+    def __init__(self, deliveries):
+        self.versions = []
+        self.refs = []
+        self.live = {}
+        for source_id, versions in deliveries:
+            for number, version in enumerate(versions, 1):
+                self.versions.append(version)
+                self.refs.append((source_id, number))
+                for reply in version['replies']:
+                    self.live[normalized_words(reply)] = (source_id, number)
+        self.archived = {}
+
+    def excluded(self, words):
+        if words in self.live:
+            return self.live[words]
+        for reply, ref in self.live.items():
+            if words in reply:
+                return ref
+        if self.archived:
+            digest = sha(words)
+            if digest in self.archived:
+                return (None, None)
+            # With the sentence deleted, require all windows in the SAME reply.
+            # Reordered or repeated windows can conservatively exclude extra text.
+            candidates = list(self.archived.values())
+            if any(digest in hashes for hashes in candidates):
+                return (None, None)
+            if len(words) > 3:
+                for window in _windows(words, 3):
+                    candidates = [hashes for hashes in candidates if window in hashes]
+                    if not candidates:
+                        return None
+                return (None, None)
+        return None
+
+    def classify(self, line, words):
+        ref = self.excluded(normalized_words(words))
+        result = {'line': line + 1, 'kind': 'verbatim' if ref else 'self'}
+        if not ref and self.versions:
+            version, kind = match_suggestion(self.versions, words)
+            if kind == 'edited':
+                result['kind'] = kind
+                ref = self.refs[version - 1]
+        if ref and ref[0]:
+            result.update(suggestion_source_id=ref[0], suggestion_version=ref[1])
+        return result
 
 
 def verified_messages(bubbles, messages, limit):
@@ -45,52 +107,11 @@ def verified_messages(bubbles, messages, limit):
     return verified
 
 
-def _split_verbatim(versions, verified):
-    """Find an original suggestion sent across adjacent bubbles."""
-    reply_limit = max((len(_normalized_reply(reply)) for version in versions for reply in version['replies']),
-                      default=0)
-    lengths = [len(_normalized_reply(words)) for _, words in verified]
-    matches = {}
-    for start, (line, words) in enumerate(verified):
-        parts = [words]
-        size = lengths[start]
-        matched_to = start
-        matched_version = None
-        for end in range(start + 1, len(verified)):
-            next_line, next_words = verified[end]
-            size += lengths[end]
-            if next_line != line + end - start or size > reply_limit:
-                break
-            parts.append(next_words)
-            version, result = match_suggestion(versions, parts, exact_only=True)
-            if result == 'verbatim':
-                matched_to, matched_version = end, version
-        if matched_version is not None:
-            matches.update((index, matched_version) for index, _ in verified[start:matched_to + 1])
-    return matches
-
-
-def classify_samples(versions, verified):
-    split_matches = _split_verbatim(versions, verified) if versions and len(verified) > 1 else {}
-    outcomes = {}
-    for line, words in verified:
-        if line in split_matches:
-            version, result = split_matches[line], 'verbatim'
-        else:
-            version, result = match_suggestion(versions, words) if versions else (None, 'unknown')
-        kind = result if result in {'verbatim', 'edited'} else 'self'
-        outcome = {'line': line + 1, 'kind': kind}
-        if kind != 'self':
-            outcome['suggestion_version'] = version
-        outcomes[line] = outcome
-    return outcomes
-
-
 def sample_stats(samples):
     seen, groups = set(), set()
     for sample in samples:
         for message in sample['messages']:
-            key = (sample['person_id'], message_key(message))
+            key = (sample['person_id'], normalized_words(message['text']))
             if key not in seen:
                 seen.add(key)
                 groups.add(sample['event_group'])
