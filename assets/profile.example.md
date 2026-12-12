@@ -3,9 +3,10 @@
 以下对象、聊天行为和日期均为虚构示例。卡片只跟随当前对象，身份不明时先确认。
 
 ```text
-[SOCIAL-REPLY PROFILE v2.2]
+[SOCIAL-REPLY PROFILE v2.3]
 对象: 小林 | 更新: 2026-12-10 | 轮次: 4
 本轮变化: +反应 1; ×推翻“不接调侃”→改为带条件
+上轮建议: V20 | "等你忙完再聊。"
 
 [边界]
 - (statement|high) 不喜欢被叫“宝宝” [12-02]
@@ -30,4 +31,6 @@
 - (inference|low) 提前一两天定时间更容易成 | 验证：下次邀约提前两天
 - (user_statement|medium) 用户说：她近期在准备考试
 [/SOCIAL-REPLY PROFILE]
+[SOCIAL-REPLY VOICE v2.3]
+[/SOCIAL-REPLY VOICE]
 ```

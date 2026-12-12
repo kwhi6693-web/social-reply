@@ -86,7 +86,9 @@ CJK_NAMES = ("CJK ", "HIRAGANA ", "KATAKANA ", "HANGUL ", "BOPOMOFO ")
 JSON_KEY = re.compile(r'[{,]\s*"(?:[a-z_][a-z0-9_]*|[\u3400-\u9fff]+)"\s*:')
 LEAK = re.compile(
     r"(?<![A-Za-z0-9_])"
-    r"(?:PERSON_[A-Z0-9_]+|needs_theory_consolidation|extension_enabled|extension_generate)"
+    r"(?:PERSON_[A-Z0-9_]+|needs_theory_consolidation|extension_enabled|extension_generate"
+    r"|last_suggestion|card_feedback_summary|suggestion[_-](?:source_id|record|result|version|versions_omitted)"
+    r"|chat_source_id|feedback_record(?:ed)?|feedback-record|selection_eligible|skipped_cards)"
     r"(?![A-Za-z0-9_])"
 )
 METRICS = {

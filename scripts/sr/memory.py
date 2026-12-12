@@ -3,6 +3,9 @@ import json
 import re
 import uuid
 from .integrity import Error, canonical, now, person_id, sha, text, expected_version
+from .feedback import (MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
+                       REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
+                       USED_RESULTS, card_ids, match_suggestion, reaction_text, suggestion_data)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
@@ -15,8 +18,8 @@ DIMENSION_LIMITS['反应'] = 12
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
 TRANSCRIPT_LIMIT = 2 * 1024 * 1024
-PROFILE_HEADER = '[SOCIAL-REPLY PROFILE v2.2]'
-PROFILE_HEADERS = {PROFILE_HEADER, '[SOCIAL-REPLY PROFILE v2.3]'}
+PROFILE_HEADER = '[SOCIAL-REPLY PROFILE v2.3]'
+PROFILE_HEADERS = {'[SOCIAL-REPLY PROFILE v2.2]', PROFILE_HEADER}
 PROFILE_END = '[/SOCIAL-REPLY PROFILE]'
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
@@ -66,13 +69,18 @@ def validate_claim_scope(identifier, content):
         raise Error('style labels can only be written to SELF')
 
 
+def require_unstructured_claim(content):
+    if REACTION_PREFIX.match(content):
+        raise Error('use feedback-record for card-linked reactions')
+
+
 def change_summary(changes):
     parts = [f'{label} {changes[key]} 条' for key, label in
              (('added', '新增'), ('merged', '归并'), ('corrected', '纠正')) if changes[key]]
     return '，'.join(parts) or '无变化'
 
 
-class DuplicateChat(Exception):
+class NoMemoryChange(Exception):
     """Leave the write transaction without advancing its revision."""
 
     def __init__(self, receipt):
@@ -162,6 +170,13 @@ class Memory:
         return {'person_id':identifier,'revision':self.s.revision('person:'+identifier)}
 
     def source(self, identifier, kind, content, event_group=None, sent=True):
+        if kind == 'suggestion':
+            data = json.loads(text(content, TRANSCRIPT_LIMIT))
+            if not isinstance(data, dict) or set(data) != SUGGESTION_FIELDS:
+                raise Error('suggestion content must contain replies, cards, topic, round, event_group and chat_source_id')
+            if event_group is not None and text(event_group, 120) != data['event_group']:
+                raise Error('suggestion event_group must match its content')
+            return self.suggestion_record(identifier, **data)
         if identifier is not None:
             person_id(identifier)
             if not self.s.db.execute('SELECT 1 FROM people WHERE id=?',(identifier,)).fetchone():
@@ -190,10 +205,295 @@ class Memory:
                    (source_id, identifier, kind, content, digest, event_group, int(sent), now()))
         return source_id
 
+    def suggestion_record(self, identifier, replies, cards, topic, round, event_group, chat_source_id):
+        person_id(identifier)
+        validated = suggestion_data(replies, cards, topic, round, event_group)
+        event_group = validated['event_group']
+        delivery = {key: validated[key] for key in ('replies', 'cards', 'topic')}
+        digest = sha(event_group)
+        try:
+            with self.s.write('person:' + identifier) as db:
+                if db.execute('SELECT 1 FROM tombstones WHERE id=?', (identifier,)).fetchone():
+                    raise Error('person was deleted; suggestion not recorded')
+                if not db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone():
+                    raise Error('unknown person; explicit creation required')
+                chat = self._owned_chat(db, identifier, chat_source_id)
+                if chat is None or chat['event_group'] != event_group:
+                    raise Error('suggestion requires an owned, sent chat source from the same event_group')
+                existing = db.execute(
+                    "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? AND kind='suggestion' AND digest=?",
+                    (identifier, digest),
+                ).fetchone()
+                if existing:
+                    data = json.loads(existing['content'])
+                    if data.get('chat_source_id') not in (None, chat_source_id) or data['round'] != round:
+                        raise Error('suggestion deliveries for one event must use the same chat source and round')
+                    # Pre-fix records had a single delivery and no chat binding.
+                    versions = data.get('versions') or [{key: data[key] for key in ('replies', 'cards', 'topic')}]
+                    if delivery in versions and data.get('chat_source_id'):
+                        raise NoMemoryChange({'source_id': existing['id'], 'duplicate': True,
+                                              'version': versions.index(delivery) + 1})
+                else:
+                    versions = []
+                if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 AND rowid>? LIMIT 1",
+                              (identifier, chat['rowid'])).fetchone():
+                    raise Error('record new suggestion deliveries before saving the next sent chat')
+                if delivery not in versions:
+                    if len(versions) >= MAX_SUGGESTION_VERSIONS:
+                        raise Error(f'suggestion delivery limit reached ({MAX_SUGGESTION_VERSIONS} versions per event)')
+                    versions.append(delivery)
+                data = {'chat_source_id': chat_source_id, 'event_group': event_group,
+                        'round': round, 'versions': versions}
+                if existing:
+                    source_id = existing['id']
+                    db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(data), source_id))
+                else:
+                    source_id = self._insert_source(db, identifier, 'suggestion', canonical(data),
+                                                    digest, event_group, sent=False)
+        except NoMemoryChange as duplicate:
+            return duplicate.receipt
+        return {'source_id': source_id, 'duplicate': False, 'version': versions.index(delivery) + 1}
+
+    @staticmethod
+    def _owned_chat(db, identifier, source_id):
+        return db.execute(
+            "SELECT rowid,event_group FROM sources WHERE id=? AND person_id=? AND kind='chat' AND sent=1",
+            (source_id, identifier),
+        ).fetchone()
+
+    @classmethod
+    def _latest_suggestion(cls, db, identifier, before=None):
+        rows = db.execute(
+            "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
+            "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
+            (identifier, before, before),
+        )
+        for row in rows:
+            data = json.loads(row['content'])
+            origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
+            if origin and (before is None or origin['rowid'] < before):
+                return row, data
+        return None
+
+    @staticmethod
+    def _feedback_result(db, identifier, suggestion_source_id):
+        return db.execute(
+            "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? AND kind='suggestion-result' AND digest=?",
+            (identifier, sha(suggestion_source_id)),
+        ).fetchone()
+
+    def last_suggestion(self, identifier):
+        suggestion = self._latest_suggestion(self.s.db, identifier)
+        if suggestion is None:
+            return None
+        row, data = suggestion
+        return dict(data, source_id=row['id'],
+                    feedback_recorded=self._feedback_result(self.s.db, identifier, row['id']) is not None)
+
+    def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
+                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None):
+        person_id(identifier)
+        if result is not None and (not isinstance(result, str) or result not in RESULTS):
+            raise Error('feedback result must be verbatim, edited, unused or unknown')
+        if result == 'unknown' or (result is None and sent_reply is None):
+            return {'result': 'unknown', 'recorded': False}
+        try:
+            with self.s.write('person:' + identifier) as db:
+                chat = self._owned_chat(db, identifier, chat_source_id)
+                if not chat:
+                    raise Error('feedback requires an owned, sent chat source')
+                suggestion = self._latest_suggestion(db, identifier, before=chat['rowid'])
+                if suggestion is None or suggestion[0]['id'] != suggestion_source_id:
+                    raise Error('feedback requires this person’s latest suggestion bound to an earlier chat')
+                row, data = suggestion
+                if data['event_group'] == chat['event_group']:
+                    raise Error('feedback requires a different event_group from the suggestion’s chat')
+                versions = data['versions']
+                version, inferred = match_suggestion(versions, sent_reply)
+                if result == 'verbatim' and inferred != 'verbatim':
+                    raise Error('verbatim feedback requires sent_reply to match a delivered reply after normalization')
+                result = result or inferred
+                if result == 'unknown':
+                    raise NoMemoryChange({'result': result, 'recorded': False})
+                if version is None and suggestion_version is None and len(versions) == 1:
+                    version = 1
+                if suggestion_version is not None:
+                    if version is not None and suggestion_version != version:
+                        raise Error('suggestion_version must match the closest delivery when sent_reply is supplied')
+                    version = suggestion_version
+                if type(version) is not int or not 1 <= version <= len(versions):
+                    raise Error('provide sent_reply or the matching 1-based suggestion_version')
+                delivered_cards = versions[version - 1]['cards']
+                selected = set(delivered_cards if cards is None else card_ids(cards))
+                if selected - set(delivered_cards):
+                    raise Error('feedback cards must come from the matching delivery')
+                cards = [card for card in delivered_cards if card in selected]
+                if result in USED_RESULTS and cards:
+                    if category not in REACTION_CATEGORIES:
+                        raise Error('card feedback needs a valid reaction category')
+                    reaction = reaction_text(reaction)
+                else:
+                    category = reaction = None
+                payload = {
+                    'result': result, 'cards': cards, 'category': category, 'reaction': reaction, 'suggestion_version': version,
+                    'suggestion_source_id': suggestion_source_id, 'chat_source_id': chat_source_id,
+                    'event_group': chat['event_group'],
+                }
+                previous = self._feedback_result(db, identifier, suggestion_source_id)
+                pending_cards = cards
+                if previous:
+                    prior = json.loads(previous['content'])
+                    warnings = prior.pop('warnings', [])
+                    pending_cards = prior.pop('skipped_cards', [])
+                    if prior != payload:
+                        raise Error('this suggestion already has a different recorded result')
+                    if not pending_cards:
+                        raise NoMemoryChange(dict(result=result, recorded=True, duplicate=True, changes=[],
+                                                  suggestion_version=version, cards=cards, warnings=warnings,
+                                                  skipped_cards=[]))
+                else:
+                    result_id = self._insert_source(
+                        db, identifier, 'suggestion-result', canonical(payload), sha(suggestion_source_id),
+                        f'{suggestion_source_id}:{chat_source_id}', sent=False,
+                    )
+                self._clean_legacy_claims(db, identifier)
+                changes = []
+                warnings = set()
+                skipped_cards = []
+                observations = self._reaction_events(db, identifier) if result in USED_RESULTS and pending_cards else {}
+                for card in pending_cards:
+                    if result in USED_RESULTS:
+                        key = (card, category)
+                        change = self._write_feedback_reaction(
+                            db, identifier, key, observations[key], reuse_same_card=previous is None,
+                        )
+                        if change is None:
+                            skipped_cards.append(card)
+                            warnings.add('反应栏已满，未新增条目')
+                        else:
+                            changes.append(change)
+                    else:
+                        previous_chat = self._previous_unused_chat(db, identifier, row['rowid'], card)
+                        content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
+                        if previous_chat and not self._claim_by_content(db, identifier, content):
+                            claims = self._feedback_claims(db, identifier)
+                            if self._feedback_has_room(claims, '待核实'):
+                                self._write_claim(db, identifier, None, content, [previous_chat, chat_source_id],
+                                                  'inference', 'low', 'hypothesis', 'pending')
+                                changes.append(content)
+                            else:
+                                warnings.add('待核实栏已满，未新增条目')
+                receipt = dict(result=result, recorded=True, duplicate=previous is not None, changes=changes,
+                               suggestion_version=version, cards=cards, warnings=sorted(warnings),
+                               skipped_cards=skipped_cards)
+                if previous and not changes:
+                    raise NoMemoryChange(receipt)
+                payload.update(warnings=receipt['warnings'], skipped_cards=skipped_cards)
+                db.execute('UPDATE sources SET content=? WHERE id=?',
+                           (canonical(payload), previous['id'] if previous else result_id))
+        except NoMemoryChange as duplicate:
+            return duplicate.receipt
+        return receipt
+
+    def _previous_unused_chat(self, db, identifier, before, card):
+        previous = db.execute(
+            "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? AND kind='suggestion' "
+            "AND sent=0 AND rowid<? ORDER BY rowid DESC", (identifier, before),
+        )
+        for item in previous:
+            data = json.loads(item['content'])
+            if not any(card in delivery['cards'] for delivery in data.get('versions', ())):
+                continue
+            row = self._feedback_result(db, identifier, item['id'])
+            outcome = json.loads(row['content']) if row else None
+            if outcome and outcome['result'] == 'unused' and card in outcome['cards']:
+                return outcome['chat_source_id']
+            break
+        return None
+
+    @staticmethod
+    def _feedback_claims(db, identifier):
+        return db.execute(
+            f'SELECT c.id,c.content,c.status FROM claims c WHERE c.person_id=? AND {VALID_CLAIM_SQL} '
+            'ORDER BY c.updated_at,c.id', (identifier,),
+        ).fetchall()
+
+    @staticmethod
+    def _feedback_has_room(claims, dimension):
+        count = sum(claim_dimension(claim['content']) == dimension and claim['status'] in {'active', 'pending'}
+                    for claim in claims)
+        return len(claims) < MAX_CLAIMS and count < DIMENSION_LIMITS[dimension]
+
+    def _write_feedback_reaction(self, db, identifier, key, events, *, reuse_same_card):
+        claims = self._feedback_claims(db, identifier)
+        keyed = [(match.groups(), claim) for claim in claims
+                 if (match := REACTION_CLAIM.fullmatch(claim['content']))]
+        matching = [claim for claim_key, claim in keyed if claim_key == key]
+        live = {'active', 'pending'}
+        if not any(claim['status'] in live for claim in matching) and not self._feedback_has_room(claims, '反应'):
+            if matching or not reuse_same_card:
+                return None
+            replacement = next((claim for claim_key, claim in keyed
+                                if claim_key[0] == key[0] and claim['status'] in live), None)
+            if replacement is None:
+                return None
+            matching = [replacement]
+        return self._save_feedback_reaction(db, identifier, key, events, matching)
+
+    def _save_feedback_reaction(self, db, identifier, key, events, matching, status='active'):
+        card, category = key
+        newly_observed = next(iter(events.values()))
+        content = f"[反应] [{card}] {category}：{newly_observed['reaction']}"
+        existing = matching[0]['id'] if matching else None
+        db.executemany('DELETE FROM claims WHERE id=?', [(claim['id'],) for claim in matching[1:]])
+        refs = [event['chat_source_id'] for event in list(events.values())[:MAX_SOURCE_REFS]]
+        self._write_claim(db, identifier, existing, content, refs, 'fact', 'medium', 'reaction', status)
+        return content
+
+    @staticmethod
+    def _reaction_keys(outcome):
+        category = outcome.get('category')
+        if outcome['result'] in USED_RESULTS and category in REACTION_CATEGORIES:
+            return [(card, category) for card in outcome['cards']]
+        return []
+
+    def _reaction_events(self, db, identifier):
+        # Newest chat first and only one observation per independent event.
+        observations = {}
+        rows = db.execute(
+            "SELECT r.content FROM sources r JOIN sources c ON c.id=substr(r.event_group,instr(r.event_group,':')+1) "
+            "AND c.person_id=r.person_id AND c.kind='chat' AND c.sent=1 "
+            "JOIN sources s ON s.id=substr(r.event_group,1,instr(r.event_group,':')-1) "
+            "AND s.person_id=r.person_id AND s.kind='suggestion' AND s.sent=0 AND s.event_group<>c.event_group "
+            "WHERE COALESCE(r.person_id,'')=? AND r.kind='suggestion-result' AND r.sent=0 "
+            "ORDER BY c.rowid DESC,r.rowid DESC",
+            (identifier,),
+        )
+        for row in rows:
+            outcome = json.loads(row['content'])
+            for key in self._reaction_keys(outcome):
+                observations.setdefault(key, {}).setdefault(outcome['event_group'], outcome)
+        return observations
+
+    def card_feedback_summary(self, identifier, claims):
+        claim_ids = {}
+        for claim in claims:
+            match = REACTION_CLAIM.fullmatch(claim['content'])
+            if match:
+                claim_ids[match.groups()] = (claim['id'], claim['status'] == 'active')
+        observations = self._reaction_events(self.s.db, identifier)
+        return [
+            {'card': card, 'category': category, 'claim_id': claim_id, 'event_group_count': len(events),
+             'selection_eligible': len(events) >= 2 and active}
+            for (card, category), events in sorted(observations.items())
+            for claim_id, active in [claim_ids.get((card, category), (None, True))]
+        ]
+
     def claim_upsert(self, **request):
         content = text(request['content'], 1000)
+        require_unstructured_claim(content)
         validate_claim_scope(request['identifier'], content)
-        if claim_dimension(content) != UNCLASSIFIED:
+        if claim_dimension(content) not in {UNCLASSIFIED, '反应'}:
             raise Error('use profile-update for conclusions with a field label')
         return self.claim(**request)
 
@@ -201,6 +501,7 @@ class Memory:
               claim_id=None, status='active', preserve_existing=False):
         person_id(identifier)
         content = text(content,1000)
+        require_unstructured_claim(content)
         if type(expected) is not int:
             raise Error('expected person revision required')
         with self.s.write('person:'+identifier,expected) as db:
@@ -213,6 +514,7 @@ class Memory:
                 claim_id = existing['id']
             if claim_id:
                 previous = self._claim_by_id(db, identifier, claim_id)
+                require_unstructured_claim(previous['content'])
                 if claim_dimension(previous['content']) == '边界':
                     raise Error('use profile-update with a direct statement to change a tagged boundary')
             elif db.execute(f'SELECT count(*) FROM claims c WHERE c.person_id=? AND {VALID_CLAIM_SQL}',
@@ -220,6 +522,8 @@ class Memory:
                 raise Error('compact profile limit reached; consolidate before adding')
             claim_id = self._write_claim(db, identifier, claim_id, content, source_refs,
                                          evidence_type, confidence, reason, status)
+            if claim_dimension(content) == '反应':
+                self._check_profile_capacity(db, identifier)
         return {'claim_id':claim_id,'revision':self.s.revision('person:'+identifier),
                 'legacy_cleaned':legacy_cleaned}
 
@@ -306,6 +610,9 @@ class Memory:
             raise Error('profile ops must be a list of objects')
         if len(ops) > MAX_PROFILE_CHANGES:
             raise Error('profile update allows at most 5 claim changes')
+        for op in ops:
+            if isinstance(op.get('content'), str):
+                require_unstructured_claim(op['content'].strip())
         changes = dict(added=0, merged=0, corrected=0)
         unlinked_source_ids = []
         digest = sha(content)
@@ -324,7 +631,7 @@ class Memory:
                                'unlinked_source_ids': []}
                     if repaired:
                         return receipt
-                    raise DuplicateChat(receipt)
+                    raise NoMemoryChange(receipt)
                 source_id = self._insert_source(db, identifier, 'chat', content, digest, group)
                 changed_ids = set()
                 for op in ops:
@@ -338,7 +645,7 @@ class Memory:
                     changes[change] += len(claim_ids)
                     unlinked_source_ids.extend(unlinked)
                 self._check_profile_capacity(db, identifier)
-        except DuplicateChat as duplicate:
+        except NoMemoryChange as duplicate:
             return duplicate.receipt
         return {'source_id': source_id, 'duplicate': False, 'revision': expected + 1,
                 'round': round_number + 1, 'changes': changes, 'summary': change_summary(changes),
@@ -379,6 +686,8 @@ class Memory:
                 (merge_from and existing is None)):
             raise Error('merge_from must list distinct, other claims to combine into an existing claim')
         merged = [self._claim_by_id(db, identifier, ref) for ref in merge_from]
+        for claim in ([existing] if existing else []) + merged:
+            require_unstructured_claim(claim['content'])
         if merged:
             candidates = [existing, *merged]
             if any(claim_label(row['content']) != dimension or row['status'] not in {'active', 'pending'}
@@ -510,7 +819,9 @@ class Memory:
             source_dates = [claim['latest_source_date'] for claim in claims if claim['latest_source_date']]
             if latest:
                 source_dates.append(latest[:10])
-            result.update(round=count, updated_date=max(source_dates, default='未知'))
+            result.update(round=count, updated_date=max(source_dates, default='未知'),
+                          last_suggestion=self.last_suggestion(identifier),
+                          card_feedback_summary=self.card_feedback_summary(identifier, claims))
         return result
 
     def profile_card(self, identifier):
@@ -518,6 +829,17 @@ class Memory:
         lines = [PROFILE_HEADER,
                  f"对象: {identifier} | 更新: {profile['updated_date']} | 轮次: {profile['round']}",
                  '本轮变化: 未提供']
+        suggestion = profile['last_suggestion']
+        if suggestion and not suggestion['feedback_recorded']:
+            version = suggestion['versions'][-1]
+            cards = '、'.join(version['cards']) or '无选卡'
+            replies = [canonical(' '.join(LOCAL_PATH.sub('[路径已省略]', reply).split()))
+                       for reply in version['replies']]
+            line = f"上轮建议: {cards} | " + ' / '.join(replies)
+            if len(line) > SUGGESTION_CARD_LINE_LIMIT:
+                line = line[:SUGGESTION_CARD_LINE_LIMIT - 1] + '…'
+            lines.append(line)
+        feedback_counts = {item['claim_id']: item['event_group_count'] for item in profile['card_feedback_summary']}
         groups = {dimension: [] for dimension in (*DIMENSIONS, UNCLASSIFIED)}
         for claim in profile['claims']:
             if claim['status'] not in {'active', 'pending'}:
@@ -526,8 +848,11 @@ class Memory:
             content = claim['content'] if dimension == UNCLASSIFIED else claim['content'].partition(']')[2]
             content = ' '.join(LOCAL_PATH.sub('[路径已省略]', content).split())
             details = []
-            if claim['event_group_count']:
-                details.append(f"×{claim['event_group_count']}")
+            count = feedback_counts.get(claim['id'], claim['event_group_count'])
+            if count and REACTION_CLAIM.fullmatch(claim['content']):
+                content += f"（×{count}）"
+            elif count:
+                details.append(f"×{count}")
             if claim['latest_source_date']:
                 details.append(f"最近 {claim['latest_source_date']}")
             suffix = ' [' + '，'.join(details) + ']' if details else ''
@@ -545,15 +870,67 @@ class Memory:
             f'SELECT 1 FROM claims c WHERE c.id=? AND {OWNED_EVIDENCE_SQL}', (claim['id'],),
         ).fetchone() is not None
 
-    def _remove_unsupported_claims(self, db, orphans, current_owner):
+    def _remove_unsupported_claims(self, db, orphans, current_owner, rebuilt=()):
         db.executemany('DELETE FROM claims WHERE id=?', [(claim['id'],) for claim in orphans])
-        for other in sorted({claim['person_id'] for claim in orphans} - {current_owner}):
+        affected = {claim['person_id'] for claim in (*orphans, *rebuilt)}
+        for other in sorted(affected - {current_owner}):
             self.s.advance_revision('person:' + other)
+
+    def _delete_bound_feedback(self, db, identifier, source_id, event_group):
+        suggestions = db.execute(
+            "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion' AND event_group=?",
+            (identifier, event_group),
+        )
+        bound = [row['id'] for row in suggestions if json.loads(row['content']).get('chat_source_id') == source_id]
+        removed = {}
+        for related in [source_id, *bound]:
+            for row in db.execute(
+                "SELECT id,content FROM sources WHERE person_id IS ? AND kind='suggestion-result' AND "
+                "(id=? OR substr(event_group,1,instr(event_group,':')-1)=? "
+                "OR substr(event_group,instr(event_group,':')+1)=?)",
+                (identifier, related, related, related),
+            ):
+                removed[row['id']] = json.loads(row['content'])
+        db.executemany('DELETE FROM sources WHERE id=?', [(item,) for item in [*bound, *removed] if item != source_id])
+        return {key for outcome in removed.values() for key in self._reaction_keys(outcome)}
+
+    def _rebuild_deleted_reactions(self, db, affected, owner, removed_keys=()):
+        keys_by_person = {}
+        general = []
+        for claim in affected:
+            match = REACTION_CLAIM.fullmatch(claim['content'])
+            if match:
+                keys_by_person.setdefault(claim['person_id'], set()).add(match.groups())
+            else:
+                general.append(claim)
+        if removed_keys:
+            keys_by_person.setdefault(owner, set()).update(removed_keys)
+        rebuilt = []
+        removed = []
+        for person, keys in keys_by_person.items():
+            observations = self._reaction_events(db, person)
+            matching = {}
+            for claim in db.execute(
+                "SELECT id,person_id,content,status FROM claims WHERE person_id=? AND content LIKE '[反应] [V%' "
+                "ORDER BY updated_at,id", (person,),
+            ):
+                match = REACTION_CLAIM.fullmatch(claim['content'])
+                if match and match.groups() in keys:
+                    matching.setdefault(match.groups(), []).append(claim)
+            for key, claims in matching.items():
+                if key in observations:
+                    self._save_feedback_reaction(db, person, key, observations[key], claims, status=claims[0]['status'])
+                    rebuilt.append(claims[0])
+                    removed.extend(claims[1:])
+                else:
+                    removed.extend(claims)
+        return general, rebuilt, removed
 
     def delete_source(self, source_id, retain_anonymized=None):
         if retain_anonymized is not None:
             retain_anonymized=text(retain_anonymized,1000)
-        row=self.s.db.execute('SELECT person_id FROM sources WHERE id=?',(source_id,)).fetchone()
+            require_unstructured_claim(retain_anonymized)
+        row=self.s.db.execute('SELECT person_id,event_group FROM sources WHERE id=?',(source_id,)).fetchone()
         if not row:
             raise Error('source not found; nothing deleted')
         identifier=row[0]
@@ -566,11 +943,14 @@ class Memory:
             if retain_anonymized is not None and identifier is not None:
                 existing = self._claim_by_content(db, identifier, retain_anonymized)
             affected = db.execute(
-                'SELECT c.id,c.person_id FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
+                'SELECT c.id,c.person_id,c.content FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
                 'WHERE cs.source_id=?', (source_id,),
             ).fetchall()
+            removed_keys = self._delete_bound_feedback(db, identifier, source_id, row['event_group'])
             if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
                 raise Error('source not found; nothing deleted')
+            affected, rebuilt, removed_reactions = self._rebuild_deleted_reactions(db, affected, identifier, removed_keys)
+            kept.extend(claim['id'] for claim in rebuilt)
             orphans = []
             for claim in affected:
                 if self._has_owned_evidence(db, claim):
@@ -587,7 +967,8 @@ class Memory:
                     kept.append(summary_id)
                 elif not self._has_owned_evidence(db, existing):
                     kept.append(summary_id)
-            self._remove_unsupported_claims(db, orphans, identifier)
+            orphans.extend(removed_reactions)
+            self._remove_unsupported_claims(db, orphans, identifier, rebuilt)
             from .knowledge import Knowledge
             Knowledge(self.s).purge_source(db,source_id)
         return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans],'claims_retained':kept,
@@ -601,7 +982,7 @@ class Memory:
             if not db.execute('SELECT 1 FROM people WHERE id=?',(identifier,)).fetchone():
                 raise Error('person not found')
             affected = db.execute(
-                'SELECT DISTINCT c.id,c.person_id FROM sources s JOIN claim_sources cs ON cs.source_id=s.id '
+                'SELECT DISTINCT c.id,c.person_id,c.content FROM sources s JOIN claim_sources cs ON cs.source_id=s.id '
                 'JOIN claims c ON c.id=cs.claim_id WHERE s.person_id=? AND c.person_id<>?',
                 (identifier, identifier),
             ).fetchall()
@@ -609,8 +990,9 @@ class Memory:
             db.execute('DELETE FROM extensions WHERE scope=?',(identifier,))
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
+            affected, rebuilt, removed_reactions = self._rebuild_deleted_reactions(db, affected, identifier)
             orphans = [claim for claim in affected if not self._has_owned_evidence(db, claim)]
-            self._remove_unsupported_claims(db, orphans, identifier)
+            self._remove_unsupported_claims(db, [*orphans, *removed_reactions], identifier, rebuilt)
             db.execute('INSERT OR REPLACE INTO tombstones VALUES(?,?)',(identifier,now()))
             db.execute('DELETE FROM revisions WHERE scope IN (?,?)',('config:'+identifier,'extension:'+identifier))
         return {'person_deleted':True,'scope':'profile, evidence, extensions, configuration, aliases, local cache',

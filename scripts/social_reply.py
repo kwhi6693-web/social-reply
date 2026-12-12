@@ -90,6 +90,8 @@ def dispatch(store, command, request):
     if command=='profile-get':return m.profile(**request)
     if command=='profile-update':return m.profile_update(**request)
     if command=='profile-card':return m.profile_card(**request)
+    if command=='suggestion-record':return m.suggestion_record(**request)
+    if command=='feedback-record':return m.feedback_record(**request)
     if command=='claim-upsert':return m.claim_upsert(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
@@ -148,7 +150,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:

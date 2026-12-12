@@ -219,11 +219,11 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(self.memory.profile('PERSON_A')['claims'][0]['status'], 'revoked')
         self.assertNotIn('不喜欢被叫宝宝', self.memory.profile_card('PERSON_A'))
 
-    def test_claim_upsert_rejects_labels_and_context_quarantines_unverified_boundaries(self):
+    def test_claim_upsert_rejects_other_profile_fields_and_context_quarantines_unverified_boundaries(self):
         source = self.memory.source('PERSON_A', 'chat', '今天回复较慢')['source_id']
         request = dict(identifier='PERSON_A', expected=self.revision(), source_refs=[source],
                        evidence_type='inference', confidence='low', reason='stable_fact')
-        for field in ('基础', '节奏', '投入', '偏好', '边界', '反应', '待核实'):
+        for field in ('基础', '节奏', '投入', '偏好', '边界', '待核实'):
             with self.subTest(field=field):
                 result = self.command('claim-upsert', dict(request, content=f'[{field}] 旧命令提交'))
                 self.assertEqual(result.returncode, 1)
@@ -366,7 +366,7 @@ class ProfileStorageTests(unittest.TestCase):
         card = result.stdout
         self.assertEqual(card, self.memory.profile_card('PERSON_A') + '\n')
         self.assertEqual(card.splitlines()[:3], [
-            '[SOCIAL-REPLY PROFILE v2.2]', '对象: PERSON_A | 更新: 2025-01-02 | 轮次: 1',
+            '[SOCIAL-REPLY PROFILE v2.3]', '对象: PERSON_A | 更新: 2025-01-02 | 轮次: 1',
             '本轮变化: 未提供',
         ])
         self.assertEqual([line for line in card.splitlines()[1:-1] if line.startswith('[')], [

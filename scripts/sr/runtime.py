@@ -20,7 +20,7 @@ class Runtime:
             result=self._context(identifier,topic,mode,custom)
             self._dated_context(result,as_of)
             self._group_claims(result)
-            if len(canonical(result).encode('utf-8')) > CONTEXT_BUDGET:
+            if len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
                 result = self.overflow_context()
             self.s.db.execute('COMMIT')
             return result
@@ -74,6 +74,17 @@ class Runtime:
         return {'path': 'STANDARD', 'reason': 'dated context exceeds budget; consolidate without dropping boundaries',
                 'profile_loaded': False, 'needs_profile_consolidation': True}
 
+    @staticmethod
+    def _context_payload(result):
+        payload = canonical(result)
+        suggestion = result.get('last_suggestion')
+        if suggestion and 'versions' in suggestion and len(payload.encode('utf-8')) > CONTEXT_BUDGET:
+            # The host can fetch all versions by this source ID within the current person's scope.
+            result['last_suggestion'] = {key: value for key, value in suggestion.items() if key != 'versions'}
+            result['last_suggestion']['suggestion_versions_omitted'] = True
+            payload = canonical(result)
+        return payload
+
     def status(self, identifier=None):
         """Settings inspection is separate from reply generation and raw-memory retrieval."""
         try:
@@ -119,12 +130,19 @@ class Runtime:
         fingerprint=sha(canonical([__version__,CONTEXT_CACHE_FORMAT,identifier,topic,revisions,core_version]))
         cached=self.s.query('SELECT fingerprint,payload FROM cache WHERE person_id=? AND topic=?',(identifier,topic))
         result=json.loads(cached[0]['payload']) if cached and cached[0]['fingerprint']==fingerprint else {}
-        hit = result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
+        previous_suggestion = result.get('last_suggestion')
+        hit = (result.get('person_id') == identifier and result.get('profile', {}).get('person_id') == identifier
+               and 'last_suggestion' in result and 'card_feedback_summary' in result
+               and (previous_suggestion is None or 'versions' in previous_suggestion
+                    or previous_suggestion.get('suggestion_versions_omitted') is True)
+               and all('category' in item for item in result['card_feedback_summary']))
         if not hit:
             memory=Memory(self.s)
             profile=memory.profile(identifier)
             own=self.s.query('SELECT 1 FROM people WHERE id=?',('SELF',))
             user_profile=memory.profile('SELF') if own and identifier!='SELF' else {'claims':[]}
+            feedback = {'last_suggestion': memory.last_suggestion(identifier),
+                        'card_feedback_summary': memory.card_feedback_summary(identifier, profile['claims'])}
             profile['claims']=[c for c in profile['claims'] if c['status'] in {'active','pending'}]
             user_profile['claims']=[c for c in user_profile['claims'] if c['status'] in {'active','pending'}]
             cfg={}
@@ -135,12 +153,14 @@ class Runtime:
                 return {'path':'STANDARD','person_id':identifier,'profile':profile,'user_profile':user_profile,
                         'config':dict(cfg,**custom),'core_version':core_version,'profile_loaded':True,
                         'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':17,
-                        'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules'}
+                        'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules',
+                        **feedback}
             theory=[json.loads(r['data']) for r in rows]
-            # Cache contains only compact decision data, never raw sources or drafts.
+            # Keep only compact decision data and the current person's latest suggestion.
             result={'path':'FAST','person_id':identifier,'profile':profile,'user_profile':user_profile,'config':cfg,
-                    'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required'}
-            payload = canonical(result)
+                    'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required',
+                    **feedback}
+            payload = self._context_payload(result)
             if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
                 return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}
             self.s.db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?,?)',(identifier,topic,fingerprint,payload))
@@ -151,7 +171,7 @@ class Runtime:
             rows=self.s.query("SELECT id,scope,version,data FROM extensions WHERE scope IN (?,?) AND state='active' ORDER BY id LIMIT 32",('global',identifier))
             result['extensions']=[dict(id=r['id'],scope=r['scope'],version=r['version'],**json.loads(r['data'])) for r in rows if json.loads(r['data'])['state']=='active']
         result['config']=cfg
-        if (custom or result['extensions']) and len(canonical(result).encode('utf-8')) > CONTEXT_BUDGET:
+        if (custom or result['extensions']) and len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
             return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False}
         result['path']='FAST' if mode=='reply' else 'STANDARD'
         result['output_mode']=mode
