@@ -733,9 +733,18 @@ class Memory:
 
     @staticmethod
     def _style_samples(db):
-        return {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
+        samples = {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
                 for row in db.execute("SELECT id,content,event_group FROM sources "
                                       "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY digest,id")}
+
+        # Freeze pre-upgrade source-wide references before appending new messages.
+        for sid, sample in samples.items():
+            if any('support' not in m for m in sample['messages']):
+                refs = [r[0] for r in db.execute('SELECT claim_id FROM claim_sources WHERE source_id=? ORDER BY claim_id',
+                                                 (sid,))]
+                for message in sample['messages']:
+                    message.setdefault('support', refs)
+        return samples
 
     @staticmethod
     def _style_claims(db):
@@ -783,19 +792,19 @@ class Memory:
             updates[label] = (f"[{label}] {' '.join(description.split())}", refs)
         return updates
 
-    def _write_style_ops(self, db, updates, sample_ids, samples):
+    def _write_style_ops(self, db, updates, sample_ids, samples, selected):
         existing = {claim_label(row['content']): row for row in self._style_claims(db)}
         changed = False
         for label, (content, sources) in sorted(updates.items()):
             if set(sources) - samples.keys():
                 raise Error('style evidence must refer to saved SELF style samples')
             previous = existing.get(label)
+            unchanged = False
             refs = {*sample_ids, *sources}
             if previous and previous['content'] == content:
                 historical = {row[0] for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id',
                                                            (previous['id'],))}
-                if refs <= historical:
-                    continue
+                unchanged = refs <= historical
                 refs.update(historical & samples.keys())
             else:
                 # Adopt an identical older manual entry without treating its old raw sources as style evidence.
@@ -804,16 +813,49 @@ class Memory:
                     if previous:
                         db.execute('DELETE FROM claims WHERE id=?', (previous['id'],))
                     previous = identical
-            self._write_claim(db, 'SELF', previous['id'] if previous else None, content, refs,
-                              'fact', 'low', STYLE_REASON, 'pending')
-            changed = True
+            if unchanged:
+                cid = previous['id']
+            else:
+                cid = self._write_claim(db, 'SELF', previous['id'] if previous else None, content, refs,
+                                        'fact', 'low', STYLE_REASON, 'pending')
+                changed = True
+            reset = previous and 'content' in previous.keys() and previous['content'] != content
+            for sid, sample in samples.items():
+                if not reset and sid not in refs:
+                    continue
+                dirty = False
+                for msg in sample['messages']:
+                    support = set(msg.get('support', ()))
+                    if reset:
+                        support.discard(cid)
+                    if msg['kind'] in ('self', 'edited') and (sid in sources or
+                            (sid in sample_ids and msg.get('instance') in selected)):
+                        support.add(cid)
+                    if sorted(support) != msg.get('support', []):
+                        msg['support'] = sorted(support)
+                        dirty = True
+                if dirty:
+                    self._store_sample(db, sid, sample)
+                    changed = True
         return changed
 
     @staticmethod
+    def _store_sample(db, sid, sample):
+        payload = {k: v for k, v in sample.items() if k != 'event_group'}
+        db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), sid))
+
+    @staticmethod
     def _style_evidence(db, samples, claim_id):
-        return [samples[row[0]] for row in db.execute(
-            'SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id', (claim_id,)
-        ) if row[0] in samples]
+        evidence = []
+        for row in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=? ORDER BY source_id',
+                              (claim_id,)):
+            sample = samples.get(row[0])
+            if sample:
+                messages = [m for m in sample['messages'] if claim_id in m.get('support', (claim_id,))
+                            and m['kind'] in ('self', 'edited')]
+                if messages:
+                    evidence.append(dict(sample, messages=messages, ref=row[0]))
+        return evidence
 
     def _refresh_style_claims(self, db, samples):
         removed = []
@@ -823,6 +865,11 @@ class Memory:
                 db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
                 removed.append(claim['id'])
                 continue
+            refs = {sample['ref'] for sample in surviving}
+            stale = [r[0] for r in db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?',
+                                              (claim['id'],)) if r[0] not in refs]
+            for ref in stale:
+                db.execute('DELETE FROM claim_sources WHERE claim_id=? AND source_id=?', (claim['id'], ref))
             ready = style_ready(sample_stats(surviving))
             confidence, status = ('medium', 'active') if ready else ('low', 'pending')
             if (confidence, status) != (claim['confidence'], claim['status']):
@@ -852,7 +899,10 @@ class Memory:
                     continue
                 outcome, replacement = by_key[key]
                 if replacement:
-                    kept.append(dict(replacement, line=line))
+                    updated = dict(replacement, line=line, support=[])
+                    if msg['text'] == updated['text'] and msg['kind'] == updated['kind']:
+                        updated['support'] = msg.get('support', [])
+                    kept.append(updated)
                 elif (msg['kind'] == 'punctuation' and outcome['state'].startswith('ai-')
                       and key not in screens.transitions):
                     kept.append(msg)
@@ -915,6 +965,8 @@ class Memory:
             existing = self._find_source(db, 'SELF', 'style-sample', digest)
             old = samples[existing[0]]['messages'] if existing else []
             by_line = {m['line']: m for m in old}
+            for line, entry in entries.items():
+                entry['support'] = by_line.get(line, {}).get('support', [])
             by_line.update(entries)
             kept = [by_line[i] for i in sorted(by_line)]
             payload = dict(chat_source_id=target, person_id=owner, messages=kept)
@@ -997,7 +1049,9 @@ class Memory:
                         return receipt
                     raise NoMemoryChange(receipt)
                 sample_id = evidence[0]
-                claims_changed = self._write_style_ops(db, updates, evidence, samples)
+                claims_changed = self._write_style_ops(
+                    db, updates, evidence, samples,
+                    {results[i][1].get('instance') for i in requested if results[i][1]})
                 # A retry can also repair a pre-upgrade, order-dependent status.
                 before_refresh = db.total_changes
                 self._refresh_style_claims(db, samples)

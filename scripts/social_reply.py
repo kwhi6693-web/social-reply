@@ -106,6 +106,7 @@ def dispatch(store, command, request):
             sample=json.loads(rows[0]['content'])
             for message in sample['messages']:
                 message.pop('instance', None)
+                message.pop('support', None)
             return dict(rows[0], content=canonical(sample))
         if rows[0]['kind']=='chat' and rows[0]['digest'].startswith('bubbles:'):
             return dict(rows[0], **json.loads(rows[0]['content']))

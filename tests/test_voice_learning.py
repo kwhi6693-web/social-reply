@@ -92,6 +92,19 @@ class VoiceLearningTests(unittest.TestCase):
         self.memory.delete_source(wide)
         self.assertFalse(self.samples())
 
+    def test_H3_only_selected(self):
+        op = [dict(content='[风格:句长] 短句')]
+        self.learn('PERSON_A', 'A', list('甲乙丙'), ops=op)
+        long = '这是另一条比较长的消息'
+        b = self.chat('PERSON_A', 'B', ['丁', long])
+        self.memory.style_update(b, ['丁'], ops=op)
+        self.memory.style_update(b, [long])
+        self.assertTrue(self.voice()['ready'])
+        self.assertEqual(self.voice()['global'], {})
+        self.assertEqual(self.memory.profile('SELF')['claims'][0]['status'], 'pending')
+        self.memory.style_update(b, [long], ops=op)
+        self.assertEqual(self.voice()['global'], {'length': '短句'})
+
     def test_M3_distinct_stable_ids_with_repeated_body_skip_alignment(self):
         from sr.voice import align
         with patch('sr.memory.align', wraps=align) as compare:
