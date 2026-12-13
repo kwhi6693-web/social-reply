@@ -1,4 +1,6 @@
 """Private-chat style evidence and the portable VOICE section."""
+import json
+from datetime import date, timedelta
 import hmac
 import re
 import unicodedata
@@ -23,6 +25,98 @@ VOICE_FIELD = re.compile(r'-\s*([^:：]+?)\s*[:：]\s*(.+)')
 
 class StyleLearningDisabled(Error):
     pass
+
+
+def import_bubbles(content, format):
+    """Preview speaker-labelled input. Do not guess identities or write to storage."""
+    if format == 'json':
+        data = json.loads(content)
+        rows = data.get('bubbles') if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise Error('expected a JSON bubble list')
+        return rows
+    if format != 'txt':
+        raise Error('expected txt or json')
+    rows = []
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'\s*(我|对方)\s*[:：]\s*(.+)', line)
+        if match:
+            rows.append(dict(speaker=match[1], text=match[2]))
+        elif re.fullmatch(r'[\d年月日昨今前星期周天一二三四五六 :：./-]+', line.strip()):
+            rows.append(dict(time=line.strip()))
+        else:
+            raise Error('confirm speaker and time labels before importing')
+    return rows
+
+
+def iso_day(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (ValueError, TypeError):
+        raise Error('expected an ISO calendar date') from None
+
+
+def day_boundary(labels, submitted):
+    """Last date transition in transcript order. Clock-only labels denote today."""
+    today = date.fromisoformat(submitted)
+    last = clock = start = None
+    for line, label in labels:
+        value = label.strip().replace('：', ':')
+        stamp = re.search(r'(\d{1,2}):(\d\d)(?::(\d\d))?$', value)
+        current = None
+        if stamp:
+            hour, minute, second = (int(x or 0) for x in stamp.groups())
+            if hour > 23 or minute > 59 or second > 59:
+                return None, None
+            current = hour * 3600 + minute * 60 + second
+            value = value[:stamp.start()].strip()
+        days = {'今天': 0, '昨天': 1, '前天': 2}
+        weekday = re.fullmatch(r'(?:星期|周)([一二三四五六日天])', value)
+        try:
+            if value in days:
+                day = today - timedelta(days=days[value])
+            elif weekday:
+                delta = (today.weekday() - '一二三四五六日'.index(weekday[1].replace('天', '日'))) % 7
+                if not delta:
+                    return None, None
+                day = today - timedelta(days=delta)
+            elif not value and stamp:
+                day = today
+            else:
+                day = date.fromisoformat(value.replace('年','-').replace('月','-').rstrip('日').replace('/', '-'))
+        except (ValueError, OverflowError):
+            return None, None
+        if day > today or (last and day < last):
+            return None, None
+        if last and day != last:
+            start = line
+        elif current is not None and clock is not None and current < clock:
+            if value:
+                return None, None
+            start = line
+        last, clock = day, current
+    return start, (last or today).isoformat()
+
+
+def pair_hits(bubbles, gaps, pairs, singles, mac):
+    """Mark both endpoints of every matching adjacent pair in one linear pass."""
+    hit = set()
+    previous = None
+    for i, bubble in enumerate(bubbles):
+        if i-1 in gaps or bubble['speaker'] != '我':
+            previous = None
+        if bubble['speaker'] != '我':
+            continue
+        body = projection(bubble['text'])[0]
+        if len(body) == 1 and mac(body) in singles:
+            hit.add(i)
+        for char in body:
+            if previous and mac(previous[0]+char) in pairs:
+                hit.update((previous[1], i))
+            previous = char, i
+    return hit
 
 
 def normalized_words(words):
@@ -133,7 +227,8 @@ def ordered_evidence(versions, mac, anchor, round_number):
             remaining -= len(parts)
             runs = [mac(''.join(parts[i:j])) for i in range(len(parts)) for j in range(i+1, len(parts)+1)]
             records.append(dict(anchor=anchor, round=round_number, version=number, index=index,
-                                whole=mac(match_text(raw)), parts=list(map(mac, parts)), runs=runs,
+                                pairs=sorted(set(_windows(projection(raw)[0], 2, mac))),
+                                single=len(match_text(raw)) == 1, whole=mac(match_text(raw)), parts=list(map(mac, parts)), runs=runs,
                                 complete=len(chunks) == len(parts)))
         complete = all(r['complete'] for r in records)
         for record in records:
@@ -212,25 +307,6 @@ def align(current, previous):
     return {i: j for i, j in pairs.items() if i not in unsure}, unsure
 
 
-def punctuation(raw, by_body):
-    body, _, marks = projection(raw)
-    known = by_body.get(body)
-    if not body or not known:
-        return ''
-    added = []
-    for pos, mark in marks.items():
-        variants = {other.get(pos, '') for other in known}
-        if mark in variants or len(variants) != 1:
-            continue
-        prior = variants.pop()
-        if len(prior) * len(mark) > 10000:
-            continue
-        for tag, _, _, a, b in SequenceMatcher(None, prior, mark, autojunk=False).get_opcodes():
-            if tag in ('insert', 'replace'):
-                added.append(mark[a:b])
-    return ''.join(added)
-
-
 class ReplyMatcher:
     """One delivery event, all versions. Bound quadratic work across a screenshot."""
     def __init__(self, records, originals, mac):
@@ -243,21 +319,13 @@ class ReplyMatcher:
             for digest in [*r['runs'], r['whole']]:
                 self.exact[digest] = r['version']
         self.candidates = []
-        self.marks = {}
-        self.fragments = set()
-        self.locations = {}
         for raw, version in originals:
-            body, _, marks = projection(raw)
-            body = body or normalized_words(raw)
-            self.marks.setdefault(body, []).append(marks)
-            self.fragments.add(body)
-            self.fragments.update(match_text(chunk) for chunk in delivery_parts(raw)[:32])
+            body = match_text(raw)
             self.candidates.append((body, version))
             self.exact[mac(body)] = version
 
     def sequence(self, bubbles, gaps):
         hits = {}
-        self.locations.clear()
         bodies = [match_text(b['text']) if b['speaker'] == '我' else None for b in bubbles]
         for i, body in enumerate(bodies):
             if not body:
@@ -269,60 +337,10 @@ class ReplyMatcher:
                 joined += bodies[j]
                 version = self.exact.get(self.mac(joined))
                 if version:
-                    pos = 0
                     for k in range(i, j+1):
-                        location = (joined, pos)
                         if k not in hits or j-i > hits[k][1]:
                             hits[k] = version, j-i
-                            self.locations[k] = location
-                        elif j-i == hits[k][1] and self.locations[k] != location:
-                            self.locations[k] = None
-                        pos += len(bodies[k])
         return hits
-
-    def punctuation_at(self, raw, index):
-        # A uniquely matched split retains the offsets in the full delivered text.
-        location = self.locations.get(index)
-        if location is None:
-            return '' if index in self.locations else punctuation(raw, self.marks)
-        joined, start = location
-        body = match_text(raw)
-        if joined == body:
-            return punctuation(raw, self.marks)
-        variants = list(self.marks.get(body, ()))
-        for marks in self.marks.get(joined, ()):
-            variants.append({p-start: mark for p, mark in marks.items() if start <= p <= start+len(body)})
-        return punctuation(raw, {body: variants})
-
-    def _cover_fragments(self, body, covered):
-        # Whole chunks can move between versions. Keep single-character
-        # deliveries tied to this reply, never to unrelated future events.
-        intervals = []
-        for fragment in sorted(self.fragments):
-            self.budget -= len(body)
-            if self.budget < 0:
-                return False
-            start = body.find(fragment)
-            if start >= 0:
-                if body.find(fragment, start+1) >= 0:
-                    return False
-                intervals.append((start, start+len(fragment)))
-        selected = []
-        for start, end in sorted(intervals, key=lambda pair: (pair[0], -pair[1])):
-            if selected and start < selected[-1][1]:
-                if end <= selected[-1][1]:
-                    continue
-                return False
-            selected.append((start, end))
-        # A complete single-character version plus a partial rewrite of
-        # another version has no reliable boundary (maintainer decision 10).
-        if len(selected) == 1:
-            start, end = selected[0]
-            if end-start == 1 and any(covered[:start] + covered[end:]):
-                return False
-        for start, end in selected:
-            covered[start:end] = b'1' * (end-start)
-        return True
 
     def historical_fragment(self, left, continuation):
         """Return (possible continuation, exact fragment), including overlapping offsets."""
@@ -374,69 +392,19 @@ class ReplyMatcher:
                             or (len(continuation) == 2 and tail[0] == continuation[1]))
         return possible, False
 
-    def difference(self, raw, off, force=False, approved=()):
-        body, positions, _ = projection(raw)
-        if not self.complete:
+    def original(self, raw, off):
+        # R1 runs independently of similarity. Keep uncertainty protections
+        # for incomplete records, single-character deliveries and cropped edges.
+        body = match_text(raw)
+        if not self.complete or off.embedded(normalized_words(raw)):
             return 'pending', None, ''
-        if not body:
-            return 'self', None, raw
-        covered = bytearray(len(body))
-        best, version = 0, None
-        spans = []
-        for index, (candidate, v) in enumerate(self.candidates):
+        for candidate, version in self.candidates:
             self.budget -= len(body) * len(candidate)
             if self.budget < 0 or body in candidate:
                 return 'pending', None, ''
-            if len(candidate) >= 2 and body.count(candidate) > 1:
-                return 'pending', None, ''
-            matcher = SequenceMatcher(None, candidate, body, autojunk=False)
-            score = matcher.ratio()
-            if score >= best:
-                best, version = score, v
-            for block in matcher.get_matching_blocks():
-                if block.size:
-                    spans.append((block.b, block.size, score, index))
-        edited = force or best >= EDITED_THRESHOLD
-        joint = len({x[3] for x in spans if x[1] >= 2}) > 1
-        for start, size, score, index in spans:
-            full_reply = size >= 3 and size == len(self.candidates[index][0])
-            if full_reply or (joint and size >= 2) or (
-                    (score >= EDITED_THRESHOLD or force) and score == best):
-                covered[start:start+size] = b'1' * size
-        if not self._cover_fragments(body, covered):
-            return 'pending', None, ''
-        if all(covered):
-            return 'ai-inferred' if len(body) < 3 else 'ai-confirmed', version, ''
-        if not any(covered) and off.embedded(normalized_words(raw)):
-            return 'pending', None, ''
-        if not edited and not any(covered):
-            return 'self', None, raw
-        if not any(covered):
-            return 'edited', version, ''
-        pieces, separated = [], set()
-        for uncovered in re.finditer(b'\x00+', covered):
-            a, b = uncovered.span()
-            if (a and positions[a] == positions[a-1]) or (b < len(body) and positions[b] == positions[b-1]):
-                return 'pending', None, ''
-            delta = raw[positions[a] if a else 0:positions[b] if b < len(body) else len(raw)].strip()
-            if not delta:
-                continue
-            words = normalized_words(delta)
-            if self.mac(delta) in approved:
-                pieces.append(delta)
-            elif off.excluded(words):
-                separated.add(self.mac(words))
-            elif off.embedded(words):
-                return 'pending', None, ''
-            else:
-                pieces.append(delta)
-        # An off line can straddle an AI match and its proposed delta.
-        # Do not trim a few characters off the line and learn the remainder.
-        if not approved and off.embedded(normalized_words(raw), separated):
-            return 'pending', None, ''
-        if not pieces:
-            return 'pending', version, ''
-        return 'edited', version, '\n'.join(pieces)
+            if len(candidate) == 1 and candidate in body:
+                return 'pending', version, ''
+        return 'self', None, raw
 
 
 def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unresolved,
@@ -465,7 +433,6 @@ def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unre
         if old in ('self', 'edited') and not item.get('mixed'):
             return prior
         return pending
-    approved = item.get('approved', ()) if old == 'edited' else ()
     if explicit == 'unused':
         # A statement about one version cannot release a different delivery.
         if old != 'self' and (not matcher.complete or off.embedded(normalized_words(raw))):
@@ -480,15 +447,9 @@ def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unre
         return 'self', None, raw
     if item.get('mixed'):
         return pending
-    if explicit == 'edited':
-        if old == 'edited' and not matcher.originals:
-            return prior
-        return matcher.difference(raw, off, force=True, approved=approved)
-    if unresolved:
+    if explicit == 'edited' or unresolved:
         return pending
-    if old in ('self', 'edited') and not hit:
-        if old == 'edited' and matcher.complete:
-            return matcher.difference(raw, off, approved=approved)
+    if old == 'self' and not hit:
         return prior
     if uncertain:
         return pending
@@ -504,10 +465,10 @@ def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unre
         version, width = hit
         if not width and len(body) < 3 and duplicate_short:
             return pending
-        return ('ai-confirmed' if len(body) >= 3 else 'ai-inferred'), version, ''
+        return 'ai-inferred', version, ''
     if old == 'ai-inferred':
         return prior
-    return matcher.difference(raw, off)
+    return matcher.original(raw, off)
 
 
 def verified_messages(bubbles, messages, limit):
@@ -531,10 +492,11 @@ def sample_stats(samples):
     for sample in samples:
         owner = sample['person_id']
         for message in sample['messages']:
-            if message['kind'] not in ('self', 'edited') or not message['text'].strip():
+            if (message['kind'] != 'self' or not message.get('instance') or not message.get('day')
+                    or not message['text'].strip()):
                 continue
             bodies.add((owner, normalized_words(message['text'])))
-            events.add((owner, sample['event_group']))
+            events.add((owner, message['day']))
     return {'chats': len(events), 'messages': len(bodies)}
 
 

@@ -16,7 +16,7 @@ from sr.integrity import Store, StorageBinding, STYLE_DEFAULTS, backup_bundle, E
 from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
-from sr.voice import StyleLearningDisabled
+from sr.voice import StyleLearningDisabled, import_bubbles
 
 def restore(source, destination, expected_sha256=None):
     source=private_path(source);root=private_path(destination)
@@ -166,7 +166,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, import-preview, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -174,7 +174,8 @@ def main():
         if len(raw)>4*1024*1024:raise Error('request too large')
         request=json.loads(raw) if raw.strip() else {}
         if not isinstance(request,dict):raise Error('request must be a JSON object')
-        if args.command=='extract':result=safe_extract(**request)
+        if args.command=='import-preview':result={'bubbles':import_bubbles(**request)}
+        elif args.command=='extract':result=safe_extract(**request)
         elif args.command=='restore':result=restore(**request)
         elif args.command=='storage-recover':result=recover_bundle(**request)
         elif args.command=='storage-bind':result=StorageBinding(args.binding).bind(**request)

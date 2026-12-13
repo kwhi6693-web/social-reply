@@ -131,7 +131,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | profile-update | identifier, expected, source, ops (up to five tagged changes). For one-to-one private chats, source contains kind set to chat, bubbles (legacy content is not sampled), and event_group. See [Profiles and memory](references/profile-memory.md). |
 | suggestion-record | identifier, chat_source_id, replies, cards, topic, round, event_group. Stores up to 10 delivered versions per event as unsent, bound to the chat that generated them. |
 | feedback-record | identifier, chat_source_id, suggestion_source_id. Optional result, sent_reply (string or ordered array), cards, and suggestion_version. Verbatim requires matching sent_reply. Card reactions require category and reaction. See [Profiles and memory](references/profile-memory.md). |
-| style-update | chat_source_id, ordered messages, optional ops and tuning. Verifies the user's own messages, excludes substrings of all suggestions for this person and counts distinct normalized messages. Messages saved while learning was off remain excluded after re-enabling it. Suggestion fingerprints survive deletion of the suggestion and style reset until the person is deleted. |
+| style-update | chat_source_id, ordered messages, optional ops and tuning. Use new_start and chat_date for a confirmed boundary. Only original messages count, once per distinct body and once per person and date for chat counts. Messages saved while learning was off remain excluded after re-enabling it. Suggestion fingerprints survive deletion of the suggestion and style reset until the person is deleted. |
 | style-reset | Empty object. Clears SELF style samples, conclusions and all per-person tuning. |
 | profile-card | identifier. Returns PROFILE and VOICE as two plain-text sections for one copy block. |
 | card-check | identifier, content. Checks a pasted PROFILE v2.2 or v2.3 card against the target ID or registered alias and drops VOICE tuning for a different person. Read-only. |
@@ -147,6 +147,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | migrate | records; dry-run by default, writes only with apply=true |
 | health | empty object; checks database integrity and foreign keys |
 | check-reply | reply, config; checks single-reply format, length, and avoided words only |
+| import-preview | Preview speaker-labelled txt/json content with time separators before saving. No --data needed. |
 | extract | archive, destination, optional budgets; no --data needed |
 | storage-status | empty object; checks binding and file existence, not database integrity or durable cloud persistence |
 | storage-bind | directory, expected, confirmed=true; expected from storage-status revision; does not create a database |

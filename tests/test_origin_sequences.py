@@ -66,7 +66,8 @@ class OriginSequences(unittest.TestCase):
         bubbles = [dict(speaker='我', id=f.key, text=f.raw) for f in facts]
         if anchor:
             bubbles = [anchor] + bubbles
-        sid = self.memory.profile_update(OWNER, dict(kind='chat', bubbles=bubbles, event_group=group),
+        sid = self.memory.profile_update(OWNER, dict(kind='chat', bubbles=bubbles, event_group=group, new_start=1,
+            submitted_on='2026-12-0'+{'A':'1','B':'2','D':'3'}.get(group,'4')),
                                          [], self.store.revision('person:' + OWNER))['source_id']
         self.facts[sid] = facts
         self.events[sid] = group
@@ -84,7 +85,9 @@ class OriginSequences(unittest.TestCase):
         self.assertEqual([m['state'] for m in receipt['messages']], [facts[i].state for i in which])
         if not any(facts[i].state in ('self', 'edited') and facts[i].sample() for i in which):
             self.assertFalse(receipt['show_notice'])
-        self.selected.update(facts[i].key for i in which)
+        earlier = {f.key for source, _ in self.order[:[a for a, _ in self.order].index(sid)]
+                   for f in self.facts[source]}
+        self.selected.update(facts[i].key for i in which if facts[i].key not in earlier)
         return self.check()
 
     def switch(self, enabled):
@@ -206,9 +209,9 @@ class OriginSequences(unittest.TestCase):
         self.check()
         mark = rng.choice(['？', '！', ''])
         delta = rng.choice(['带伞', '背包', '拿水'])
-        facts = [Fact('ai', ai + mark, 'ai-confirmed', mark=mark),
-                 Fact('edited', '我去买票' + delta, 'edited', safe=delta),
-                 Fact('part', ai[:4], 'pending')]
+        facts = [Fact('ai', ai + mark, 'ai-inferred'),
+                 Fact('edited', '我去买票' + delta, 'ai-inferred'),
+                 Fact('part', ai[:4], 'ai-inferred')]
         rng.shuffle(facts)
         reply = self.save('回复', facts, (LENGTH,), anchor)
         self.learn(reply)
@@ -293,7 +296,8 @@ class MixedReplay(unittest.TestCase):
 
         anchor = dict(speaker='对方', id='anchor', text='最近在忙什么')
         def save(owner, group, bubbles):
-            return memory.profile_update(owner, dict(kind='chat', event_group=group, bubbles=bubbles),
+            return memory.profile_update(owner, dict(kind='chat', event_group=group, bubbles=bubbles, new_start=1,
+                submitted_on='2026-12-01' if group == 'A' else '2026-12-02'),
                                          [], store.revision('person:' + owner))['source_id']
 
         def deliver(owner, text):
@@ -378,8 +382,8 @@ class MixedReplay(unittest.TestCase):
         person = 'PERSON_D'
         sid = deliver(person, '明天一起去看电影')
         yield self.snapshot()
-        left = bubble('left', '明天一起')
-        raw = '去看电影呀' + rng.choice(['天空白云', '星星月亮']) * 6
+        left = bubble('left', '明天一起去看电')
+        raw = '影呀' + rng.choice(['天空白云', '星星月亮']) * 6
         right = bubble('right', raw)
         original = save(person, '二', [anchor, right])
         yield self.snapshot()
@@ -396,6 +400,7 @@ class MixedReplay(unittest.TestCase):
         memory.feedback_record(person, original, sid, result='unused', sent_reply=raw, cards=[])
         self.assertIn('length', memory.voice_style(OWNER)['global'])
         yield self.snapshot()
+        left = bubble('left', '明天一起')
         person = 'PERSON_E'
         deliver(person, '明天一起去看电影')
         yield self.snapshot()
@@ -408,5 +413,5 @@ class MixedReplay(unittest.TestCase):
         tail = rng.choice(['先去看电影呀', '看电影呀', '去先看电影呀'])
         last = save(person, '三', [anchor, left, bubble('tail', tail)])
         yield self.snapshot()
-        self.assertEqual(learn(last, [left['text'], tail])['messages'][-1]['state'], 'pending')
+        self.assertEqual(learn(last, [left['text'], tail])['messages'][-1]['state'], 'ai-inferred')
         yield self.snapshot()

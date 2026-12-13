@@ -123,7 +123,7 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、bubbles（舊版 content 不採樣）、event_group。見[畫像記憶](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每輪最多儲存 10 版，綁定產生它們的聊天，記為未傳送來源。 |
 | feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。原樣須有相符的 sent_reply，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
-| style-update | chat_source_id、有序的 messages，可選 ops、tuning。核驗使用者原話，排除此人歷次建議及子字串，按正規化正文去重。刪除建議或重設風格保留指紋，刪除人物時清除。 |
+| style-update | chat_source_id、有序的 messages，可選 ops、tuning。確認起點時傳 new_start 和 chat_date。原創按正文去重，聊天按人物和日期計。刪除建議或重設風格保留指紋，刪除人物時清除。 |
 | style-reset | 空物件。清除 SELF 風格樣本、結論及所有人物微調。 |
 | profile-card | identifier。輸出 PROFILE 與 VOICE 兩節純文字，放在同一個複製區塊。 |
 | card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，丟棄對象不符的 VOICE 微調。 |
@@ -139,6 +139,7 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | migrate | records；預設dry-run，apply=true才寫入 |
 | health | 空對象，檢查資料庫與外鍵 |
 | check-reply | reply、config；只檢查單條、長度和避用詞 |
+| import-preview | 傳 format 和 content，預覽帶時間分隔項的 txt/json，無需 --data。 |
 | extract | archive、destination，可選預算；無需--data |
 | storage-status | 空對象；只檢查綁定及檔案存在，不等於資料庫完整性或雲端持久性驗證 |
 | storage-bind | directory、expected、confirmed=true；expected來自storage-status的revision；不創建資料庫 |

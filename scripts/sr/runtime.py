@@ -9,7 +9,7 @@ from .knowledge import Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 6
+CONTEXT_CACHE_FORMAT = 7
 
 class Runtime:
     def __init__(self, store):

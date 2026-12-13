@@ -332,6 +332,27 @@ class Store:
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
             if version != SCHEMA:
                 raise Error('unsupported schema; restore or migrate explicitly')
+            # S2: old line-only evidence cannot keep a learned claim active.
+            # No chat scans, guessed instances or migrations on read-only opens.
+            if existed and not read_only and self.db.execute(
+                    "SELECT 1 FROM claims WHERE person_id='SELF' AND reason=? AND status='active' LIMIT 1",
+                    (STYLE_REASON,)).fetchone():
+                from .memory import Memory
+                from .voice import sample_stats, style_ready
+                memory = Memory(self)
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    samples = memory._style_samples(self.db)
+                    for claim in memory._style_claims(self.db):
+                        if claim['status'] != 'active':
+                            continue
+                        if not style_ready(sample_stats(memory._style_evidence(self.db, samples, claim['id']))):
+                            self.db.execute("UPDATE claims SET status='pending',confidence='low' WHERE id=?", (claim['id'],))
+                            self.advance_revision('person:SELF')
+                    self.db.execute('COMMIT')
+                except Exception:
+                    self.db.execute('ROLLBACK')
+                    raise
             self.db.set_trace_callback(self._trace)
         except sqlite3.DatabaseError as exc:
             if hasattr(self,'db'):self.db.close()
