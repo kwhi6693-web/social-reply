@@ -702,6 +702,170 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
         self.memory.delete_source(sid)
         self._check_days({})
 
+    def _instance_check(self, stable, state, count):
+        from sr.voice import scoped_mac
+        tag = scoped_mac(self.store.db, P)('id/' + stable)
+        rows = [it for row in self.store.db.execute("SELECT content FROM sources WHERE kind='style-origin'")
+                for it in json.loads(row[0])['items'] if it.get('stable') == tag]
+        self.assertEqual({it.get('state') for it in rows}, {state})
+        keys = {it['key'] for it in rows}
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(len({it['home'] for it in rows}), 1)
+        self.assertLessEqual(sum('exclusion' in it for it in rows), 1)
+        physical = [msg for sample in self.samples() for msg in json.loads(sample['content'])['messages']
+                    if msg['instance'] in keys]
+        self.assertEqual(len(physical), count)
+
+    def _round7_overlap(self, reverse, delete_first, remove_delivery=False):
+        prior = dict.fromkeys('甲乙丙丁', '2026-12-11')
+        p = self.save('p', list(map(own, prior)), submitted_on='2026-12-11', new_start=1)
+        self.memory.style_update(p, list(prior), ops=OP)
+        day = '2026-12-12'
+        self.memory._delivery_day = lambda: day
+        anchor = dict(speaker='对方', text='明天什么安排', id='start')
+        a = self.save('a', [anchor], submitted_on=day)
+        ref = self.memory.suggestion_record(P, ['今晚去看电影'], [], 'daily', 1, 'a', a)['source_id']
+        x, y = own('请看', id='x'), own('电台', id='y')
+        self._check_days(prior)
+        for key in ('cb' if reverse else 'bc'):
+            if key == 'b':
+                b = self.save('b', [anchor, x])
+                result = self.memory.style_update(b, ['请看'], ops=OP)
+                if not reverse:
+                    self.assertEqual(result['status'], 'unknown_start')
+            else:
+                c = self.save('c', [anchor, x, y], chat_date=day)
+                self.memory.style_update(c, ['请看', '电台'], ops=OP)
+            self._check_days(prior)
+        if remove_delivery:
+            self.memory.suggestion_record(P, ['早安'], [], 'daily', 2, 'b' if reverse else 'c', b if reverse else c)
+            extra = self.save('extra', [x, dict(speaker='对方', text='什么')], chat_date=day)
+            self.memory.style_update(extra, ['请看'], ops=OP)
+            self._check_days(prior)
+            self._instance_check('x', 'ai-inferred', 0)
+            self.memory.delete_source(ref)
+            self._check_days(prior)
+        for sid in (b, c, b):
+            self.memory.style_update(sid, ['请看'] if sid == b else ['请看', '电台'],
+                                     chat_date=day if sid == b and not reverse else None, ops=OP)
+            self._check_days(prior)
+            self._instance_check('x', 'ai-inferred', 0)
+            self._instance_check('y', 'ai-inferred', 0)
+        first, other = (b, c) if delete_first else (c, b)
+        self.memory.delete_source(first)
+        self.memory.style_update(other, ['请看'], ops=OP)
+        self._check_days(prior)
+        self._instance_check('x', 'ai-inferred', 0)
+        self.memory.delete_source(other)
+        self._check_days(prior)
+
+    def test_round7_H1_delayed_overlap(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self._round7_overlap(reverse, reverse)
+            self.reset_case()
+
+    def test_round7_H1_one_physical_sample(self):
+        for day, reverse in itertools.product((DAY, '2026-12-12'), (False, True)):
+            with self.subTest(day=day, reverse=reverse):
+                x, y = own('请看', id='x'), own('电台', id='y')
+                a = self.save('a', [x], submitted_on='2026-12-12', new_start=1)
+                self.memory.style_update(a, ['请看'])
+                for key in ('cb' if reverse else 'bc'):
+                    if key == 'b':
+                        b = self.save('b', [x, y])
+                        result = self.memory.style_update(b, ['电台'])
+                        if not reverse:
+                            self.assertEqual(result['status'], 'unknown_start')
+                    else:
+                        c = self.save('c', [x, y, dict(speaker='对方', text='什么')], chat_date=day)
+                        self.memory.style_update(c, ['电台'])
+                self.memory.style_update(b, ['电台'], chat_date=day if not reverse else None)
+                for sid in (c, b):
+                    self.memory.style_update(sid, ['电台'])
+                    self.assertCountEqual(self.bodies(), ['请看', '电台'])
+                    self._instance_check('y', 'self', 1)
+                self.memory.delete_source(b)
+                self._instance_check('y', 'self', 1)
+                self.memory.delete_source(c)
+                self.assertEqual(self.bodies(), ['请看'])
+            self.reset_case()
+
+    def _round7_history(self, text, prefix='明天一起', ai='明天一起去看电影', stop=None,
+                        original=False, action='delete', reverse=False):
+        day = '2026-12-10'
+        self.memory._delivery_day = lambda: day
+        anchor = dict(speaker='对方', text='这是聊天起点')
+        a = self.save('a', [anchor], submitted_on=day)
+        old_ref = self.memory.suggestion_record(P, [ai], [], 'daily', 1, 'a', a)['source_id']
+        left = own(prefix, id='first')
+        b = self.save('b', [anchor, left], submitted_on=day)
+        self.memory.style_update(b, [prefix])
+        ref = self.memory.suggestion_record(P, ['早安'], [], 'daily', 2, 'b', b)['source_id']
+        right = own(text, id='second', gap_before=stop == 'gap')
+        middle = [dict(speaker='对方', text='换个话题吧')] if stop == 'speaker' else []
+        args = dict(submitted_on='2026-12-11', chat_date='2026-12-11')
+        def narrow():
+            return self.save('narrow', [right, dict(speaker='对方', text='哦')], **args)
+        if reverse:
+            n = narrow()
+            self.memory.style_update(n, [text], new_start=1)
+            self.assertFalse(self.bodies())
+        delayed = action == 'before_answer'
+        c = self.save('c', [left, *middle, right], **({} if delayed else args))
+        state = 'self' if original else 'pending'
+        if delayed:
+            self.assertEqual(self.memory.style_update(c, [text])['status'], 'unknown_start')
+            self.assertFalse(self.bodies())
+            self.memory.delete_source(old_ref)
+            self.assertFalse(self.bodies())
+        r = self.memory.style_update(c, [text], chat_date=args['chat_date'] if delayed else None)
+        self.assertEqual(r['messages'][0]['state'], state)
+        self.assertEqual(self.bodies(), [text] if original else [])
+        self._instance_check('second', state, int(original))
+        if original:
+            return
+        if action == 'delete':
+            self.memory.delete_source(old_ref)
+        if not reverse and action == 'narrow':
+            n = narrow()
+        for sid in ([n, c] if reverse or action == 'narrow' else [c, c]):
+            self.assertEqual(self.bodies(), [])
+            self.memory.style_update(sid, [text])
+            self._instance_check('second', 'pending', 0)
+        if reverse or action == 'narrow':
+            self.memory.delete_source(n if reverse else c)
+            c = c if reverse else n
+            self.memory.style_update(c, [text])
+            self._instance_check('second', 'pending', 0)
+        self.memory.feedback_record(P, c, ref, result='unused', authored=True, sent_reply=text, cards=[])
+        self.memory.style_update(c, [text])
+        self._instance_check('second', 'self', 1)
+        self.assertEqual(self.bodies(), [text])
+
+    def test_round7_H2_remainder_survives(self):
+        for (text, prefix), action in itertools.product(
+                [('去看电影呀', '明天一起'), ('去看电影', '明天一起'), ('电影', '明天一起去看')],
+                ('delete', 'narrow', 'before_answer')):
+            with self.subTest(text=text, action=action):
+                self._round7_history(text, prefix, action=action)
+            self.reset_case()
+
+    def test_round7_H2_independent_originals(self):
+        for ai, prefix, text in [('明天一起去看电影', '明天一起', '我爸看电影从来不戴眼镜'),
+                                 ('下班记得早点休息', '下班记得', '医生让我多休息，早点休息这话我听了一周'),
+                                 ('那就周末再说吧', '那就周末', '我问他要不要改签，他只回了句再说吧')]:
+            with self.subTest(ai=ai):
+                self._round7_history(text, prefix, ai, stop='speaker', original=True)
+            self.reset_case()
+        for stop in ('speaker', 'gap'):
+            with self.subTest(stop=stop):
+                self._round7_history('去看电影呀', stop=stop, original=True)
+            self.reset_case()
+        self._round7_history('我爸看电影从来不戴眼镜', original=True)
+        self.reset_case()
+        self._round7_history('去看电影呀', prefix='天一起', original=True)
+
     def test_round5_seeded_five_rules(self):
         rng = random.Random(8038960)
         for seed in range(16):
@@ -774,6 +938,18 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
             self.reset_case()
             with self.subTest(authored_batch=batch, same=same, gap=gap, reverse=reverse):
                 self._generated_authorship(DAY if same else '2026-12-14', batch, gap, reverse)
+            self.reset_case()
+
+        # Continue the fixed stream. Check raw physical rows as well as public counts.
+        cases = list(itertools.product(('H1', 'H2'), (False, True), (False, True)))
+        rng.shuffle(cases)
+        for rule, reverse, remove in cases:
+            with self.subTest(round7=rule, reverse=reverse, remove=remove):
+                if rule == 'H1':
+                    self._round7_overlap(reverse, rng.choice([True, False]), remove)
+                else:
+                    self._round7_history(rng.choice(['去看电影', '去看电影呀']), reverse=reverse,
+                                         action='delete' if remove else 'narrow')
             self.reset_case()
 
     def test_H3_delivery_clock_and_history_boundaries(self):

@@ -187,6 +187,34 @@ class OriginScreens:
             self.loaded[key] = json.loads(self.raw[key])
         return self.loaded[key]
 
+    def _line(self, home, key):
+        if home not in self.lines:
+            original = self.get(home, {})
+            self.lines[home] = {old['key']: i for i, old in enumerate(original.get('items', ()))}
+        return self.lines[home].get(key)
+
+    def instance(self, item):
+        """The original style-origin outlives both chat and suggestion deletion.
+        Crop states are projections. Only the home item owns the exclusion proof.
+        """
+        home = item['home']
+        line = self._line(home, item['key'])
+        return self.get(home)['items'][line] if line is not None else item
+
+    def reconcile(self, item, state, trusted):
+        # A partial view may lack the original match. Keep the proof independent
+        # of the displayed classification (which can temporarily be pending).
+        origin = self.instance(item)
+        if trusted or state in ('ai-confirmed', 'off'):
+            origin.pop('exclusion', None)
+        elif state == 'ai-inferred' or origin.get('state') == 'ai-inferred':
+            origin['exclusion'] = {'reason': 'ai-inferred'}
+        if state in ('pending', 'self') and origin.get('exclusion'):
+            if origin['exclusion']['reason'] == 'ai-inferred' and not item.get('explicit'):
+                return 'ai-inferred'
+            return 'pending'
+        return state
+
     def locate(self, token, line):
         """Resolve a local line via its own screenshot, never the retry's line number."""
         screen = self.get(token)
@@ -200,9 +228,7 @@ class OriginScreens:
         if moved:
             return InstanceLocation(key, home, moved['target'], moved['line'], moved['event'])
         if home != token:
-            if home not in self.lines:
-                self.lines[home] = {old['key']: i for i, old in enumerate(original.get('items', ()))}
-            line = self.lines[home].get(key)
+            line = self._line(home, key)
         return InstanceLocation(key, home, home, line, None)
 
     def sample_key(self, mac, sample, message):
@@ -408,15 +434,18 @@ class Memory:
         prior = {}
         known_gaps = set()
         for old_token, old in screens.related(tokens, anchor):
-            if not old.get('day') and old_token != anchor:
-                continue
             if not any(x['stable'] in stable or x['body'] in (missing if x['stable'] else bodies)
                        for x in old['items']):
                 continue
             known_gaps.update(tuple(pair) for pair in old.get('gaps', []))
-            known_gaps.update((a['key'], b['key']) for a, b in zip(old['items'], old['items'][1:])
-                              if a.get('gap_after'))
             pairs, uncertain = align(items, old['items'])
+            if not old.get('day') and old_token != anchor:
+                # An undated stable ID still identifies the instance. Do not infer
+                # continuity from an undated text-only overlap.
+                pairs = {i: j for i, j in pairs.items() if items[i]['stable']
+                         and items[i]['stable'] == old['items'][j]['stable']}
+                known_ids = {it['stable'] for it in old['items'] if it['stable']}
+                uncertain = {i for i in uncertain if items[i]['stable'] in known_ids}
             if old_token == anchor:
                 bound = pairs
             for i in uncertain:
@@ -428,7 +457,8 @@ class Memory:
             for i, j in pairs.items():
                 matched = old['items'][j]
                 candidates[i].add(matched['key'])
-                prior[matched['key']] = matched
+                prior[matched['key']] = screens.instance(matched)
+        dated = bool(metadata.get('labels') or metadata.get('chat_date'))
         local_ids = Counter(it['stable'] for it in items)
         used = Counter(next(iter(c)) for c in candidates if len(c) == 1)
         for i, item in enumerate(items):
@@ -442,7 +472,7 @@ class Memory:
                 item['aligned'] = True
                 item['stable'] = item['stable'] or previous['stable']
                 for field in ('home', 'reply', *ORIGIN_FIELDS):
-                    if field in previous:
+                    if field in previous and (field != 'day' or previous[field] or not dated):
                         item[field] = previous[field]
         # Only the end of a known chat (or an aligned reply in another crop)
         # establishes which side of the delivery boundary we are looking at.
@@ -463,23 +493,25 @@ class Memory:
         floor = max(max(aligned, default=-1)+1, boundary or 0)
         start = max(explicit_start-1, floor) if explicit_start else (floor if aligned or boundary is not None else None)
         # Alignment fixes position, never an otherwise ambiguous calendar day.
-        if not metadata.get('labels') and not metadata.get('chat_date') and aligned:
-            if items[aligned[-1]].get('day') != day and floor < len(items):
+        if not dated and aligned:
+            last_day = items[aligned[-1]].get('day')
+            if not last_day or (last_day != day and floor < len(items)):
                 day = None
                 for it in items:
                     if not it.get('aligned'):
                         it['day'] = None
         if explicit_start and explicit_start-1 < floor:
             screen['rejected_start'] = True
-        screen.update(day=day, floor=floor, start=start if day else None,
-                      dated=bool(metadata.get('labels') or metadata.get('chat_date')))
-        self._date_breaks(screen, boundary)
+        screen.update(day=day, floor=floor, start=start if day else None, dated=dated)
+        # Keep actual interruptions separate from calendar breaks. C1 may
+        # compare a remainder across dates, never across missing messages.
         screen['gaps'] = []
         for left, right in zip(items, items[1:]):
             pair = (left['key'], right['key'])
             if left.get('gap_after') or pair in known_gaps:
                 left['gap_after'] = True
                 screen['gaps'].append(pair)
+        self._date_breaks(screen, boundary)
         screen['boundary'] = boundary
         screen['edge'] = edge
         screens.raw[token] = canonical(screen)
@@ -604,25 +636,39 @@ class Memory:
                     break
         return resolved, predecessors
 
+    @staticmethod
+    def _remember_remainders(screens, screen, bubbles, past):
+        """C1 checks only the remaining text of the identified older delivery."""
+        homes = set()
+        if not past:
+            return homes
+        items = screen['items']
+        gaps = {tuple(pair) for pair in screen.get('gaps', ())}
+        for i, (left, right) in enumerate(zip(items, items[1:])):
+            event = left.get('candidate', left.get('reply'))
+            if (event not in past or not left.get('aligned') or left.get('ambiguous')
+                    or left.get('state') not in ('pending', 'ai-inferred')
+                    or right.get('ambiguous') or (left['key'], right['key']) in gaps
+                    or bubbles[i]['speaker'] != '我' or bubbles[i+1]['speaker'] != '我'):
+                continue
+            prefix = match_text(bubbles[i]['text'])
+            body = match_text(bubbles[i+1]['text'])
+            for text, version in past[event].candidates:
+                if (prefix and len(prefix) < len(text) and text.startswith(prefix)
+                        and body.startswith(text[len(prefix):])):
+                    # Keyed references only. Losing the text or the neighbouring
+                    # crop cannot constitute new evidence of authorship.
+                    screens.instance(right).setdefault('exclusion', dict(
+                        reason='remainder', prefix=left['key'], event=event, version=version))
+                    homes.add(right['home'])
+                    break
+        return homes
+
     def _classify_screen(self, db, owner, source, bubbles, screens, feedback=None):
         mac = scoped_mac(db, owner)
         token = mac('chat/' + source)
         screen = screens.get(token)
-        if not screen.get('day'):
-            if feedback:
-                # Keep individually attested keys through multiple replies
-                # without changing any origin until the calendar is resolved.
-                if feedback.get('authored'):
-                    key, = feedback['keys']
-                    keys = screen.setdefault('deferred_authorship', [])
-                    if key not in keys:
-                        keys.append(key)
-                screen['feedback'] = feedback
-                db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
-                           (canonical(screen), owner, token))
-            return {}, bool(feedback)
         items, anchor = screen['items'], screen['anchor']
-        self._date_breaks(screen, screen.get('boundary'))
         off, legacy = LegacyExclusions(mac), LegacyExclusions(mac)
         pending = {item.get('candidate', item.get('reply')) for item in items
                    if item.get('state') == 'pending' or 'candidate' in item}
@@ -665,11 +711,26 @@ class Memory:
         past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in sorted(pending)}
         matcher = ReplyMatcher(records, originals, mac)
         matchers = {**past, anchor: matcher}
-        # C1: a known historical fragment still excludes a recognizable
-        # suffix on its own. Never join across days or revoke an old sample
-        # from this conservative check.
-        tails = {raw[-3:] for event, prior in past.items() if event
-                 for raw, _ in prior.candidates if len(raw) > 3}
+        proof_homes = self._remember_remainders(screens, screen, bubbles, past)
+        if not screen.get('day'):
+            if feedback:
+                # Keep individually attested keys through multiple replies
+                # without changing any origin until the calendar is resolved.
+                if feedback.get('authored'):
+                    key, = feedback['keys']
+                    keys = screen.setdefault('deferred_authorship', [])
+                    if key not in keys:
+                        keys.append(key)
+                screen['feedback'] = feedback
+            # The prefix proof does not depend on a calendar day. Keep it
+            # even if the original delivery is deleted before the answer.
+            for home in {token, *proof_homes}:
+                encoded = canonical(screens.get(home))
+                if encoded != screens.raw[home]:
+                    db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
+                               (encoded, owner, home))
+            return {}, bool(feedback)
+        self._date_breaks(screen, screen.get('boundary'))
         completions, predecessors = self._complete_pending(db, owner, screens, items, bubbles, mac, matchers)
         edge = screen['edge']
         start = edge + 1 if edge is not None else 0
@@ -781,9 +842,7 @@ class Memory:
                 state, value = 'pending', ''
             if state == 'ai-inferred' and prior_self and i not in r1 and not item.get('explicit'):
                 state, value = 'self', raw
-            if (state == 'self' and not trusted and old in (None, 'pending') and tails
-                    and any(body[j:j+3] in tails for j in range(len(body)-2))):
-                state = 'pending'
+            state = screens.reconcile(item, state, trusted)
             if state == 'self' and not trusted and (i in legacy_hits or (exhausted and not old)):
                 state = 'pending'
             if state != 'self':
@@ -1326,10 +1385,15 @@ class Memory:
                             any(it.get('requested') for it in screen['items']) or
                             any(s['chat_source_id'] == chat_source_id for s in samples.values())):
                         raise Error('chat_date conflicts with existing evidence')
-                    replace_day = not screen.get('dated') or not screen.get('day')
+                    unresolved = not screen.get('day')
+                    replace_day = not screen.get('dated') or unresolved
                     screen.update(day=day, dated=True)
                     for it in screen['items']:
-                        if replace_day and not it.get('aligned'):
+                        if replace_day and (not it.get('aligned') or not it.get('day')):
+                            # A wider dated crop may have resolved this ID while
+                            # the question was outstanding. Never re-date it.
+                            if unresolved and it.get('state') and it.get('day') not in (None, day):
+                                raise Error('chat_date conflicts with existing evidence')
                             it['day'] = day
                 if screen.get('day') and screen.get('start') is None:
                     floor = screen.get('floor', screen.get('boundary') or 0)
