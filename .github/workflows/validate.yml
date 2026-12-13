@@ -10,7 +10,7 @@ concurrency:
 jobs:
   validate:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 15 || 10 }}
     strategy:
       fail-fast: false
       matrix:

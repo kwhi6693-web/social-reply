@@ -302,6 +302,16 @@ def validate_configuration(data, *, scope=None):
     if 'output_mode' in data and data['output_mode'] not in {'reply','analysis','review'}:raise Error('invalid output mode')
     return data
 
+S2_CHECK = 'migration:style-s2-v1'
+
+
+def check_busy(exc):
+    # Python 3.10 lacks sqlite_errorcode.
+    if (getattr(exc, 'sqlite_errorcode', 0) & 255 in (5, 6)
+            or 'locked' in str(exc).lower() or 'busy' in str(exc).lower()):
+        raise Error('storage is busy; retry after the other transaction finishes') from exc
+
+
 class Store:
     def __init__(self, root, create=False, *, read_only=False):
         if create and read_only:
@@ -332,33 +342,39 @@ class Store:
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
             if version != SCHEMA:
                 raise Error('unsupported schema; restore or migrate explicitly')
-            # S2: old line-only evidence cannot keep a learned claim active.
-            # No chat scans, guessed instances or migrations on read-only opens.
-            if existed and not read_only and self.db.execute(
-                    "SELECT 1 FROM claims WHERE person_id='SELF' AND reason=? AND status='active' LIMIT 1",
-                    (STYLE_REASON,)).fetchone():
-                from .memory import Memory
-                from .voice import sample_stats, style_ready
-                memory = Memory(self)
-                self.db.execute('BEGIN IMMEDIATE')
-                try:
-                    samples = memory._style_samples(self.db)
-                    for claim in memory._style_claims(self.db):
-                        if claim['status'] != 'active':
-                            continue
-                        if not style_ready(sample_stats(memory._style_evidence(self.db, samples, claim['id']))):
-                            self.db.execute("UPDATE claims SET status='pending',confidence='low' WHERE id=?", (claim['id'],))
-                            self.advance_revision('person:SELF')
-                    self.db.execute('COMMIT')
-                except Exception:
-                    self.db.execute('ROLLBACK')
-                    raise
             self.db.set_trace_callback(self._trace)
+            if not read_only and not self.revision(S2_CHECK):
+                self._check_s2_once()
         except sqlite3.DatabaseError as exc:
             if hasattr(self,'db'):self.db.close()
+            check_busy(exc)
             raise Error('storage is corrupt or inaccessible; restore an explicit export') from exc
         except (Error, OSError):
             if hasattr(self,'db'):self.db.close()
+            raise
+
+    def _check_s2_once(self):
+        # Commit the marker with the demotions, never on a failed open.
+        from .memory import Memory
+        from .voice import sample_stats, style_ready
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            if not self.revision(S2_CHECK):
+                memory = Memory(self)
+                active = [c for c in memory._style_claims(self.db) if c['status'] == 'active']
+                if active:
+                    samples = memory._style_samples(self.db)
+                    for claim in active:
+                        evidence = memory._style_evidence(self.db, samples, claim['id'])
+                        if not style_ready(sample_stats(evidence)):
+                            self.db.execute("UPDATE claims SET status='pending',confidence='low' WHERE id=?",
+                                            (claim['id'],))
+                            self.advance_revision('person:SELF')
+                self.db.execute("INSERT INTO revisions(scope,value) VALUES(?,1)", (S2_CHECK,))
+            self.db.execute('COMMIT')
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
             raise
 
     def _schema(self):
@@ -410,6 +426,7 @@ class Store:
         try:
             rows = self.db.execute(sql, args).fetchall()
         except sqlite3.DatabaseError as exc:
+            check_busy(exc)
             raise Error('private read failed') from exc
         self.bytes_loaded += sum(len(canonical(dict(r)).encode('utf-8')) for r in rows)
         return [dict(row) for row in rows]
@@ -427,9 +444,11 @@ class Store:
             yield self.db
             self.advance_revision(scope)
             self.db.execute('COMMIT')
-        except Exception:
+        except Exception as exc:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
+            if isinstance(exc, sqlite3.DatabaseError):
+                check_busy(exc)
             raise
 
     def advance_revision(self, scope):

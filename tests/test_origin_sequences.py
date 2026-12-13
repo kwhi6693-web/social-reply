@@ -67,6 +67,7 @@ class OriginSequences(unittest.TestCase):
         if anchor:
             bubbles = [anchor] + bubbles
         sid = self.memory.profile_update(OWNER, dict(kind='chat', bubbles=bubbles, event_group=group, new_start=1,
+            chat_date='2026-12-0'+{'A':'1','B':'2','D':'3'}.get(group,'4'),
             submitted_on='2026-12-0'+{'A':'1','B':'2','D':'3'}.get(group,'4')),
                                          [], self.store.revision('person:' + OWNER))['source_id']
         self.facts[sid] = facts
@@ -228,7 +229,7 @@ class OriginSequences(unittest.TestCase):
         self.memory.feedback_record(OWNER, short, sid, **args)
         self.check()
         result = rng.choice(['unused', 'verbatim'])
-        self.memory.feedback_record(OWNER, short, sid, **args, result=result)
+        self.memory.feedback_record(OWNER, short, sid, **args, result=result, authored=result == 'unused')
         self.facts[short] = [Fact('short', '好', 'self' if result == 'unused' else 'ai-confirmed')]
         self.check()
         self.learn(short)
@@ -291,12 +292,14 @@ class MixedReplay(unittest.TestCase):
 
     def scenario(self, rng, store, batch):
         memory = self.memory
+        memory._delivery_day = lambda: "2026-12-02"
         def bubble(key, text):
             return dict(speaker='我', id=key, text=text)
 
         anchor = dict(speaker='对方', id='anchor', text='最近在忙什么')
         def save(owner, group, bubbles):
             return memory.profile_update(owner, dict(kind='chat', event_group=group, bubbles=bubbles, new_start=1,
+                chat_date='2026-12-01' if group == 'A' else '2026-12-02',
                 submitted_on='2026-12-01' if group == 'A' else '2026-12-02'),
                                          [], store.revision('person:' + owner))['source_id']
 
@@ -317,7 +320,7 @@ class MixedReplay(unittest.TestCase):
         yield self.snapshot()
         learn(short, ['好'])
         yield self.snapshot()
-        r = memory.feedback_record('PERSON_B', short, sid, result='unused', cards=[], sent_reply='好')
+        r = memory.feedback_record('PERSON_B', short, sid, result='unused', authored=True, cards=[], sent_reply='好')
         self.assertTrue(r.get('show_notice'))
         yield self.snapshot()
 
@@ -397,7 +400,7 @@ class MixedReplay(unittest.TestCase):
         learn(crop, [raw])
         self.assertEqual(memory.voice_style(OWNER)['global'], {})
         yield self.snapshot()
-        memory.feedback_record(person, original, sid, result='unused', sent_reply=raw, cards=[])
+        memory.feedback_record(person, original, sid, result='unused', authored=True, sent_reply=raw, cards=[])
         self.assertIn('length', memory.voice_style(OWNER)['global'])
         yield self.snapshot()
         left = bubble('left', '明天一起')

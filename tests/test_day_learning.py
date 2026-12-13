@@ -28,17 +28,22 @@ def label(value):
 
 
 class Days(unittest.TestCase):
-    setUp = old.VoiceLearningTests.setUp
+    def setUp(self):
+        old.VoiceLearningTests.setUp(self)
+        self.memory._delivery_day = lambda: DAY
+
+
     samples = old.VoiceLearningTests.samples
     _legacy_writer = old.VoiceLearningTests._legacy_writer
 
     def save(self, group, bubbles, **options):
+        options.setdefault('submitted_on', DAY)
         return self.memory.profile_update(P, dict(kind='chat', event_group=group, bubbles=bubbles, **options),
                                           [], self.store.revision('person:' + P))['source_id']
 
     def delivered(self, word):
         self.anchor = dict(speaker='对方', text='今晚忙不忙呀')
-        sid = self.save('base', [self.anchor])
+        sid = self.save('base', [self.anchor], submitted_on=DAY)
         return self.memory.suggestion_record(P, [word], [], 'daily', 1, 'base', sid)['source_id']
 
     def bodies(self):
@@ -91,7 +96,11 @@ class Days(unittest.TestCase):
                 self.memory.style_update(sid, ['买票带伞'])
                 self.assertFalse(self.bodies())
                 self.memory.feedback_record(P, sid, ref, sent_reply='买票带伞', result=result, cards=[])
-                self.assertEqual(self.bodies(), ['买票带伞'] if result == 'unused' else [])
+                self.assertFalse(self.bodies())
+                if result == 'unused':
+                    self.memory.feedback_record(P, sid, ref, sent_reply='买票带伞', result=result,
+                                                authored=True, cards=[])
+                    self.assertEqual(self.bodies(), ['买票带伞'])
             self.reset_case()
 
     def test_R1_seed(self):
@@ -158,6 +167,7 @@ class Days(unittest.TestCase):
     def test_P1_C1(self):
         for day in (DAY, '2026-12-12'):
             with self.subTest(day=day):
+                self.memory._delivery_day = lambda: day
                 a = self.save('a', [own('我去买票')], submitted_on=day, new_start=1)
                 self.memory.style_update(a, ['我去买票'])
                 for suggestion in ('我去买票', '喝咖啡'):
@@ -166,7 +176,7 @@ class Days(unittest.TestCase):
                 b = self.save('b', [anchor], submitted_on=day)
                 self.memory.suggestion_record(P, ['游泳比赛'], [], 'daily', 2, 'b', b)
                 words = ['买票带伞', '喝咖啡', '游泳健身', '风和日丽']
-                c = self.save('c', [anchor, *map(own, words)], submitted_on=DAY)
+                c = self.save('c', [anchor, *map(own, words)], submitted_on=DAY, chat_date=DAY)
                 self.memory.style_update(c, words)
                 self.memory.style_update(a, ['我去买票'])
                 self.assertCountEqual(self.bodies(), ['我去买票', '风和日丽'] + (['买票带伞'] if day != DAY else []))
@@ -178,10 +188,10 @@ class Days(unittest.TestCase):
                 args = {} if not time else dict(submitted_on='2026-12-09')
                 a = self.save('a', ([label(time)] if time else []) + [own('新消息')], **args)
                 r = self.memory.style_update(a, ['新消息'])
-                self.assertEqual(r.get('question'), '新对话从哪句开始')
+                self.assertEqual(r.get('question'), '新对话是哪一天、从哪句开始' if time else '新对话从哪句开始')
                 self.assertFalse(self.memory.style_update(a, ['新消息']).get('question'))
                 self.assertFalse(self.bodies())
-                r = self.memory.style_update(a, ['新消息'], new_start=1, chat_date=DAY)
+                r = self.memory.style_update(a, ['新消息'], new_start=1, chat_date=args.get('submitted_on', DAY))
                 self.assertEqual(r['samples'], dict(chats=1, messages=1))
             self.reset_case()
 
@@ -219,9 +229,12 @@ class Days(unittest.TestCase):
                                        submitted_on=DAY if g != 'c' else '2026-12-12')
                 for g in retry*2:
                     self.memory.style_update(ids[g], list(dict(a='甲乙', b='乙丙丁', c='戊己')[g]), ops=OP)
-                self.assertEqual(self.memory.voice_style(P)['samples'], dict(messages=6, chats=2))
+                # When B came first, 甲 precedes the saved anchor 乙 in A.
+                eligible = 4 if order.index('a') < order.index('b') else 3
+                self.assertEqual('甲' in self.bodies(), eligible == 4)
+                self.assertEqual(self.memory.voice_style(P)['samples'], dict(messages=eligible+2, chats=2))
                 self.memory.delete_source(ids['c'])
-                self.assertEqual(self.memory.voice_style(P)['samples'], dict(messages=4, chats=1))
+                self.assertEqual(self.memory.voice_style(P)['samples'], dict(messages=eligible, chats=1))
                 self.assertFalse(self.memory.voice_style(P)['global'])
             self.reset_case()
 
@@ -285,13 +298,23 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
                     self.assertFalse(m.voice_style(P)['global'])
                     self.assertFalse(any(c['status']=='active' for c in m._style_claims(store.db)))
                     for g in ('ba' if reverse else 'ab'):
-                        m.style_update(ids[g], list('甲乙丙丁戊'), new_start=1, chat_date=DAY, ops=OP)
+                        r = m.style_update(ids[g], list('甲乙丙丁戊'), new_start=1, chat_date=DAY, ops=OP)
+                        self.assertEqual(r['status'], 'legacy_transcript_not_sampled')
+                        self.assertEqual(r['samples'], dict(messages=0, chats=0))
                     result = Runtime(store).context(P)['voice_style']
-                    self.assertLessEqual(result['samples']['chats'], 1)
+                    self.assertEqual(result['samples'], dict(messages=0, chats=0))
                     self.assertFalse(result['global'])
-                    self.assertLessEqual(result['samples']['messages'], 3 if blocked else 5)
-                    if not blocked:
-                        self.assertEqual(result['samples'], dict(messages=5, chats=1))
+                    # A new submission still respects the old AI and disabled intervals.
+                    fresh = m.profile_update(P, dict(kind='chat', event_group='fresh', new_start=1,
+                        submitted_on=DAY, bubbles=list(map(own, '甲乙丙丁戊'))), [], store.revision('person:'+P))['source_id']
+                    r = m.style_update(fresh, list('甲乙丙丁戊'), ops=OP)
+                    if blocked:
+                        self.assertLessEqual(r['samples']['messages'], 3)
+                        self.assertFalse({'甲', '丁'} & {x['text'] for sample in m._style_samples(store.db).values()
+                                                         for x in sample['messages'] if x.get('day')})
+                    else:
+                        self.assertEqual(r['samples'], dict(messages=5, chats=1))
+                    m.delete_source(fresh)
                     for g in ('ba' if reverse else 'ab'):
                         m.delete_source(ids[g])
                         self.assertFalse(m.voice_style(P)['ready'])
@@ -314,7 +337,7 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
         first = self.save('b', [anchor, left], submitted_on='2026-12-10')
         self.memory.style_update(first, ['明天一起'])
         self.memory.suggestion_record(P, ['早安'], [], 'daily', 2, 'b', first)
-        last = self.save('c', [left, own('去看电影呀')], submitted_on='2026-12-11')
+        last = self.save('c', [left, own('去看电影呀')], submitted_on='2026-12-11', chat_date='2026-12-11')
         self.memory.style_update(last, ['去看电影呀'])
         self.assertFalse(self.bodies())
 
@@ -324,4 +347,222 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
         r = self.memory.feedback_record(P, sid, ref, sent_reply='甲丙', cards=[])
         self.assertEqual(r['result'], 'edited')
         self.memory.style_update(sid, ['甲丙'])
+        self.assertFalse(self.bodies())
+
+    def next_round(self):
+        anchor = dict(speaker='对方', text='下一步打算呢')
+        b = self.save('b', [anchor])
+        return anchor, self.memory.suggestion_record(P, ['早点休息'], [], 'daily', 2, 'b', b)['source_id']
+
+    def test_H1_unused_scope(self):
+        ai = '一起去看电影'
+        for path in ('round', 'deleted', 'previous_day', 'version'):
+            with self.subTest(path=path):
+                self.anchor = dict(speaker='对方', text='还能去哪玩')
+                a = self.save('a', [self.anchor])
+                first = self.memory.suggestion_record(P, [ai], [], 'daily', 1, 'a', a)['source_id']
+                if path == 'version':
+                    self.memory.suggestion_record(P, ['早点休息'], [], 'daily', 1, 'a', a)
+                    anchor, ref = self.anchor, first
+                else:
+                    anchor, ref = self.next_round()
+                if path == 'deleted':
+                    self.memory.delete_source(first)
+                day = '2026-12-14' if path == 'previous_day' else DAY
+                c = self.save('c', [anchor, own(ai)], chat_date=day, submitted_on=day)
+                self.memory.style_update(c, [ai])
+                self.assertFalse(self.bodies())
+                result = self.memory.feedback_record(P, c, ref, result='unused', cards=[], sent_reply=ai,
+                                                     suggestion_version=2 if path == 'version' else 1)
+                self.assertEqual(result['suggestion_version'], 2 if path == 'version' else 1)
+                self.assertFalse(self.bodies())
+                self.memory.style_update(c, [ai])
+                self.assertFalse(self.bodies())
+            self.reset_case()
+
+    def test_H2_M1_overlap(self):
+        for gap, advance in itertools.product((False, True), repeat=2):
+            with self.subTest(gap=gap, advance=advance):
+                self.delivered('今晚去看电影')
+                left, right = own('请看', id='x'), own('电台', id='y')
+                first = [self.anchor, left] + ([dict(right, gap_before=True)] if gap else [])
+                a = self.save('a', first)
+                words = ['请看', '电台']
+                self.memory.style_update(a, words if gap else words[:1], ops=OP)
+                self.assertIn('请看', self.bodies())
+                if advance:
+                    self.memory.suggestion_record(P, ['早点休息'], [], 'daily', 2, 'a', a)
+                b = self.save('b2', [self.anchor, left, right, dict(speaker='对方', text='然后呢')])
+                for sid in [b, a, b]:
+                    self.memory.style_update(sid, words if sid == b or gap else words[:1])
+                    self.assertCountEqual(self.bodies(), words if gap else [])
+                    if not gap:
+                        self.assertFalse(self.memory._style_claims(self.store.db))
+            self.reset_case()
+
+    def test_H3_history_and_plain_delivery(self):
+        for plain, split, remove in itertools.product((True, False), repeat=3):
+            with self.subTest(plain=plain, split=split, remove=remove):
+                a = (self.memory.source(P, 'chat', '对方：你现在忙不忙', 'a')['source_id'] if plain else
+                     self.save('a', [own('睡不着呀')]))
+                first = self.memory.suggestion_record(P, ['一起去看电影'], [], 'daily', 1, 'a', a)['source_id']
+                anchor, ref = self.next_round()
+                if remove:
+                    self.memory.delete_source(first)
+                day = DAY if plain else '2026-12-14'
+                words = ['一起去', '看电影'] if split else ['看电影呀']
+                c = self.save('c', [anchor, *map(own, words)], chat_date=day, submitted_on=day)
+                self.memory.style_update(c, words)
+                self.assertEqual(self.bodies(), [] if split or plain else words)
+            self.reset_case()
+
+    def test_H5_M2_date_and_floor(self):
+        words = list('甲乙丙丁')
+        a = self.save('a', [own(w, id=w) for w in words], submitted_on='2026-12-12', new_start=1)
+        self.memory.style_update(a, words, ops=OP)
+        b = self.save('b', [own('旧段'), own('丁', id='丁'), own('戊')], submitted_on=DAY)
+        r = self.memory.style_update(b, ['戊'], ops=OP)
+        self.assertEqual(r.get('status'), 'unknown_start')
+        self.assertIn('question', r)
+        self.assertNotIn('question', self.memory.style_update(b, ['戊']))
+        self.assertCountEqual(self.bodies(), words)
+        r = self.memory.style_update(b, ['旧段', '戊'], new_start=2, chat_date='2026-12-12', ops=OP)
+        self.assertEqual(r['samples'], dict(chats=1, messages=5))
+        self.assertFalse(self.memory.voice_style(P)['global'])
+        self.assertNotIn('旧段', self.bodies())
+        c = self.save('c', [own('更早'), own('丁', id='丁'), own('己')], chat_date=DAY, new_start=1)
+        self.assertTrue(self.memory.style_update(c, ['更早', '己'])['rejected_start'])
+        self.assertNotIn('更早', self.bodies())
+
+    def test_M4_once_trace_scale_and_busy(self):
+        from sr.integrity import Error, S2_CHECK
+        from unittest.mock import patch
+        for size in range(32):
+            words = [f'独立原创{size}号', f'补充第{size}句', f'其他表达{size}']
+            source = self.save(str(size), list(map(own, words)), new_start=1,
+                               submitted_on='2026-12-12' if size == 0 else DAY)
+            self.memory.style_update(source, words, ops=OP)
+            if size in (1, 31):
+                self.assertTrue(self.memory.voice_style(P)['global'])
+                with closing(Store(self.store.root)) as other:
+                    self.assertEqual(other.reads, 1)
+        db = self.store.db
+        db.execute('DELETE FROM revisions WHERE scope=?', (S2_CHECK,))
+        with closing(Store(self.store.root, read_only=True)) as view:
+            self.assertFalse(view.revision(S2_CHECK))
+        with closing(Store(self.store.root)) as first:
+            self.assertGreater(first.reads, 32)
+            self.assertEqual(first.revision(S2_CHECK), 1)
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            with patch.object(Memory, '_style_samples', side_effect=AssertionError('second S2 scan')):
+                with closing(Store(self.store.root)) as other:
+                    other.db.execute('PRAGMA busy_timeout=1')
+                    with self.assertRaisesRegex(Error, 'busy.*retry'):
+                        with other.write('person:SELF'):
+                            self.fail('writer entered while locked')
+        finally:
+            db.execute('ROLLBACK')
+        db.execute('DELETE FROM revisions WHERE scope=?', (S2_CHECK,))
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            with self.assertRaisesRegex(Error, 'busy.*retry'):
+                Store(self.store.root)
+        finally:
+            db.execute('ROLLBACK')
+        self.assertFalse(self.store.revision(S2_CHECK))
+
+    def test_round5_seeded_five_rules(self):
+        rng = random.Random(8038960)
+        for seed in range(16):
+            ai = rng.choice(['明天一起去看电影', '放学以后去吃火锅', '下班记得去买水果'])
+            cuts = sorted(rng.sample(range(1, len(ai)), rng.randint(1, 4)))
+            pieces = [ai[a:b] for a, b in zip([0]+cuts, cuts+[len(ai)])]
+            advance, remove, early = [rng.choice([True, False]) for _ in range(3)]
+            reference = None
+            for reverse in (False, True):
+                with self.subTest(seed=seed, reverse=reverse):
+                    def check(expected):
+                        # Independent oracle from live inputs, including per-claim readiness.
+                        self.assertCountEqual(self.bodies(), expected)
+                        self.assertFalse(set(self.bodies()) & (set(pieces) | {ai, '禁用私语'}))
+                        voice = self.memory.voice_style(P)
+                        self.assertEqual(voice['samples'], dict(messages=len(set(expected)),
+                                         chats=int('甲' in expected)+int('晴空万里' in expected)))
+                        self.assertEqual(voice['global'], {'length':'短句'} if len(expected) == 5 else {})
+                        return voice['samples'], voice['global'], sorted(self.bodies())
+
+                    prior = list('甲乙丙丁')
+                    a = self.save('A', list(map(own, prior)), submitted_on='2026-12-12', new_start=1)
+                    self.memory.style_update(a, prior, ops=OP)
+                    check(prior)
+                    self.store.configure('global', {'style_learning': False}, 0)
+                    off = self.save('off', [own('甲'), own('禁用私语')], new_start=1)
+                    self.store.configure('global', {'style_learning': True}, 1)
+                    self.memory.style_update(off, ['甲', '禁用私语'])
+                    check(prior)
+                    ref = self.delivered(ai)
+                    hidden = self.save('hidden', [own('不确定位置')], new_start=1)
+                    r = self.memory.style_update(hidden, ['不确定位置'])
+                    self.assertEqual(r['messages'][0]['state'], 'pending')
+                    check(prior)
+                    rows = [own(w, id=str(i)) for i, w in enumerate(pieces)]
+                    crop = self.save('crop', [self.anchor, rows[0]])
+                    if early:
+                        self.memory.style_update(crop, pieces[:1])
+                        check(prior)
+                    if advance:
+                        later = self.memory.suggestion_record(P, ['早点休息'], [], 'daily', 2, 'crop', crop)
+                        if remove:
+                            self.memory.delete_source(ref)
+                        ref = later['source_id']
+                    wide = self.save('wide', [self.anchor, *rows, own('晴空万里')])
+                    expected = prior[:]
+                    for sid in ([wide, crop] if reverse else [crop, wide])*2:
+                        words = pieces + ['晴空万里'] if sid == wide else pieces[:1]
+                        self.memory.style_update(sid, words, ops=OP)
+                        if sid == wide:
+                            expected = prior + ['晴空万里']
+                        check(expected)
+                    self.memory.feedback_record(P, wide, ref, result='unused', sent_reply=pieces[-1], cards=[])
+                    check(expected)
+                    self.memory.delete_source(crop)
+                    check(expected)
+                    self.memory.delete_source(a)
+                    result = check(['晴空万里'])
+                    if reverse:
+                        self.assertEqual(reference, result)
+                    reference = result
+                self.reset_case()
+
+    def test_H3_delivery_clock_and_history_boundaries(self):
+        for boundary in ('gap', 'speaker', 'none', 'undated'):
+            with self.subTest(boundary=boundary):
+                anchor = dict(speaker='对方', text='很久以前发的消息')
+                a = self.save('a', [anchor], submitted_on='2026-12-10')
+                self.memory.suggestion_record(P, ['一起去看电影'], [], 'daily', 1, 'a', a)
+                self.memory._delivery_day = lambda: None if boundary == 'undated' else '2026-12-12'
+                self.memory.suggestion_record(P, ['另外喝杯热茶'], [], 'daily', 1, 'a', a)
+                self.memory._delivery_day = lambda: DAY
+                anchor, _ = self.next_round()
+                rows = list(map(own, '另外喝杯热茶'))
+                if boundary == 'gap':
+                    rows[3]['gap_before'] = True
+                if boundary == 'speaker':
+                    rows.insert(3, dict(speaker='对方', text='继续说'))
+                c = self.save('c', [anchor, *rows, own('热茶加糖'), own('看电影呀')])
+                self.memory.style_update(c, list('另外喝杯热茶') + ['热茶加糖', '看电影呀'])
+                expected = list('另外喝杯热茶') if boundary in ('gap', 'speaker') else []
+                if boundary != 'undated':
+                    expected.append('热茶加糖')
+                self.assertCountEqual(self.bodies(), expected)
+            self.reset_case()
+
+    def test_H5_date_conflicts(self):
+        from sr.integrity import Error
+        a = self.save('a', [label('昨天 20:00'), own('原话')], new_start=1)
+        with self.assertRaisesRegex(Error, 'chat_date'):
+            self.memory.style_update(a, ['原话'], chat_date=DAY)
+        with self.assertRaisesRegex(Error, 'chat_date'):
+            self.save('b', [label('昨天 20:00'), own('原话')], new_start=1, chat_date=DAY)
         self.assertFalse(self.bodies())

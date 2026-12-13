@@ -4,9 +4,8 @@ from datetime import date, timedelta
 import hmac
 import re
 import unicodedata
-from difflib import SequenceMatcher
 
-from .feedback import _normalized_reply, EDITED_THRESHOLD
+from .feedback import _normalized_reply
 from .integrity import Error, STYLE_FIELDS, canonical, text, voice_key
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
@@ -100,23 +99,53 @@ def day_boundary(labels, submitted):
     return start, (last or today).isoformat()
 
 
-def pair_hits(bubbles, gaps, pairs, singles, mac):
-    """Mark both endpoints of every matching adjacent pair in one linear pass."""
+def pair_hits(bubbles, gaps, pairs, singles, mac, items, whole):
+    """Keep the earliest delivery per digest. Later suggestions cannot censor prior originals."""
     hit = set()
     previous = None
+    run = []
+    max_length = max(whole, default=0)
+    budget = 500000
     for i, bubble in enumerate(bubbles):
         if i-1 in gaps or bubble['speaker'] != '我':
             previous = None
+            run.clear()
         if bubble['speaker'] != '我':
             continue
         body = projection(bubble['text'])[0]
-        if len(body) == 1 and mac(body) in singles:
+        cutoff = items[i]['cutoff']
+        if len(body) == 1 and singles.get(mac(body), cutoff+1) <= cutoff:
             hit.add(i)
         for char in body:
-            if previous and mac(previous[0]+char) in pairs:
-                hit.update((previous[1], i))
+            if previous:
+                delivered = pairs.get(mac(previous[0]+char))
+                if delivered is not None:
+                    for endpoint in (previous[1], i):
+                        if delivered <= items[endpoint]['cutoff']:
+                            hit.add(endpoint)
             previous = char, i
-    return hit
+        # Only complete bubble sequences may match an older whole reply.
+        # Bound work even for thousands of tiny bubbles and pre-length records.
+        if not whole or not body or budget < 0:
+            continue
+        run.append((i, body))
+        joined = body
+        for k in range(len(run)-2, -1, -1):
+            start, part = run[k]
+            length = len(part) + len(joined)
+            if 0 not in whole and length > max_length:
+                break
+            budget -= length
+            if budget < 0:
+                break
+            joined = part + joined
+            if length not in whole and 0 not in whole:
+                continue
+            digest = mac(joined)
+            delivery = min(whole.get(size, {}).get(digest, cutoff+1) for size in (0, length))
+            if delivery <= cutoff:
+                hit.update(j for j in range(start, i+1) if delivery <= items[j]['cutoff'])
+    return hit, budget < 0
 
 
 def normalized_words(words):
@@ -228,7 +257,7 @@ def ordered_evidence(versions, mac, anchor, round_number):
             runs = [mac(''.join(parts[i:j])) for i in range(len(parts)) for j in range(i+1, len(parts)+1)]
             records.append(dict(anchor=anchor, round=round_number, version=number, index=index,
                                 pairs=sorted(set(_windows(projection(raw)[0], 2, mac))),
-                                single=len(match_text(raw)) == 1, whole=mac(match_text(raw)), parts=list(map(mac, parts)), runs=runs,
+                                length=len(match_text(raw)), single=len(match_text(raw)) == 1, whole=mac(match_text(raw)), parts=list(map(mac, parts)), runs=runs,
                                 complete=len(chunks) == len(parts)))
         complete = all(r['complete'] for r in records)
         for record in records:
@@ -433,17 +462,9 @@ def decide_origin(item, raw, matcher, off, *, closed, explicit, completion, unre
         if old in ('self', 'edited') and not item.get('mixed'):
             return prior
         return pending
-    if explicit == 'unused':
-        # A statement about one version cannot release a different delivery.
-        if old != 'self' and (not matcher.complete or off.embedded(normalized_words(raw))):
+    if explicit == 'authored':
+        if old != 'self' and off.embedded(normalized_words(raw)):
             return pending
-        if len({v for _, v in matcher.candidates}) > 1:
-            others = [text for text, v in matcher.candidates if v != item.get('unused_version')]
-            for text in others:
-                matcher.budget -= len(text) * len(body)
-                if (matcher.budget < 0 or text in body or body in text or
-                        SequenceMatcher(None, text, body, autojunk=False).ratio() >= EDITED_THRESHOLD):
-                    return pending
         return 'self', None, raw
     if item.get('mixed'):
         return pending
