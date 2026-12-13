@@ -391,8 +391,14 @@ class Memory:
         day = metadata.get('day')
         screen = dict(items=items, anchor=anchor, uncertain=bool(anchors and not anchor),
                       day=day, submitted=metadata.get('submitted_on'), cutoff=last_round or 0)
-        for item in items:
-            item.update(day=day, cutoff=screen['cutoff'])
+        timeline = {}
+        if metadata.get('labels'):
+            if not day_boundary(metadata['labels'], metadata['submitted_on'], timeline)[1]:
+                timeline.clear()
+        current_day = next(iter(timeline.values()), day)
+        for i, item in enumerate(items):
+            current_day = timeline.get(i, current_day)
+            item.update(day=current_day, cutoff=screen['cutoff'])
         candidates = [set() for _ in items]
         bound = {}
         stable = {x['stable'] for x in items if x['stable']}
@@ -402,6 +408,8 @@ class Memory:
         prior = {}
         known_gaps = set()
         for old_token, old in screens.related(tokens, anchor):
+            if not old.get('day') and old_token != anchor:
+                continue
             if not any(x['stable'] in stable or x['body'] in (missing if x['stable'] else bodies)
                        for x in old['items']):
                 continue
@@ -465,8 +473,7 @@ class Memory:
             screen['rejected_start'] = True
         screen.update(day=day, floor=floor, start=start if day else None,
                       dated=bool(metadata.get('labels') or metadata.get('chat_date')))
-        if boundary:
-            items[boundary-1]['gap_after'] = True
+        self._date_breaks(screen, boundary)
         screen['gaps'] = []
         for left, right in zip(items, items[1:]):
             pair = (left['key'], right['key'])
@@ -481,6 +488,17 @@ class Memory:
         return screen
 
     @staticmethod
+    def _date_breaks(screen, boundary):
+        # Every matcher (including pending continuations and prefix lookup)
+        # consumes the same edges. Preserve physical gaps on date confirmation.
+        items = screen['items']
+        if boundary:
+            items[boundary-1]['gap_after'] = True
+        for left, right in zip(items, items[1:]):
+            if left.get('day') and right.get('day') and left['day'] != right['day']:
+                left['gap_after'] = True
+
+    @staticmethod
     def _reply_prefix(db, owner, screens, anchor, first, mac):
         """Walk only unambiguous adjacent predecessors in overlapping live crops."""
         if not anchor or first.get('candidate', first.get('reply')) != anchor:
@@ -488,6 +506,8 @@ class Memory:
         previous = {}
         related = dict(screens.related((), anchor))
         for screen in related.values():
+            if not screen.get('day'):
+                continue
             for left, right in zip(screen['items'], screen['items'][1:]):
                 if right.get('candidate', right.get('reply')) == anchor:
                     previous.setdefault(right['key'], set()).add(
@@ -539,11 +559,6 @@ class Memory:
             matcher = matchers.get(event)
             if not matcher:
                 continue
-            # A former partial hit can become a historical continuation
-            # after an intervening delivery. Keep the original E3 checks.
-            history = (replay and item['state'] == 'ai-inferred' and i+1 < len(items)
-                       and item.get('day') != items[i+1].get('day')
-                       and any(match_text(bubbles[i]['text']) in raw for raw, _ in matcher.candidates))
             if item.get('state') != 'pending' and not replay:
                 continue
             if item.get('mixed_tail') and not replay:
@@ -555,7 +570,7 @@ class Memory:
                 if (bubbles[j]['speaker'] != '我' or items[j].get('ambiguous')
                         or (j > i and items[j-1].get('gap_after'))):
                     break
-                if replay and not history and items[j].get('candidate') != event:
+                if replay and items[j].get('candidate') != event:
                     break
                 joined += match_text(bubbles[j]['text'])
                 if j == i and not prefix:
@@ -571,7 +586,7 @@ class Memory:
                     break
                 # Keep an incomplete continuation tied to the same event, even
                 # when another suggestion is delivered before the next crop.
-                if replay and not history:
+                if replay:
                     continue
                 continuation = match_text(bubbles[j]['text'])
                 left = joined[:-len(continuation)]
@@ -593,7 +608,21 @@ class Memory:
         mac = scoped_mac(db, owner)
         token = mac('chat/' + source)
         screen = screens.get(token)
+        if not screen.get('day'):
+            if feedback:
+                # Keep individually attested keys through multiple replies
+                # without changing any origin until the calendar is resolved.
+                if feedback.get('authored'):
+                    key, = feedback['keys']
+                    keys = screen.setdefault('deferred_authorship', [])
+                    if key not in keys:
+                        keys.append(key)
+                screen['feedback'] = feedback
+                db.execute("UPDATE sources SET content=? WHERE person_id=? AND kind='style-origin' AND digest=?",
+                           (canonical(screen), owner, token))
+            return {}, bool(feedback)
         items, anchor = screen['items'], screen['anchor']
+        self._date_breaks(screen, screen.get('boundary'))
         off, legacy = LegacyExclusions(mac), LegacyExclusions(mac)
         pending = {item.get('candidate', item.get('reply')) for item in items
                    if item.get('state') == 'pending' or 'candidate' in item}
@@ -636,6 +665,11 @@ class Memory:
         past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in sorted(pending)}
         matcher = ReplyMatcher(records, originals, mac)
         matchers = {**past, anchor: matcher}
+        # C1: a known historical fragment still excludes a recognizable
+        # suffix on its own. Never join across days or revoke an old sample
+        # from this conservative check.
+        tails = {raw[-3:] for event, prior in past.items() if event
+                 for raw, _ in prior.candidates if len(raw) > 3}
         completions, predecessors = self._complete_pending(db, owner, screens, items, bubbles, mac, matchers)
         edge = screen['edge']
         start = edge + 1 if edge is not None else 0
@@ -646,7 +680,7 @@ class Memory:
         if screen.get('boundary'):
             gaps.add(screen['boundary']-1-offset)
         hits = {i+offset: hit for i, hit in matcher.sequence(sequence, gaps).items()}
-        pairs, singles, whole = {}, {}, {}
+        pairs, singles, whole, dated = {}, {}, {}, {}
 
         def remember(index, digest, number):
             index[digest] = min(number, index.get(digest, number))
@@ -665,15 +699,19 @@ class Memory:
             if number > screen['cutoff']:
                 continue
             remember(whole.setdefault(record.get('length', 0), {}), record['whole'], number)
-            if (record['anchor'] == anchor or not record.get('day') or record['day'] == screen['day']):
-                for digest in record.get('pairs', ()):
-                    remember(pairs, digest, number)
-                if record.get('single'):
-                    remember(singles, record['whole'], number)
+            # Only the immediate suggestion and undated deliveries apply
+            # to every day. An overlap retains its own comparison date.
+            local_pairs, local_singles = pairs, singles
+            if record['anchor'] != anchor and record.get('day'):
+                local_pairs, local_singles = dated.setdefault(record['day'], ({}, {}))
+            for digest in record.get('pairs', ()):
+                remember(local_pairs, digest, number)
+            if record.get('single'):
+                remember(local_singles, record['whole'], number)
         breaks = {i for i, it in enumerate(items) if it.get('gap_after')}
         if screen.get('boundary'):
             breaks.add(screen['boundary']-1)
-        r1, exhausted = pair_hits(bubbles, breaks, pairs, singles, mac, items, whole)
+        r1, exhausted = pair_hits(bubbles, breaks, pairs, singles, mac, items, whole, dated)
         # Unordered legacy windows can only establish uncertainty (R14).
         legacy_hits = set()
         if legacy.archived:
@@ -689,6 +727,7 @@ class Memory:
                              if i >= 0 and not width and items[i]['key'] not in explicit_keys)
         if feedback:
             screen['feedback'] = feedback
+        deferred = set(screen.pop('deferred_authorship', ()))
         results = {}
         homes = {screens.locate(token, i).storage for i in range(len(items))} - {token}
         screens.sources[token] = source
@@ -705,9 +744,11 @@ class Memory:
             body = match_text(raw)
             old = item.get('state')
             event = item.get('candidate', item.get('reply', anchor))
+            if item['key'] in deferred and event == anchor:
+                item['explicit'] = 'authored'
             if (item['key'] in evidence.get('keys', ()) and evidence['source'] == 'explicit'
                     and (event == anchor or evidence['result'] == 'verbatim')):
-                if evidence.get('authored'):
+                if evidence.get('authored') and len(evidence['keys']) == 1:
                     item['explicit'] = 'authored'
                 elif evidence['result'] != 'unused':
                     item['explicit'] = evidence['result']
@@ -740,6 +781,9 @@ class Memory:
                 state, value = 'pending', ''
             if state == 'ai-inferred' and prior_self and i not in r1 and not item.get('explicit'):
                 state, value = 'self', raw
+            if (state == 'self' and not trusted and old in (None, 'pending') and tails
+                    and any(body[j:j+3] in tails for j in range(len(body)-2))):
+                state = 'pending'
             if state == 'self' and not trusted and (i in legacy_hits or (exhausted and not old)):
                 state = 'pending'
             if state != 'self':
@@ -1282,9 +1326,10 @@ class Memory:
                             any(it.get('requested') for it in screen['items']) or
                             any(s['chat_source_id'] == chat_source_id for s in samples.values())):
                         raise Error('chat_date conflicts with existing evidence')
+                    replace_day = not screen.get('dated') or not screen.get('day')
                     screen.update(day=day, dated=True)
                     for it in screen['items']:
-                        if not it.get('aligned'):
+                        if replace_day and not it.get('aligned'):
                             it['day'] = day
                 if screen.get('day') and screen.get('start') is None:
                     floor = screen.get('floor', screen.get('boundary') or 0)
@@ -1367,6 +1412,8 @@ class Memory:
     def _feedback_origins(self, db, owner, source, sent_reply, sent_lines, result, explicit, version, authored):
         chat = db.execute('SELECT content,digest FROM sources WHERE id=?', (source,)).fetchone()
         if not chat['digest'].startswith('bubbles:'):
+            if authored:
+                raise Error('authorship requires one structured message')
             if sent_lines is not None:
                 raise Error('sent_lines requires structured bubbles')
             return False
@@ -1375,6 +1422,8 @@ class Memory:
         screens = self._origins(db, owner)
         token = scoped_mac(db, owner)('chat/' + source)
         if token not in screens.raw or 'submitted_on' not in transcript:
+            if authored:
+                raise Error('authorship requires a current message instance')
             return False
         screen = screens.get(token)
         matches = feedback_positions(bubbles, sent_reply, sent_lines)
@@ -1392,19 +1441,22 @@ class Memory:
             protected = {screens.sample_key(mac, sample, m) for sample in self._style_samples(db).values()
                          if sample['person_id'] == owner for m in sample['messages'] if m.get('day')}
             uncertain = [key for key in uncertain if key not in protected]
-        if authored and not keys:
+        if authored and (len(keys) != 1 or items[matches[0][0]-1].get('ambiguous')):
             raise Error('authorship requires a uniquely located sent reply')
         evidence = dict(authored=authored, source='explicit' if explicit else 'auto', result=result, keys=keys,
                         unresolved=uncertain, version=version)
         prior = screen.get('feedback')
         if prior and prior['source'] == 'explicit' and (not explicit or prior['keys']):
-            if explicit and keys and prior['keys'] != keys:
+            separate = authored and prior['result'] == 'unused' and prior['keys'] != keys
+            if explicit and keys and prior['keys'] != keys and not separate:
                 raise Error('feedback already identifies a different instance')
-            if not (authored and not prior.get('authored') and prior['result'] == 'unused'):
+            if not separate and not (authored and not prior.get('authored') and prior['result'] == 'unused'):
                 return False
         if prior == evidence:
             return False
         results, changed = self._classify_screen(db, owner, source, bubbles, screens, evidence)
+        if not results:
+            return changed
         corrected, _, _, _ = self._write_samples(db, owner, self._style_samples(db), source, results, screens)
         if corrected:
             self.s.advance_revision('person:SELF')
@@ -1445,6 +1497,9 @@ class Memory:
                         sent_lines=None, authored=False):
         if type(authored) is not bool or (authored and (result != 'unused' or not sent_reply)):
             raise Error('authored requires explicit unused feedback and sent_reply')
+        if authored and ((isinstance(sent_reply, list) and len(sent_reply) != 1)
+                         or (sent_lines is not None and (not isinstance(sent_lines, list) or len(sent_lines) != 1))):
+            raise Error('authorship requires exactly one message')
         explicit = result is not None
         person_id(identifier)
         if result is not None and (not isinstance(result, str) or result not in RESULTS):
@@ -1836,7 +1891,7 @@ class Memory:
                     screen = self._remember_screen(db, identifier, source_id, bubbles, screens, json.loads(content))
                     results, _ = self._classify_screen(db, identifier, source_id, bubbles, screens)
                     token = scoped_mac(db, identifier)('chat/' + source_id)
-                    if any(item.get('home') != token for item in screen['items']):
+                    if results and any(item.get('home') != token for item in screen['items']):
                         corrected, _, _, _ = self._write_samples(
                             db, identifier, self._style_samples(db), source_id, results, screens)
                         if corrected:

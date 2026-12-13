@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode=True
-from sr.integrity import Store, StorageBinding, STYLE_DEFAULTS, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
+from sr.integrity import check_busy, StorageBusy, Store, StorageBinding, STYLE_DEFAULTS, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
 from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
@@ -157,6 +157,8 @@ def matches_card_alias(identifier, alias, data, binding):
         with closing(Store(directory, read_only=True)) as store:
             return Memory(store).matches_card_alias(identifier, alias)
     except (Error, OSError, sqlite3.DatabaseError) as exc:
+        if isinstance(exc, sqlite3.DatabaseError):
+            check_busy(exc)
         raise CardCheckError('alias_unverifiable',
                              'Private storage is unavailable. Continue without merging the pasted card.') from exc
 
@@ -190,6 +192,8 @@ def main():
                 directory=args.data if args.data else StorageBinding(args.binding).directory()
                 if args.command=='init' and not args.data:raise Error('new storage initialization requires an explicit authorized directory')
                 store=Store(directory,create=args.command=='init')
+            except StorageBusy:
+                raise
             except Error:
                 if args.command=='context':print(canonical({'status':'degraded','result':degraded_context()}));return 0
                 raise
@@ -217,7 +221,13 @@ def main():
         print(canonical({'status':'failed','error':'style_learning_disabled','message':str(exc)}));return 1
     except Error as exc:
         print(canonical({'status':'failed','error':'operation_failed','message':str(exc)}));return 1
-    except (OSError,ValueError,TypeError,KeyError,sqlite3.DatabaseError,zipfile.BadZipFile):
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.DatabaseError,zipfile.BadZipFile) as exc:
+        if isinstance(exc, sqlite3.DatabaseError):
+            try:
+                check_busy(exc)
+            except StorageBusy as busy:
+                print(canonical({'status':'failed','error':'operation_failed','message':str(busy)}))
+                return 1
         print(canonical({'status':'failed','error':'invalid_input_or_storage','message':'operation failed; no success is asserted; inspect the request or restore a verified private export'}));return 1
     finally:
         if store:store.close()

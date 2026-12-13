@@ -1,9 +1,10 @@
 """Runtime Engine: bounded, indexed context; the host model generates the reply."""
 import json
 import re
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from . import __version__
-from .integrity import Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
+from .integrity import check_busy, Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
 from .memory import DIMENSIONS, UNCLASSIFIED, STYLE_DIMENSIONS, Memory, claim_dimension, claim_label
 from .knowledge import Knowledge, TOPICS
 from .voice import describe_switches
@@ -25,8 +26,10 @@ class Runtime:
                 result = self.overflow_context()
             self.s.db.execute('COMMIT')
             return result
-        except Exception:
+        except Exception as exc:
             if self.s.db.in_transaction:self.s.db.execute('ROLLBACK')
+            if isinstance(exc, sqlite3.DatabaseError):
+                check_busy(exc)
             raise
 
     @staticmethod

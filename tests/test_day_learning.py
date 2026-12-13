@@ -301,6 +301,16 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
                         r = m.style_update(ids[g], list('甲乙丙丁戊'), new_start=1, chat_date=DAY, ops=OP)
                         self.assertEqual(r['status'], 'legacy_transcript_not_sampled')
                         self.assertEqual(r['samples'], dict(messages=0, chats=0))
+                    # Retrying a single line, even with a different or missing
+                    # date, cannot upgrade old evidence or repeat migration.
+                    from sr.integrity import S2_CHECK
+                    with closing(Store(root)) as reopened:
+                        self.assertEqual(reopened.revision(S2_CHECK), 1)
+                        for g in ('ab' if reverse else 'ba'):
+                            receipt = Memory(reopened).style_update(
+                                ids[g], ['甲'], chat_date=None if same else '2026-12-12')
+                            self.assertEqual(receipt['status'], 'legacy_transcript_not_sampled')
+                            self.assertEqual(receipt['samples'], dict(messages=0, chats=0))
                     result = Runtime(store).context(P)['voice_style']
                     self.assertEqual(result['samples'], dict(messages=0, chats=0))
                     self.assertFalse(result['global'])
@@ -472,6 +482,226 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
             db.execute('ROLLBACK')
         self.assertFalse(self.store.revision(S2_CHECK))
 
+    def test_round6_H1_sol_threshold(self):
+        prior = dict.fromkeys('甲乙丙丁', '2026-12-12')
+        base = self.save('prior', list(map(own, prior)), submitted_on='2026-12-12', new_start=1)
+        self.memory.style_update(base, list(prior), ops=OP)
+        ref = self.delivered('一起去看电影')
+        words = ['一起去看电影', '一起去呀']
+        sid = self.save('sent', [self.anchor, *map(own, words)])
+        self.memory.style_update(sid, words, ops=OP)
+        self._check_days(prior)
+        with self.assertRaises(old.Error):
+            self.memory.feedback_record(P, sid, ref, result='unused', authored=True, sent_reply=words, cards=[])
+        self._check_days(prior)
+        self.memory.style_update(sid, words, ops=OP)
+        self._check_days(prior)
+
+    def test_round6_H1_single_instance(self):
+        for words, gap, lines in [
+                (['今晚去看电影', '今晚去看电影'], False, None),
+                (['今晚去看电影呀', '请看电影吧'], False, [2, 3]),
+                (['今晚去看电影', '请看电影吧'], True, [2, 3]),
+                (['今晚去看电影', '今晚去看电影'], False, [2, 3])]:
+            with self.subTest(words=words, gap=gap, lines=lines):
+                ref = self.delivered('今晚去看电影')
+                sid = self.save('s', [self.anchor, own(words[0], id='a'),
+                                      own(words[1], id='b', gap_before=gap)])
+                self.memory.style_update(sid, words)
+                def confirm(reply, positions):
+                    return self.memory.feedback_record(P, sid, ref, sent_reply=reply, sent_lines=positions,
+                                                       result='unused', authored=True, cards=[])
+                before = list(self.store.db.iterdump())
+                with self.assertRaises(old.Error):
+                    confirm(words, lines)
+                self.assertEqual(list(self.store.db.iterdump()), before)
+                with self.assertRaises(old.Error):
+                    confirm(words[0], [2, 3])
+                if words[0] == words[1]:
+                    with self.assertRaises(old.Error):
+                        confirm(words[0], None)
+                self.assertEqual(self.bodies(), [])
+                if words[0] != words[1] and not gap:
+                    for line in (3, 3, 2):
+                        confirm(words[line-2], [line])
+                        self.assertCountEqual(self.bodies(), words[line-2:])
+            self.reset_case()
+
+    def _check_days(self, expected):
+        voice = self.memory.voice_style(P)
+        self.assertCountEqual(self.bodies(), expected.keys())
+        self.assertEqual(voice['samples'], dict(messages=len(expected), chats=len(set(expected.values()))))
+        active = len(expected) >= 5 and len(set(expected.values())) >= 2
+        self.assertEqual(voice['global'], {'length': '短句'} if active else {})
+        self.assertEqual([r['status'] for r in self.memory._style_claims(self.store.db)],
+                         ['active' if active else 'pending'] if expected else [])
+
+    def _dated_crop(self, mode, same, gap=False, reverse=False):
+        yesterday = '2026-12-12'
+        prior = dict.fromkeys('甲乙丙丁', '2026-12-11')
+        base = self.save('prior', list(map(own, prior)), submitted_on='2026-12-11', new_start=1)
+        self.memory.style_update(base, list(prior), ops=OP)
+        self._check_days(prior)
+        self.memory._delivery_day = lambda: yesterday
+        self.anchor = dict(speaker='对方', text='今晚忙不忙呀')
+        a = self.save('base', [self.anchor], submitted_on=yesterday)
+        ref = self.memory.suggestion_record(P, ['今晚去看电影'], [], 'daily', 1, 'base', a)['source_id']
+        left, right = own('请看', id='x'), own('电台', id='y', gap_before=gap)
+        crop = self.save('crop', [self.anchor, left], submitted_on=yesterday)
+        self.memory.style_update(crop, ['请看'], ops=OP)
+        before = dict(prior, 请看=yesterday)
+        self._check_days(before)
+        day = yesterday if same else DAY
+        rows = [self.anchor, left, right]
+        if mode == 'labels':
+            rows = [label(yesterday), self.anchor, left, label(day), right]
+        options = {'date': dict(chat_date=day), 'submission': dict(submitted_on=day)}
+        wide = self.save('wide', rows, **options.get(mode, {}))
+        after_save = prior if same and not gap else before
+        self._check_days(before if mode == 'ask' else after_save)
+        if mode == 'ask':
+            for ask in (True, False):
+                r = self.memory.style_update(wide, ['电台'], ops=OP)
+                self.assertEqual(r['status'], 'unknown_start')
+                self.assertEqual('question' in r, ask)
+                self._check_days(before)
+            self.memory.feedback_record(P, wide, ref, result='unused', sent_reply='电台', cards=[])
+            self._check_days(before)
+            self.memory.style_update(crop, ['请看'], ops=OP)
+            self._check_days(before)
+        final = prior if same and not gap else dict(before, 电台=day)
+        self.memory.style_update(wide, ['电台'], ops=OP, **({'chat_date': day} if mode == 'ask' else {}))
+        self._check_days(final)
+        for sid in ([wide, crop] if reverse else [crop, wide]):
+            self.memory.style_update(sid, ['电台'] if sid == wide else ['请看'], ops=OP)
+            self._check_days(final)
+        self.memory.delete_source(wide)
+        self._check_days(after_save)
+        self.memory.delete_source(crop)
+        self._check_days(prior)
+
+    def test_round6_H2_six_crops(self):
+        for mode, same in itertools.product(('labels', 'date', 'ask'), (False, True)):
+            with self.subTest(mode=mode, same=same):
+                self._dated_crop(mode, same)
+            self.reset_case()
+
+    def test_round6_H2_submission_gap_and_reopen(self):
+        for mode, same, gap in [('submission', True, False), ('submission', True, True),
+                                ('labels', False, True), ('date', True, True), ('ask', False, True)]:
+            with self.subTest(mode=mode, same=same, gap=gap):
+                self._dated_crop(mode, same, gap, reverse=True)
+                with closing(Store(self.store.root)) as reopened:
+                    voice = Runtime(reopened).context(P)['voice_style']
+                    self.assertEqual(voice['samples'], dict(messages=4, chats=1))
+                    self.assertFalse(voice['global'])
+            self.reset_case()
+
+    def test_round6_M1_cli_context_contention(self):
+        db = self.store.db
+        for lock in ('IMMEDIATE', 'EXCLUSIVE'):
+            with self.subTest(lock=lock):
+                before = list(db.iterdump())
+                db.execute('BEGIN ' + lock)
+                try:
+                    result = old.VoiceLearningTests.command(self, 'context', dict(identifier=P), code=1)
+                    self.assertRegex(result['message'], 'busy.*retry')
+                    self.assertNotRegex(json.dumps(result), 'restore|corrupt')
+                finally:
+                    db.execute('ROLLBACK')
+                self.assertEqual(before, list(db.iterdump()))
+                result = old.VoiceLearningTests.command(self, 'context', dict(identifier=P))
+                self.assertEqual(result['status'], 'succeeded')
+
+    def test_round6_import_and_deferred_confirmations(self):
+        from sr.voice import import_bubbles
+        for fmt in ('txt', 'json'):
+            with self.subTest(fmt=fmt):
+                ref = self.delivered('今晚去看电影')
+                words = ['今晚去看电影呀', '请看电影吧']
+                data = ('对方：今晚忙不忙呀\n我：今晚去看电影呀\n我：请看电影吧' if fmt == 'txt'
+                        else json.dumps([self.anchor, *map(own, words)]))
+                sid = self.save('late', import_bubbles(data, fmt), submitted_on='2026-12-14')
+                for word in words:
+                    self.memory.feedback_record(P, sid, ref, result='unused', authored=True, sent_reply=word, cards=[])
+                    self._check_days({})
+                self.assertEqual(self.memory.style_update(sid, words)['status'], 'unknown_start')
+                self._check_days({})
+                self.memory.style_update(sid, words, chat_date=DAY)
+                self.assertCountEqual(self.bodies(), words)
+                self.memory.delete_source(sid)
+                self._check_days({})
+            self.reset_case()
+
+    def test_round6_M1_cache_commit_rollback(self):
+        # A reader allows BEGIN IMMEDIATE and cache population, but blocks COMMIT.
+        db = self.store.db
+        db.execute('PRAGMA busy_timeout=1')
+        before = list(db.iterdump())
+        with closing(Store(self.store.root, read_only=True)) as reader:
+            reader.db.execute('BEGIN')
+            reader.db.execute('SELECT * FROM cache').fetchall()
+            with self.assertRaisesRegex(old.Error, 'busy.*retry'):
+                Runtime(self.store).context(P)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(before, list(db.iterdump()))
+        Runtime(self.store).context(P)
+        self.assertTrue(db.execute('SELECT count(*) FROM cache').fetchone()[0])
+
+    def test_round6_M1_cli_busy_routes(self):
+        import io
+        import sqlite3
+        import social_reply
+        from unittest.mock import patch
+        commands = """init context user-status storage-backup person-add aliases-set person-resolve
+            profile-get profile-update profile-card suggestion-record feedback-record style-update
+            style-reset claim-upsert source-add source-get memory-list source-delete person-delete
+            config-get config-set config-reset export core-propose core-adopt core-rollback
+            extension-propose extension-transition extension-rollback extension-delete extension-list
+            core-get migrate health""".split()
+        requests = {name: {} for name in commands}
+        requests['storage-bind'] = dict(directory=str(self.store.root), expected=0, confirmed=True)
+        requests['card-check'] = dict(identifier=P, content=self.memory.profile_card(P).replace(P, '小林'))
+        requests.update({'restore': {}, 'storage-recover': {}})
+        for command, request in requests.items():
+            with self.subTest(command=command):
+                target = {'restore': 'social_reply.restore', 'storage-recover': 'social_reply.recover_bundle'
+                          }.get(command, 'sqlite3.connect')
+                with patch(target, side_effect=sqlite3.OperationalError('database table is locked')), \
+                     patch.object(sys, 'argv', ['sr', '--data', str(self.store.root), command]), \
+                     patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), \
+                     patch.object(sys, 'stdout', io.StringIO()) as output:
+                    self.assertEqual(social_reply.main(), 1)
+                    result = json.loads(output.getvalue())
+                self.assertRegex(result['message'], 'busy.*retry')
+                self.assertNotRegex(json.dumps(result), 'restore|corrupt')
+
+    def _generated_authorship(self, day, batch, gap, reverse):
+        ref = self.delivered('明天一起去看电影')
+        words = ['明天一起去看电影', '明天一起散步呀']
+        if reverse:
+            words.reverse()
+        sid = self.save('sent', [self.anchor, own(words[0]), own(words[1], gap_before=gap)],
+                        submitted_on=day, chat_date=day)
+        self._check_days({})
+        self.memory.style_update(sid, words)
+        self._check_days({})
+        for _ in range(2):
+            if batch:
+                with self.assertRaises(old.Error):
+                    self.memory.feedback_record(P, sid, ref, sent_reply=words, cards=[],
+                                                result='unused', authored=True)
+                self._check_days({})
+            else:
+                self.memory.feedback_record(P, sid, ref, sent_reply='明天一起散步呀', cards=[],
+                                            result='unused', authored=True)
+                self.assertEqual(self.bodies(), ['明天一起散步呀'])
+                voice = self.memory.voice_style(P)
+                self.assertEqual(voice['samples'], dict(messages=1, chats=1))
+                self.assertFalse(voice['global'])
+        self.memory.delete_source(sid)
+        self._check_days({})
+
     def test_round5_seeded_five_rules(self):
         rng = random.Random(8038960)
         for seed in range(16):
@@ -534,6 +764,17 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
                         self.assertEqual(reference, result)
                     reference = result
                 self.reset_case()
+
+        # Continue the same seeded stream without changing any of the original draws.
+        variants = list(itertools.product((False, True), repeat=4))
+        rng.shuffle(variants)
+        for same, gap, reverse, batch in variants:
+            with self.subTest(same=same, gap=gap, reverse=reverse, batch=batch):
+                self._dated_crop('ask' if not batch else rng.choice(['date', 'labels']), same, gap, reverse)
+            self.reset_case()
+            with self.subTest(authored_batch=batch, same=same, gap=gap, reverse=reverse):
+                self._generated_authorship(DAY if same else '2026-12-14', batch, gap, reverse)
+            self.reset_case()
 
     def test_H3_delivery_clock_and_history_boundaries(self):
         for boundary in ('gap', 'speaker', 'none', 'undated'):

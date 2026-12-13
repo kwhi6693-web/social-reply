@@ -57,7 +57,7 @@ def iso_day(value):
         raise Error('expected an ISO calendar date') from None
 
 
-def day_boundary(labels, submitted):
+def day_boundary(labels, submitted, timeline=None):
     """Last date transition in transcript order. Clock-only labels denote today."""
     today = date.fromisoformat(submitted)
     last = clock = start = None
@@ -95,11 +95,13 @@ def day_boundary(labels, submitted):
             if value:
                 return None, None
             start = line
+        if timeline is not None:
+            timeline[line] = day.isoformat()
         last, clock = day, current
     return start, (last or today).isoformat()
 
 
-def pair_hits(bubbles, gaps, pairs, singles, mac, items, whole):
+def pair_hits(bubbles, gaps, pairs, singles, mac, items, whole, dated=None):
     """Keep the earliest delivery per digest. Later suggestions cannot censor prior originals."""
     hit = set()
     previous = None
@@ -114,11 +116,16 @@ def pair_hits(bubbles, gaps, pairs, singles, mac, items, whole):
             continue
         body = projection(bubble['text'])[0]
         cutoff = items[i]['cutoff']
-        if len(body) == 1 and singles.get(mac(body), cutoff+1) <= cutoff:
+        local_pairs, local_singles = dated.get(items[i].get('day'), ({}, {})) if dated else ({}, {})
+        if len(body) == 1 and min(singles.get(mac(body), cutoff+1),
+                                  local_singles.get(mac(body), cutoff+1)) <= cutoff:
             hit.add(i)
         for char in body:
             if previous:
-                delivered = pairs.get(mac(previous[0]+char))
+                digest = mac(previous[0]+char)
+                delivered = pairs.get(digest)
+                if digest in local_pairs:
+                    delivered = min(delivered, local_pairs[digest]) if delivered is not None else local_pairs[digest]
                 if delivered is not None:
                     for endpoint in (previous[1], i):
                         if delivered <= items[endpoint]['cutoff']:

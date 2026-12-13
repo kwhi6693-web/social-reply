@@ -511,7 +511,11 @@ class Store:
         os.close(handle)
         try:
             with contextlib.closing(sqlite3.connect(temporary)) as copy:
-                self.db.backup(copy)
+                # sqlite3.backup otherwise retries BUSY/LOCKED indefinitely.
+                def progress(status, remaining, total):
+                    if status & 255 in (5, 6):
+                        raise StorageBusy('storage is busy; retry after the other transaction finishes')
+                self.db.backup(copy, progress=progress)
                 voice_key(copy)
                 copy.execute('PRAGMA secure_delete=ON')
                 with copy:
