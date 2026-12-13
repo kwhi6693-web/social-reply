@@ -305,11 +305,15 @@ def validate_configuration(data, *, scope=None):
 S2_CHECK = 'migration:style-s2-v1'
 
 
+class StorageBusy(Error, sqlite3.OperationalError):
+    """Expose a retryable CLI error while retaining SQLite caller compatibility."""
+
+
 def check_busy(exc):
     # Python 3.10 lacks sqlite_errorcode.
     if (getattr(exc, 'sqlite_errorcode', 0) & 255 in (5, 6)
             or 'locked' in str(exc).lower() or 'busy' in str(exc).lower()):
-        raise Error('storage is busy; retry after the other transaction finishes') from exc
+        raise StorageBusy('storage is busy; retry after the other transaction finishes') from exc
 
 
 class Store:
