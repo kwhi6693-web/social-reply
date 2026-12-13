@@ -179,6 +179,26 @@ class OriginScreens:
         self.sources = {}  # keyed chat digest -> live source ID, never persisted
         self.transitions = set()
         self.lines = {}
+        # Before instance proofs, located edits lived only on the feedback
+        # crop. Recover them even if the next operation opens a different crop.
+        for token, raw in self.raw.items():
+            if '"result":"edited"' in raw:
+                screen = self.get(token)
+                self.bind_edits(screen, screen.get('feedback', {}))
+
+    def bind_edits(self, screen, evidence):
+        homes = set()
+        if evidence.get('result') != 'edited':
+            return homes
+        keys = set(evidence.get('keys', ()))
+        for item in screen['items']:
+            if item['key'] not in keys or item.get('ambiguous'):
+                continue
+            origin = self.instance(item)
+            if origin.get('explicit') != 'authored':
+                origin.setdefault('exclusion', {'reason': 'edited'})
+                homes.add(item['home'])
+        return homes
 
     def get(self, key, default=None):
         if key not in self.raw:
@@ -201,19 +221,35 @@ class OriginScreens:
         line = self._line(home, item['key'])
         return self.get(home)['items'][line] if line is not None else item
 
-    def reconcile(self, item, state, trusted):
-        # A partial view may lack the original match. Keep the proof independent
-        # of the displayed classification (which can temporarily be pending).
+    def admission_state(self, item, state=None):
+        """Check the home instance even when restoring or moving an existing row."""
         origin = self.instance(item)
-        if trusted or state in ('ai-confirmed', 'off'):
-            origin.pop('exclusion', None)
-        elif state == 'ai-inferred' or origin.get('state') == 'ai-inferred':
-            origin['exclusion'] = {'reason': 'ai-inferred'}
-        if state in ('pending', 'self') and origin.get('exclusion'):
-            if origin['exclusion']['reason'] == 'ai-inferred' and not item.get('explicit'):
+        if origin.get('state') in ('ai-confirmed', 'off'):
+            return origin['state']
+        if state is None:
+            # Persistence must re-read the reconciled state, never trust a
+            # replacement payload or a crop's local projection.
+            state = origin.get('state', 'pending')
+        if state not in ('self', 'pending'):
+            return state
+        proof = origin.get('exclusion')
+        if proof:
+            if proof['reason'] == 'ai-inferred' and not item.get('explicit'):
                 return 'ai-inferred'
             return 'pending'
         return state
+
+    def reconcile(self, item, state, trusted, reason):
+        origin = self.instance(item)
+        if trusted and origin.get('state') not in ('off', 'ai-confirmed'):
+            # Only a verified, individually located authored reply can release
+            # a proof. Terminal states still veto admission below.
+            origin.pop('exclusion', None)
+        elif state == 'ai-inferred' or origin.get('state') == 'ai-inferred':
+            origin['exclusion'] = {'reason': 'ai-inferred'}
+        elif reason and not item.get('ambiguous'):
+            origin.setdefault('exclusion', {'reason': reason})
+        return self.admission_state(item, state)
 
     def locate(self, token, line):
         """Resolve a local line via its own screenshot, never the retry's line number."""
@@ -637,7 +673,7 @@ class Memory:
         return resolved, predecessors
 
     @staticmethod
-    def _remember_remainders(screens, screen, bubbles, past):
+    def _remember_remainders(screens, screen, bubbles, past, records, mac):
         """C1 checks only the remaining text of the identified older delivery."""
         homes = set()
         if not past:
@@ -647,21 +683,31 @@ class Memory:
         for i, (left, right) in enumerate(zip(items, items[1:])):
             event = left.get('candidate', left.get('reply'))
             if (event not in past or not left.get('aligned') or left.get('ambiguous')
-                    or left.get('state') not in ('pending', 'ai-inferred')
+                    or left.get('state') not in ('pending', 'ai-inferred', 'ai-confirmed')
                     or right.get('ambiguous') or (left['key'], right['key']) in gaps
                     or bubbles[i]['speaker'] != '我' or bubbles[i+1]['speaker'] != '我'):
                 continue
             prefix = match_text(bubbles[i]['text'])
             body = match_text(bubbles[i+1]['text'])
-            for text, version in past[event].candidates:
-                if (prefix and len(prefix) < len(text) and text.startswith(prefix)
-                        and body.startswith(text[len(prefix):])):
-                    # Keyed references only. Losing the text or the neighbouring
-                    # crop cannot constitute new evidence of authorship.
-                    screens.instance(right).setdefault('exclusion', dict(
-                        reason='remainder', prefix=left['key'], event=event, version=version))
-                    homes.add(right['home'])
+            if not prefix or not body:
+                continue
+            # Compare a whole delivery, never a run, pair or isolated suffix.
+            # The stored length fixes the exact cut even after text deletion.
+            version = None
+            for record in records[event]:
+                need = record.get('length', 0) - len(prefix)
+                if 0 < need <= len(body) and mac(prefix + body[:need]) == record['whole']:
+                    version = record['version']
                     break
+            if version is None:
+                # Older deliveries may predate length-bearing fingerprints.
+                version = next((v for text, v in past[event].candidates
+                                if len(prefix) < len(text) and text.startswith(prefix)
+                                and body.startswith(text[len(prefix):])), None)
+            if version is not None:
+                screens.instance(right).setdefault('exclusion', dict(
+                    reason='remainder', prefix=left['key'], event=event, version=version))
+                homes.add(right['home'])
         return homes
 
     def _classify_screen(self, db, owner, source, bubbles, screens, feedback=None):
@@ -711,7 +757,10 @@ class Memory:
         past = {key: ReplyMatcher(past_records[key], past_originals[key], mac) for key in sorted(pending)}
         matcher = ReplyMatcher(records, originals, mac)
         matchers = {**past, anchor: matcher}
-        proof_homes = self._remember_remainders(screens, screen, bubbles, past)
+        proof_homes = self._remember_remainders(screens, screen, bubbles, past, past_records, mac)
+        evidence = feedback or screen.get('feedback', {})
+        # A located edit is independent of any unanswered calendar question.
+        proof_homes.update(screens.bind_edits(screen, evidence))
         if not screen.get('day'):
             if feedback:
                 # Keep individually attested keys through multiple replies
@@ -780,7 +829,6 @@ class Memory:
             legacy_hits, limited = pair_hits(bubbles, breaks, windows, {}, mac, items,
                                             {0: dict.fromkeys(legacy.archived, 0)})
             exhausted |= limited
-        evidence = feedback or screen.get('feedback', {})
         explicit_keys = ()
         if evidence.get('source') == 'explicit' and (evidence.get('authored') or evidence['result'] != 'unused'):
             explicit_keys = evidence.get('keys', ())
@@ -842,9 +890,15 @@ class Memory:
                 state, value = 'pending', ''
             if state == 'ai-inferred' and prior_self and i not in r1 and not item.get('explicit'):
                 state, value = 'self', raw
-            state = screens.reconcile(item, state, trusted)
             if state == 'self' and not trusted and (i in legacy_hits or (exhausted and not old)):
                 state = 'pending'
+            # An unknown reply position alone is not AI evidence (A34).
+            # Calendar/start questions return before this loop.
+            reason = None
+            if state == 'pending' and (edited or i in completions or item.get('mixed')
+                                       or i in legacy_hits or i in hits or in_reply is True):
+                reason = 'edited' if edited else 'ai-pending'
+            state = screens.reconcile(item, state, trusted, reason)
             if state != 'self':
                 value = ''
             if old in ('pending', 'ai-inferred', 'edited') and state != old and not closed:
@@ -1156,10 +1210,16 @@ class Memory:
     def _write_samples(self, db, owner, samples, source, results, screens, selected=()):
         """Single admission point for replacements, restorations and explicit selections."""
         # Only admitted entries may reach either an occupied slot or a new row.
-        admitted = results if self.style_switches()['style_learning'] else {}
         mac = scoped_mac(db, owner)
         token = mac('chat/' + source)
         current = screens.get(token)['items']
+        for i, (outcome, message) in results.items():
+            if message:
+                state = screens.admission_state(current[i])
+                if state != 'self':
+                    kind = 'verbatim' if state.startswith('ai-') else 'learning_was_off' if state == 'off' else state
+                    results[i] = (dict(outcome, state=state, kind=kind), None)
+        admitted = results if self.style_switches()['style_learning'] else {}
         by_key = {current[i]['key']: pair for i, pair in results.items()}
         changed, removed = False, set()
         gained_body = False
@@ -2384,7 +2444,9 @@ class Memory:
                 location = live.get(key)
                 if location and message.get('day'):
                     target, line = location
-                    groups.setdefault(target, []).append(dict(message, line=line, instance=key))
+                    item = screens.get(mac('chat/' + target))['items'][line]
+                    if screens.admission_state(item) == 'self':
+                        groups.setdefault(target, []).append(dict(message, line=line, instance=key))
             if not groups:
                 db.execute('DELETE FROM sources WHERE id=?', (sid,))
                 continue

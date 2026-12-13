@@ -1091,6 +1091,9 @@ with closing(Store(Path(sys.argv[1]), create=True)) as store:
             screen = json.loads(row['content'])
             item = screen['items'][1]
             item['state'] = 'self'
+            # Simulate a legacy false positive before an AI proof existed.
+            # A contradictory self with a proof is blocked at sample admission.
+            item.pop('exclusion', None)
             db.execute("UPDATE sources SET content=? WHERE id=?", (canonical(screen), row['id']))
         fake = dict(line=1, text='周五下午出去走走', kind='self', instance=item['key'], day=item['day'])
         with patch.object(self.memory, '_classify_screen', return_value=(
@@ -1560,6 +1563,15 @@ with closing(Store(Path(sys.argv[1]), create=True)) as store:
         from sr.voice import scoped_mac
         key = self.memory._origins(self.store.db, 'PERSON_A').get(
             scoped_mac(self.store.db, 'PERSON_A')('chat/' + chat))['items'][2]['key']
+        # Seed the same pre-proof stale row as A30. The real retry must
+        # rediscover the split delivery and remove its orphaned claim.
+        with self.store.write('person:PERSON_A') as db:
+            row = db.execute("SELECT id,content FROM sources WHERE kind='style-origin' AND digest=?",
+                             (scoped_mac(db, 'PERSON_A')('chat/' + chat),)).fetchone()
+            screen = json.loads(row['content'])
+            screen['items'][2]['state'] = 'self'
+            screen['items'][2].pop('exclusion', None)
+            db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(screen), row['id']))
         with patch.object(self.memory, '_classify_screen', return_value=(
                 {2: (dict(line=3, kind='self', state='self'), dict(line=2, kind='self', text='晚安', instance=key, day='2026-12-04'))}, False)):
             stale = self.memory.style_update(chat, ['晚安'], ops=[{'content': '[风格:句长] 短句'}])

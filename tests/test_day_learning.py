@@ -866,6 +866,168 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
         self.reset_case()
         self._round7_history('去看电影呀', prefix='天一起', original=True)
 
+    @staticmethod
+    def _round8_input(rows, fmt):
+        from sr.voice import import_bubbles
+        if fmt == 'txt':
+            return import_bubbles('\n'.join(b['speaker']+'：'+b['text'] for b in rows), fmt)
+        if fmt == 'json':
+            return import_bubbles(json.dumps(rows), fmt)
+        return rows
+
+    def _round8_check(self, stable, state='pending', reason=None):
+        count = int(state == 'self')
+        self._instance_check(stable, state, count)
+        self.assertEqual(self.memory.voice_style(P)['samples'], dict(messages=count, chats=count))
+        if reason:
+            from sr.voice import scoped_mac
+            tag = scoped_mac(self.store.db, P)('id/' + stable)
+            proofs = [item['exclusion']['reason'] for row in self.store.db.execute(
+                "SELECT content FROM sources WHERE kind='style-origin'")
+                for item in json.loads(row[0])['items'] if item.get('stable') == tag and 'exclusion' in item]
+            self.assertEqual(proofs, [reason])
+
+    def _round8_edit(self, fmt, crop, reverse=False, remove=False):
+        ref = self.delivered('今晚去看电影')
+        word = '今儿去逛街'
+        x = own(word, id='edited')
+        rows = [self.anchor, x, dict(speaker='对方', text='可以')]
+        b = self.save('b', rows)
+        result = self.memory.feedback_record(P, b, ref, sent_reply=word, cards=[])
+        self.assertEqual(result['result'], 'edited')
+        self.memory.style_update(b, [word])
+        self._round8_check('edited')
+        extra = [x] if crop == 'narrow' else rows + [dict(speaker='对方', text='在哪儿')]
+        delayed = crop == 'delay'
+        c = self.save('c', self._round8_input(extra, fmt), submitted_on='2026-12-14' if delayed else DAY)
+        self._round8_check('edited')
+        if delayed:
+            self.assertEqual(self.memory.style_update(c, [word])['status'], 'unknown_start')
+            self._round8_check('edited')
+            self.memory.style_update(c, [word], chat_date=DAY)
+            self._round8_check('edited')
+        for sid in ((b, c) if reverse else (c, b))*2:
+            self.memory.style_update(sid, [word])
+            self._round8_check('edited', reason='edited')
+        if remove:
+            self.memory.delete_source(ref)
+            self._round8_check('edited')
+            self.memory.delete_source(b)
+            self.memory.style_update(c, [word])
+            self._round8_check('edited', reason='edited')
+            return
+        self.memory.feedback_record(P, b, ref, result='unused', authored=True, sent_reply=word, cards=[])
+        for sid in (c, b):
+            self.memory.style_update(sid, [word])
+            self._round8_check('edited', 'self')
+            self.assertEqual(self.bodies(), [word])
+
+    def _round8_tail(self, variant, tail, fmt='bubbles', delete=False):
+        day = '2026-12-10'
+        self.memory._delivery_day = lambda: day
+        anchor = dict(speaker='对方', text='这是聊天起点')
+        a = self.save('a', [anchor], submitted_on=day)
+        prefix = '明天一起'
+        replies = ['明天一起去看电影'] + ([prefix] if variant == 'both' else [])
+        ref = self.memory.suggestion_record(P, replies, [], 'daily', 1, 'a', a)['source_id']
+        if variant == 'versions':
+            self.memory.suggestion_record(P, [prefix], [], 'daily', 1, 'a', a)
+        left = own(prefix, id='left')
+        b = self.save('b', [anchor, left], submitted_on=day)
+        self.memory.style_update(b, [prefix])
+        confirmed = variant != 'deleted'
+        if confirmed:
+            self.memory.feedback_record(P, b, ref, result='verbatim', sent_reply=prefix, cards=[])
+        prior = 'ai-confirmed' if confirmed else 'ai-inferred'
+        self._round8_check('left', prior)
+        self.memory.suggestion_record(P, ['早安'], [], 'daily', 2, 'b', b)
+        if delete or not confirmed:
+            self.memory.delete_source(ref)
+            self._round8_check('left', prior)
+        right = own(tail, id='right')
+        args = dict(submitted_on='2026-12-11', chat_date='2026-12-11')
+        c = self.save('c', [left, right], **args)
+        self.memory.style_update(c, [tail])
+        self._round8_check('right', reason='remainder')
+        narrow = self._round8_input([right, dict(speaker='对方', text='好啊')], fmt)
+        n = self.save('n', narrow, **args)
+        self._round8_check('right', reason='remainder')
+        for sid in (n, c, n):
+            self.memory.style_update(sid, [tail])
+            self._round8_check('left', prior)
+            self._round8_check('right', reason='remainder')
+
+    def test_round8_H1_auto_edited(self):
+        for crop, fmt in [('wide','bubbles'), ('narrow','bubbles'), ('delay','bubbles'),
+                          ('wide','txt'), ('wide','json')]:
+            with self.subTest(crop=crop, fmt=fmt):
+                self._round8_edit(fmt, crop)
+            self.reset_case()
+
+    def test_round8_H1_prior_feedback_and_suspended_sample(self):
+        ref = self.delivered('今晚去看电影')
+        word = '今儿去逛街'
+        x = own(word, id='edited')
+        b = self.save('b', [self.anchor, x])
+        self.memory.style_update(b, [word], ops=OP)
+        self._round8_check('edited', 'self')
+        self.memory.feedback_record(P, b, ref, sent_reply=word, cards=[])
+        self._round8_check('edited')
+        # Model a 7dce128 origin with only the located feedback and no proof field.
+        from sr.integrity import canonical
+        with self.store.write('person:' + P) as db:
+            row = db.execute("SELECT id,content FROM sources WHERE kind='style-origin' "
+                             "AND content LIKE '%feedback%'").fetchone()
+            screen = json.loads(row['content'])
+            self.assertEqual(screen['feedback']['result'], 'edited')
+            screen['items'][-1].pop('exclusion', None)
+            db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(screen), row['id']))
+        c = self.save('crop', [x])
+        self._round8_check('edited', reason='edited')
+        self.memory.style_update(c, [word])
+        self._round8_check('edited')
+        self.memory.style_reset()
+        self.memory.style_update(b, [word])
+        self._round8_check('edited', reason='edited')
+        self.memory.feedback_record(P, b, ref, result='unused', authored=True, sent_reply=word, cards=[])
+        self.memory.style_update(b, [word])
+        self._round8_check('edited', 'self')
+        self.memory.delete_source(b)
+        self._round8_check('edited', 'self')
+
+    def test_round8_H1_write_guard(self):
+        from unittest.mock import patch
+        from sr.integrity import canonical
+        word = '周五下午出去走走'
+        self.delivered(word)
+        chat = self.save('chat', [self.anchor, own(word, id='guard')])
+        with self.store.write('person:' + P) as db:
+            row = db.execute("SELECT id,content FROM sources WHERE kind='style-origin' "
+                             "AND content LIKE '%ai-inferred%'").fetchone()
+            screen = json.loads(row['content'])
+            item = screen['items'][1]
+            self.assertEqual(item['exclusion']['reason'], 'ai-inferred')
+            item['state'] = 'self'
+            db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(screen), row['id']))
+        fake = dict(line=1, text=word, kind='self', instance=item['key'], day=item['day'])
+        with patch.object(self.memory, '_classify_screen', return_value=(
+                {1: (dict(line=2, kind='self', state='self'), fake)}, False)):
+            self.memory.style_update(chat, [word], ops=OP)
+        self.assertFalse(self.samples())
+        self.assertFalse(self.memory.voice_style(P)['global'])
+
+    def test_round8_H2_deleted_before_overlap(self):
+        for tail in ('去看电影', '去看电影呀'):
+            with self.subTest(tail=tail):
+                self._round8_tail('deleted', tail)
+            self.reset_case()
+
+    def test_round8_H3_confirmed_prefix(self):
+        for variant in ('versions', 'both'):
+            with self.subTest(variant=variant):
+                self._round8_tail(variant, '去看电影')
+            self.reset_case()
+
     def test_round5_seeded_five_rules(self):
         rng = random.Random(8038960)
         for seed in range(16):
@@ -950,6 +1112,19 @@ with closing(Store(Path(sys.argv[1]),create=True)) as store:
                 else:
                     self._round7_history(rng.choice(['去看电影', '去看电影呀']), reverse=reverse,
                                          action='delete' if remove else 'narrow')
+            self.reset_case()
+
+        # Exercise each proof type on both import paths, with seeded retries and deletion.
+        more = list(itertools.product(('H1', 'H2', 'H3'), ('txt', 'json'), (False, True)))
+        rng.shuffle(more)
+        for rule, fmt, remove in more:
+            with self.subTest(round8=rule, fmt=fmt, remove=remove):
+                if rule == 'H1':
+                    self._round8_edit(fmt, rng.choice(['wide', 'narrow', 'delay']),
+                                      rng.choice([True, False]), remove)
+                else:
+                    variant = 'deleted' if rule == 'H2' else rng.choice(['versions', 'both'])
+                    self._round8_tail(variant, rng.choice(['去看电影', '去看电影呀']), fmt, remove)
             self.reset_case()
 
     def test_H3_delivery_clock_and_history_boundaries(self):
