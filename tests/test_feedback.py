@@ -137,6 +137,30 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 self.assertEqual((data['result'], data['judged_by'], data['learnable']), ('verbatim', 'code', False))
                 self.assertIsNone(self.memory.style_update(chat, [sent])['sample_source_id'])
 
+    def test_b3_boundary_and_extra_matrix(self):
+        from itertools import product
+        from sr.feedback import best_match
+
+        emoji = ('', '😊', '👩‍💻', '❤️', '1️⃣')
+        punctuation = tuple('，。！？、')
+        extras = (*punctuation, *emoji)
+        count = 0
+        for left, middle, right, original, split, extra in product(
+                emoji, emoji, emoji, punctuation, (False, True), extras):
+            pieces = ['走' + left, *([middle] if middle else []), right + '走']
+            if split:
+                pieces.append(original)
+            else:
+                pieces[-1] += original
+            if extra:
+                pieces.append(extra)
+            match = best_match([{'replies': ['走，走' + original]}], pieces)
+            expected = (('add', extra, len(pieces) - 1),) if extra else ()
+            self.assertEqual((match.result, match.changes),
+                             ('edited' if extra else 'verbatim', expected), pieces)
+            count += 1
+        self.assertEqual(count, 12500)
+
     def test_exhaustive_suffix(self):
         count = 0
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):

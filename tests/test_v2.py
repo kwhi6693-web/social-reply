@@ -40,6 +40,20 @@ class Acceptance(unittest.TestCase):
     def claim(self, source, person='PERSON_A', content='喜欢散步', **kw):
         return self.memory.claim(person, content, [source], 'statement', 'high', 'preference', self.store.revision('person:'+person), **kw)
 
+    def test_b4_cold_and_warm_notice_reads(self):
+        from benchmark import dataset, execute
+        root = Path(self.temp.name) / 'benchmark'
+        dataset(root, 1)
+        cold = execute(root)[1]
+        warm = execute(root)[1]
+        self.assertFalse(cold['cache_hit'])
+        self.assertTrue(warm['cache_hit'])
+        self.assertLessEqual(cold['diagnostics']['sql_reads'], 22)
+        self.assertLessEqual(warm['diagnostics']['sql_reads'], 4)
+        self.assertEqual(cold['voice_style'], warm['voice_style'])
+        self.assertFalse(cold['voice_style']['notice_pending'])
+        self.assertFalse(cold['voice_style']['notice_shown'])
+
     def test_unique_evidence_deletion(self):
         source = self.source()
         self.claim(source)
