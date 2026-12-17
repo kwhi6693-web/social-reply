@@ -31,7 +31,7 @@ class BootstrapTests(unittest.TestCase):
                 self.assertIn('SKILL.md', paths)
                 bundle.extractall(directory)
             installed = Path(directory) / 'social-reply'
-            cli = [sys.executable, '-B', 'scripts/social_reply.py', '--data', str(Path(directory) / 'private')]
+            cli = [sys.executable, '-B', 'scripts/social_reply.py', '--data', str(Path(directory).resolve() / 'private')]
             for command in ['init', 'health']:
                 result = subprocess.run(cli + [command], input='{}', cwd=installed,
                                         capture_output=True, encoding='utf-8')
