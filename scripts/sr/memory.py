@@ -7,7 +7,7 @@ from .integrity import (Error, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FI
                         person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
-                       USED_RESULTS, card_ids, best_match, bubble_value, model_match, sticker, reaction_text, suggestion_data)
+                       USED_RESULTS, card_ids, best_match, bubble_value, sticker, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
                     PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_stats, select_voice,
                     style_ready, verified_groups, verified_messages)
@@ -664,7 +664,7 @@ class Memory:
                 if data['event_group'] == chat['event_group']:
                     raise Error('feedback requires a different event_group from the suggestion’s chat')
                 versions = data['versions']
-                group = {}
+                model, model_version = Match(), None
                 if groups is not None:
                     source = db.execute("SELECT digest,content FROM sources WHERE id=?", (chat_source_id,)).fetchone()
                     if not source['digest'].startswith('bubbles:'):
@@ -673,7 +673,7 @@ class Memory:
                     decisions = verified_groups(bubbles, groups, len(versions))
                     if len(decisions) != 1:
                         raise Error('feedback-record takes one matching run')
-                    run, group = next(iter(decisions.items()))
+                    run, (model, model_version) = next(iter(decisions.items()))
                     actual = [bubble_value(bubbles[i]) for i in run]
                     if sent and sent != actual:
                         raise Error('sent_reply must match the saved group')
@@ -682,12 +682,11 @@ class Memory:
                         sent_reply = actual
                 match = best_match(versions, sent)
                 if not match.judged_by:
-                    match = model_match([m for m in sent if isinstance(m, str)],
-                                        group.get('adoption'), group.get('user_parts'))
-                    if group.get('version') is not None:
-                        if suggestion_version is not None and suggestion_version != group['version']:
+                    match = model
+                    if model_version is not None:
+                        if suggestion_version is not None and suggestion_version != model_version:
                             raise Error('conflicting suggestion versions')
-                        suggestion_version = group['version']
+                        suggestion_version = model_version
                 version = match.version
                 if result == 'verbatim' and not sent:
                     raise Error('verbatim feedback requires sent_reply for comparison')

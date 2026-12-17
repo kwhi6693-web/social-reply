@@ -124,6 +124,69 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(result['samples'], dict(messages=1, chats=1))
         self.assertEqual([m['text'] for m in json.loads(self.samples()[0]['content'])['messages']], ['没空'])
 
+    def judge_run(self, proposal, sent, **decision):
+        sid = self.suggest(self.chat('PERSON_A', '上', []), '上', proposal)['source_id']
+        chat = self.save('PERSON_A', '下', [dict(speaker='我', text=w) for w in sent])
+        request = dict(chat_source_id=chat, groups=[dict(bubbles=list(range(1, len(sent)+1)), **decision)])
+        feedback = self.command('feedback-record', dict(request, identifier='PERSON_A',
+                                suggestion_source_id=sid, cards=[]))['result']
+        return feedback, self.command('style-update', request)['result']
+
+    def test_r1_split_mark_with_suffix(self):
+        feedback, style = self.judge_run('走，走，走', ['走', '，', '走，走！'])
+        self.assertEqual(feedback['result'], 'verbatim')
+        self.assertEqual([item['adoption'] for item in style['messages']], ['verbatim'] * 3)
+        self.assertFalse(self.samples())
+
+    def test_r1_standalone_mark_position(self):
+        feedback, style = self.judge_run('为什么？还没到', ['为什么？还没到', '？'])
+        self.assertEqual(feedback['result'], 'edited')
+        self.assertEqual([item['user_parts'] for item in style['messages']], [[], ['？']])
+        saved = json.loads(self.samples()[0]['content'])['messages']
+        self.assertEqual([(m['line'], m['user_parts']) for m in saved], [(1, ['？'])])
+
+    def test_r1_standalone_emoji_position(self):
+        _, style = self.judge_run('今天😊见', ['今天😊见', '😊', '😊'])
+        self.assertEqual([item['user_parts'] for item in style['messages']], [[], ['😊'], ['😊']])
+        saved = json.loads(self.samples()[0]['content'])['messages']
+        self.assertEqual([m['line'] for m in saved], [1, 2])
+
+    def test_r1_a13_a15_unselected_group_is_validated(self):
+        chat = self.save('PERSON_A', '下', [dict(speaker='我', text='我刚到'),
+                         dict(speaker='对方', text='嗯'), dict(speaker='我', text='我先走')])
+        for adoption, parts in [('restyled', []), ('restyled', ['稍等']), ('added', ['我刚到']),
+                                ('own', ['稍等'])]:
+            with self.subTest(adoption=adoption, parts=parts):
+                groups = [dict(bubbles=[1], adoption='own'),
+                          dict(bubbles=[3], adoption=adoption, user_parts=parts)]
+                before = list(self.store.db.iterdump())
+                error = self.command('style-update', dict(chat_source_id=chat, messages=['我刚到'],
+                                                           groups=groups), code=1)
+                self.assertIn('user_parts', error['message'])
+                self.assertEqual(list(self.store.db.iterdump()), before)
+
+    def test_r1_invalid_fragment_even_when_code_matches(self):
+        sid = self.suggest(self.chat('PERSON_A', '上', []), '上', '明天见')['source_id']
+        chat = self.chat('PERSON_A', '下', ['明天见'])
+        request = dict(chat_source_id=chat, groups=[dict(bubbles=[2], adoption='added', user_parts=['下次'])])
+        for command, args in [('feedback-record', dict(request, identifier='PERSON_A',
+                               suggestion_source_id=sid, cards=[])), ('style-update', request)]:
+            with self.subTest(command=command):
+                before = list(self.store.db.iterdump())
+                error = self.command(command, args, code=1)
+                self.assertIn('user_parts', error['message'])
+                self.assertEqual(list(self.store.db.iterdump()), before)
+
+    def test_r1_code_restyle_overrides_model_partial(self):
+        feedback, style = self.judge_run('好的呀', ['好的'], adoption='partial')
+        self.assertEqual(feedback['result'], 'edited')
+        for item in (feedback, style['messages'][0]):
+            self.assertEqual((item['judged_by'], item['adoption']), ('code', 'restyled'))
+            self.assertEqual(item['edits'], [dict(action='remove', text='呀')])
+        saved = json.loads(self.samples()[0]['content'])['messages']
+        self.assertEqual(saved[0]['edits'], [dict(action='remove', text='呀')])
+        self.assertEqual(style['samples'], dict(messages=0, chats=0))
+
     def test_groups_split_priority_and_atomicity(self):
         self.suggest(self.chat('PERSON_A', '一', []), '一', '好的呀')
         chat = self.save('PERSON_A', '二', [dict(speaker=person, text=words) for person, words in
@@ -139,8 +202,9 @@ class VoiceLearningTests(unittest.TestCase):
                 self.memory.style_update(chat, messages, groups=bad)
             self.assertEqual(before, list(self.store.db.iterdump()))
         result = self.memory.style_update(chat, messages, groups=groups)
-        self.assertEqual([m['adoption'] for m in result['messages']], ['partial', 'partial', 'own', 'added'])
+        self.assertEqual([m['adoption'] for m in result['messages']], ['restyled', 'partial', 'own', 'added'])
         self.assertEqual(result['samples'], dict(chats=1, messages=1))
+        self.assertEqual(result['messages'][0]['edits'], [dict(action='remove', text='呀')])
         self.assertEqual(result['messages'][-1]['user_parts'], ['先走'])
 
     def test_a22_sticker_round_trip(self):

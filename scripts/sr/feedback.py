@@ -1,4 +1,6 @@
 """Validation and comparison for private-chat suggestion feedback."""
+from bisect import bisect_right
+from itertools import accumulate
 import re
 import unicodedata
 
@@ -41,14 +43,19 @@ def _normalized_reply(reply):
             left += 1
         else:
             break
-    while right > left and _decoration(value[right - 1]):
+    return _without_suffix(value[left:])
+
+
+def _without_suffix(value):
+    right = len(value)
+    while right and _decoration(value[right - 1]):
         if value[right-1] == '\u20e3':
             start = right - (3 if value[right-2:right-1] == '\ufe0f' else 2)
-            if start >= left and KEYCAP.fullmatch(value, start, right):
+            if start >= 0 and KEYCAP.fullmatch(value, start, right):
                 right = start
                 continue
         right -= 1
-    return value[left:right]
+    return value[:right]
 
 
 def _surface(value):
@@ -69,21 +76,31 @@ def _surface(value):
     return ''.join(core), marks
 
 
-def _changes(before, after):
-    changes = []
+def _changes(before, after, reply, messages, ends):
+    """Map each addition back to the bubble containing its folded text offset."""
+    prior_marks = 0
     for offset in sorted(before.keys() | after.keys()):
         old, new = before.get(offset, []), after.get(offset, [])
         start = 0
         while start < min(len(old), len(new)) and old[start] == new[start]:
             start += 1
+        position = offset + prior_marks + start
+        prior_marks += len(new)
         old, new = old[start:], new[start:]
         while old and new and old[-1] == new[-1]:
             old.pop()
             new.pop()
-        for action, chars in [('remove', old), ('add', new)]:
-            if chars:
-                changes.append((action, ''.join(chars)))
-    return tuple(changes)
+        if old:
+            yield 'remove', _original_part(''.join(old), reply), 0
+        # Consecutive marks can span several bubbles, including identical ones.
+        used = 0
+        while used < len(new):
+            bubble = bisect_right(ends, position)
+            size = min(ends[bubble] - position, len(new) - used)
+            part = ''.join(new[used:used + size])
+            yield 'add', _original_part(part, messages[bubble]), bubble
+            position += size
+            used += size
 
 
 def _at_boundaries(candidate, pieces):
@@ -101,7 +118,9 @@ def _at_boundaries(candidate, pieces):
                 while offset < len(candidate) and candidate[offset] in SEPARATORS:
                     offset += 1
                 part = part.lstrip(',。!?、 ')
-        if i + 1 < len(pieces) and not standalone:
+        if not standalone:
+            if i == len(pieces) - 1:
+                return _without_suffix(candidate[offset:]) == _without_suffix(part)
             part = part.rstrip(',。!?、 ')
         if not candidate.startswith(part, offset):
             return False
@@ -144,18 +163,27 @@ class Match:
     def rank(self):
         return {'verbatim': 4, 'partial': 3, 'restyled': 2, 'added': 2, 'own': 1, None: 0}[self.adoption]
 
-    def fields(self):
-        data = dict(adoption=self.adoption, judged_by=self.judged_by,
-                    learnable=self.adoption == 'own' or bool(self.parts), user_parts=list(self.parts))
+    def fields(self, bubble=None):
+        parts = list(self.parts)
+        edits = [dict(action=action, text=part) for action, part, index in self.changes
+                 if bubble is None or index == bubble]
         if self.changes:
-            data['edits'] = [dict(action=action, text=part) for action, part in self.changes]
+            parts = [edit['text'] for edit in edits]
+        data = dict(adoption=self.adoption, judged_by=self.judged_by,
+                    learnable=self.adoption == 'own' or bool(parts), user_parts=parts)
+        if self.changes:
+            data['edits'] = edits
         return data
 
 
 def resolve_restyles(matches):
     """Prefer the newest version, keeping delivery order for alternatives."""
     latest = max(matches, key=lambda match: match.version)
-    if any(match.changes != latest.changes for match in matches):
+    # A bubble index is local to a single-message or whole-run comparison.
+    def fragments(match):
+        return [(action, part) for action, part, _ in match.changes]
+
+    if any(fragments(match) != fragments(latest) for match in matches):
         # Adoption is known but no single edit can be attributed to the user.
         return Match('restyled', latest.version, 'code')
     return latest
@@ -172,6 +200,7 @@ def best_match(versions, sent_reply):
     extra = [not _normalized_reply(m) for m in messages]
     if all(extra):
         return Match(judged_by='code', nontext=True)
+    ends = list(accumulate(map(len, pieces)))
     joined = ''.join(pieces)
     sent = _normalized_reply(joined)
     core, marks = _surface(joined)
@@ -192,11 +221,9 @@ def best_match(versions, sent_reply):
                 original = _remove_split_separators(original, pieces)
             other, previous = _surface(original)
             if other == core:
-                changes = _changes(previous, marks)
+                changes = tuple(_changes(previous, marks, reply, messages, ends))
                 if changes:
-                    changes = tuple((action, _original_part(part, reply if action == 'remove' else ''.join(messages)))
-                                    for action, part in changes)
-                    edits.append(Match('restyled', version, 'code', tuple(p for _, p in changes), changes))
+                    edits.append(Match('restyled', version, 'code', changes=changes))
     return resolve_restyles(edits) if edits else Match()
 
 
@@ -228,19 +255,17 @@ def _remove_split_separators(original, pieces):
 
 
 def model_match(messages, adoption, user_parts):
+    needs_parts = adoption in ('restyled', 'added')
+    if needs_parts or user_parts is not None:
+        if not isinstance(user_parts, list) or (needs_parts and not user_parts) or any(
+                not isinstance(part, str) or not part.strip() or not any(part in m for m in messages)
+                for part in user_parts):
+            raise Error('user_parts must be nonempty fragments from sent messages')
     if adoption is None:
         return Match()
     if not isinstance(adoption, str) or adoption not in OUTCOMES:
         raise Error('invalid adoption')
-    if not messages:
-        raise Error('adoption requires sent text')
-    if adoption in ('restyled', 'added'):
-        if not isinstance(user_parts, list) or not user_parts or any(
-                not isinstance(part, str) or not part.strip() or not any(part in m for m in messages)
-                for part in user_parts):
-            raise Error('user_parts must be nonempty fragments from sent messages')
-        return Match(adoption, judged_by='model', parts=tuple(user_parts))
-    return Match(adoption, judged_by='model')
+    return Match(adoption, judged_by='model', parts=tuple(user_parts) if needs_parts else ())
 
 
 def match_suggestion(versions, sent_reply):

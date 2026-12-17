@@ -109,6 +109,18 @@ class SuggestionFeedbackTests(unittest.TestCase):
                     particles += 1
         self.assertEqual((splits, standalone, particles), ([140, 1372], 98, 272))
 
+    def test_r1_original_mark_and_suffix_exhaustive(self):
+        from itertools import product
+        count = 0
+        for pieces in (['走', '，', '走，走'], ['走，走', '，', '走']):
+            for left, right in product(('', '，', '。', '！', '？', '、', ' '), repeat=2):
+                proposal = pieces[0] + left + pieces[1] + right + pieces[2]
+                for suffix in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
+                    sent = [*pieces[:-1], pieces[-1] + suffix]
+                    self.assertEqual(classify_reply([proposal], sent), 'verbatim', (proposal, sent))
+                    count += 1
+        self.assertEqual(count, 784)
+
     def test_exhaustive_extra_bubbles(self):
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
             for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):

@@ -78,7 +78,9 @@ def verified_groups(bubbles, groups, version_count):
         version = group.get('version')
         if version is not None and (type(version) is not int or not 1 <= version <= version_count):
             raise Error('version must refer to the preceding round')
-        result[run] = group
+        words = [bubbles[i]['text'] for i in run if 'text' in bubbles[i]]
+        model = model_match(words, group.get('adoption'), group.get('user_parts'))
+        result[run] = model, version
     return result
 
 
@@ -89,12 +91,11 @@ def classify_messages(bubbles, requested, deliveries, groups):
     for run in user_runs(bubbles):
         if selected.isdisjoint(run):
             continue
-        words = [bubbles[i]['text'] for i in run if 'type' not in bubbles[i]]
+        text_lines = [i for i in run if 'text' in bubbles[i]]
+        positions = {line: index for index, line in enumerate(text_lines)}
+        words = [bubbles[i]['text'] for i in text_lines]
         full = best_match(versions, words)
-        group = groups.get(run, {})
-        model = Match()
-        if words and not full.nontext and full.adoption != 'verbatim':
-            model = model_match(words, group.get('adoption'), group.get('user_parts'))
+        model, version = groups.get(run, (Match(), None))
         for i in run:
             if i not in selected:
                 continue
@@ -105,22 +106,13 @@ def classify_messages(bubbles, requested, deliveries, groups):
             single = full if len(words) == 1 else best_match(versions, value)
             if single.nontext and not full.nontext:
                 single = Match()
-            options = (full, single, model)
-            match = max(options, key=lambda item: item.rank)
-            if match.adoption == single.adoption == full.adoption == 'restyled' and single is not full:
+            match = max((full, single), key=lambda item: item.rank)
+            if single.adoption == full.adoption == 'restyled' and single is not full:
                 match = resolve_restyles([full, single])
-            fields = match.fields()
-            if match is full and len(words) > 1 and match.changes:
-                changes = []
-                for edit in fields['edits']:
-                    line = next((j for j in run if edit['action'] == 'add'
-                                 and edit['text'] in bubbles[j].get('text', '')),
-                                next(j for j in run if 'text' in bubbles[j]))
-                    if line == i:
-                        changes.append(edit)
-                fields.update(edits=changes, user_parts=[edit['text'] for edit in changes],
-                              learnable=bool(changes))
-            elif match is model and match.parts:
+            if not match.judged_by:
+                match = model
+            fields = match.fields(bubble=positions[i] if match is full else None)
+            if match is model and match.parts:
                 fragments = [part for part in match.parts if part in value]
                 fields.update(user_parts=fragments, learnable=bool(fragments))
             if match.adoption == 'own' and not _normalized_reply(value):
@@ -130,8 +122,8 @@ def classify_messages(bubbles, requested, deliveries, groups):
             if match.version:
                 source_id, number, _ = deliveries[match.version - 1]
                 outcome.update(suggestion_source_id=source_id, suggestion_version=number)
-            elif match is model and group.get('version'):
-                outcome['suggestion_version'] = group['version']
+            elif match is model and version:
+                outcome['suggestion_version'] = version
             yield i, outcome
 
 
