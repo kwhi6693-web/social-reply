@@ -118,7 +118,7 @@ context input:
 
 context returns material for the host model to turn into a reply. Do not display the full JSON to a user who asked for one sentence.
 
-Voice learning defaults to on and uses only verified messages the user sent in one-to-one private chats. Global style becomes available after at least five eligible messages across two distinct chat events. Differences for a specific person stay in that person's configuration. The learning and first-use notice switches can be turned off separately. See [Voice](references/voice.md).
+Voice learning defaults to on and uses only verified messages the user sent in one-to-one private chats. Global style becomes available after at least five fully self-written messages across two distinct chat events. Differences for a specific person stay in that person's configuration. The learning and first-use notice switches can be turned off separately. See [Voice](references/voice.md).
 
 Since 2.0.1, when topic-specific plus general rules exceed 16, processing explicitly switches to STANDARD and requests topic consolidation instead of silently dropping approved rules. Unrelated topics or people do not trigger this limit; existing rules and private data are preserved.
 
@@ -130,8 +130,9 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | claim-upsert | identifier, content, source_refs, evidence_type, confidence, reason, expected. Optional claim_id and status. Accepts free-text reaction claims. Use feedback-record for card-linked reactions. |
 | profile-update | identifier, expected, source, ops (up to five tagged changes). For one-to-one private chats, source contains kind set to chat, bubbles (legacy content is not sampled), and event_group. See [Profiles and memory](references/profile-memory.md). |
 | suggestion-record | identifier, chat_source_id, replies, cards, topic, round, event_group. Stores up to 10 delivered versions per event as unsent, bound to the chat that generated them. |
-| feedback-record | identifier, chat_source_id, suggestion_source_id. Optional result, sent_reply (string or ordered array), cards, and suggestion_version. Verbatim requires matching sent_reply. Card reactions require category and reaction. See [Profiles and memory](references/profile-memory.md). |
-| style-update | chat_source_id, ordered messages, optional ops and tuning. Verifies the user's own messages, excludes substrings of all suggestions for this person and counts distinct normalized messages. Messages saved while learning was off remain excluded after re-enabling it. Suggestion fingerprints survive deletion of the suggestion and style reset until the person is deleted. |
+| feedback-record | identifier, chat_source_id, suggestion_source_id. Returns adoption, judged_by, learnable and user_parts. Optional groups (one decision per user run), result, sent_reply (text, sticker or ordered array), cards, and suggestion_version. Explicit verbatim requires sent_reply. Explicit results take priority, while learning follows the text. Card reactions require category and reaction. See [Profiles and memory](references/profile-memory.md). |
+| style-update | Verify ordered messages (text, sticker or {id, text}) for chat_source_id. Optional groups (one decision per user run), ops and tuning. Compare bubbles and groups against the last 30 suggestion rounds within 30 days. Learn only the changed fragments for restyled or added replies. Exclude repeats from chats saved while learning was off. |
+| style-notice-ack | Send {} after confirmed delivery of the first learning notice. Safe to repeat. |
 | style-reset | Empty object. Clears SELF style samples, conclusions and all per-person tuning. |
 | profile-card | identifier. Returns PROFILE and VOICE as two plain-text sections for one copy block. |
 | card-check | identifier, content. Checks a pasted PROFILE v2.2 or v2.3 card against the target ID or registered alias and drops VOICE tuning for a different person. Read-only. |
@@ -191,3 +192,11 @@ Design references: [Architecture](references/architecture.md), [Profiles and mem
 The public package contains general rules, tools, and anonymous tests only. Real records, private databases, exports, credentials, machine paths, private locators, and workspace Git history do not belong in a public package. Automated scanning still needs human review. The host model may process input; no zero-transmission, default encryption, or permanent platform-backup erasure guarantee is made.
 
 Code and original documentation use MIT. This license does not grant rights to third-party videos or user materials.
+
+## Maintainers
+
+Run validation and tests from the repository. Build the installer at the verified commit. The archive excludes maintenance scripts and tests.
+
+```sh
+git archive --format=zip --prefix=social-reply/ -o ../social-reply.zip HEAD
+```

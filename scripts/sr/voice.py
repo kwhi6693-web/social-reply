@@ -1,10 +1,10 @@
 """Private-chat style evidence and the portable VOICE section."""
-import hmac
+from itertools import groupby
 import re
 import unicodedata
 
-from .feedback import _normalized_reply, match_suggestion
-from .integrity import Error, STYLE_FIELDS, canonical, text, voice_key
+from .feedback import Match, _normalized_reply, best_match, bubble_value, resolve_restyles, model_match, sticker
+from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
@@ -12,6 +12,7 @@ VOICE_LIMIT = 200
 MIN_CHATS = 2
 MIN_MESSAGES = 5
 NOTICE_SCOPE = 'notice:SELF'
+PENDING_NOTICE = 'notice-pending:SELF'
 STYLE_LABELS = {f'风格:{name}': key for key, name in STYLE_FIELDS.items()}
 VOICE_STATS = re.compile(
     r'状态[:：]\s*学习(?:开启|关闭)\s*\|\s*提示[:：]\s*(?:已关闭|已显示|未显示)\s*\|\s*'
@@ -29,104 +30,112 @@ def normalized_words(words):
     return _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip()
 
 
-def scoped_mac(db, owner, purpose='voice'):
-    """Bind every digest to its library, person and purpose."""
-    prefix = canonical([purpose, owner]).encode('utf-8') + b'\x00'
-    base = hmac.new(voice_key(db, create=True), prefix, 'sha256')
-
-    def digest(words):
-        mac = base.copy()
-        mac.update(words.encode('utf-8'))
-        return mac.hexdigest()
-
-    return digest
-
-
-def _windows(words, width, mac):
-    return (mac(words[i:i + width]) for i in range(len(words) - width + 1))
-
-
-def fingerprint(words, mac):
-    """Unordered MACs only. Keep storage linear even for long replies."""
-    parts = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in words).split()
-    hashes = {mac(part) for part in parts}
-    for width in (1, 2, 3):
-        hashes.update(_windows(words, width, mac))
-    return sorted(hashes)
-
-
-class StyleFilter:
-    """Index one person's deliveries for the duration of one style-update."""
-
-    def __init__(self, deliveries, mac):
-        self.mac = mac
-        self.versions = []
-        self.refs = []
-        self.live = {}
-        for source_id, versions in deliveries:
-            for number, version in enumerate(versions, 1):
-                self.versions.append(version)
-                self.refs.append((source_id, number))
-                for reply in version['replies']:
-                    self.live[normalized_words(reply)] = (source_id, number)
-        self.archived = {}
-
-    def excluded(self, words):
-        if words in self.live:
-            return self.live[words]
-        for reply, ref in self.live.items():
-            if words in reply:
-                return ref
-        if self.archived:
-            digest = self.mac(words)
-            if digest in self.archived:
-                return (None, None)
-            # With the sentence deleted, require all windows in the SAME reply.
-            # Reordered or repeated windows can conservatively exclude extra text.
-            candidates = list(self.archived.values())
-            if any(digest in hashes for hashes in candidates):
-                return (None, None)
-            if len(words) > 3:
-                for window in _windows(words, 3, self.mac):
-                    candidates = [hashes for hashes in candidates if window in hashes]
-                    if not candidates:
-                        return None
-                return (None, None)
-        return None
-
-    def classify(self, line, words):
-        ref = self.excluded(normalized_words(words))
-        result = {'line': line + 1, 'kind': 'verbatim' if ref else 'self'}
-        if not ref and self.versions:
-            version, kind = match_suggestion(self.versions, words)
-            if kind == 'edited':
-                result['kind'] = kind
-                ref = self.refs[version - 1]
-        if ref and ref[0]:
-            result.update(suggestion_source_id=ref[0], suggestion_version=ref[1])
-        return result
-
-
 def verified_messages(bubbles, messages, limit):
-    """Select ordered positions without interpreting quoted lines as speakers."""
+    """Verify the original speaker, position and optional stable bubble ID."""
     if not isinstance(messages, list):
         raise Error('messages must be an ordered list of the user’s sent messages')
-    available = ((i, item['text']) for i, item in enumerate(bubbles) if item['speaker'] == '我')
+    available = ((i, b) for i, b in enumerate(bubbles) if b['speaker'] == '我')
     verified = []
     for message in messages:
-        message = text(message, limit)
-        match = next(((index, words) for index, words in available if words == message), None)
-        if match is None:
+        bubble_id = None
+        if isinstance(message, dict) and 'type' not in message:
+            if set(message) != {'id', 'text'}:
+                raise Error('expected a message string, {id, text} or sticker')
+            bubble_id = text(message['id'], 120)
+            message = message['text']
+        value = message if sticker(message) else text(message, limit)
+        index = next((i for i, b in available if bubble_value(b) == value
+                      and (bubble_id is None or b.get('id') == bubble_id)), None)
+        if index is None:
             raise Error('each message must match its own 我：bubble in the saved private chat, in order')
-        verified.append(match[0])
+        verified.append(index)
     return verified
+
+
+def user_runs(bubbles):
+    for speaker, items in groupby(enumerate(bubbles), key=lambda pair: pair[1]['speaker']):
+        if speaker == '我':
+            yield tuple(i for i, _ in items)
+
+
+def verified_groups(bubbles, groups, version_count):
+    """Map one-based line numbers to complete, disjoint runs in this saved chat."""
+    if groups is None:
+        return {}
+    if not isinstance(groups, list):
+        raise Error('groups must be a list')
+    runs = set(user_runs(bubbles))
+    result = {}
+    for group in groups:
+        if not isinstance(group, dict) or set(group) - {'bubbles', 'adoption', 'user_parts', 'version'}:
+            raise Error('invalid adoption group')
+        lines = group.get('bubbles')
+        if not isinstance(lines, list) or not lines or any(type(n) is not int for n in lines):
+            raise Error('bubbles must list one-based lines')
+        run = tuple(n - 1 for n in lines)
+        if run not in runs or run in result:
+            raise Error('each judgement needs a distinct full run of consecutive user bubbles')
+        version = group.get('version')
+        if version is not None and (type(version) is not int or not 1 <= version <= version_count):
+            raise Error('version must refer to the preceding round')
+        words = [bubbles[i]['text'] for i in run if 'text' in bubbles[i]]
+        model = model_match(words, group.get('adoption'), group.get('user_parts'))
+        result[run] = model, version
+    return result
+
+
+def classify_messages(bubbles, requested, deliveries, groups):
+    """Score a whole run and each individual message before selecting evidence."""
+    versions = [delivery for _, _, delivery in deliveries]
+    selected = set(requested)
+    for run in user_runs(bubbles):
+        if selected.isdisjoint(run):
+            continue
+        text_lines = [i for i in run if 'text' in bubbles[i]]
+        positions = {line: index for index, line in enumerate(text_lines)}
+        words = [bubbles[i]['text'] for i in text_lines]
+        full = best_match(versions, words)
+        model, version = groups.get(run, (Match(), None))
+        for i in run:
+            if i not in selected:
+                continue
+            if 'type' in bubbles[i]:
+                yield i, dict(line=i + 1, kind='unused', **Match(nontext=True, judged_by='code').fields())
+                continue
+            value = bubbles[i]['text']
+            single = full if len(words) == 1 else best_match(versions, value)
+            if single.nontext and not full.nontext:
+                single = Match()
+            match = max((full, single), key=lambda item: item.rank)
+            if single.adoption == full.adoption == 'restyled' and single is not full:
+                match = resolve_restyles([full, single])
+            if not match.judged_by:
+                match = model
+            fields = match.fields(bubble=positions[i] if match is full else None)
+            if match is model and match.parts:
+                fragments = [part for part in match.parts if part in value]
+                fields.update(user_parts=fragments, learnable=bool(fragments))
+            if match.adoption == 'own' and not _normalized_reply(value):
+                fields['user_parts'] = [value]
+            kind = 'self' if match.adoption == 'own' else match.result
+            outcome = dict(line=i + 1, kind=kind, **fields)
+            if match.version:
+                source_id, number, _ = deliveries[match.version - 1]
+                outcome.update(suggestion_source_id=source_id, suggestion_version=number)
+            elif match is model and version:
+                outcome['suggestion_version'] = version
+            yield i, outcome
 
 
 def sample_stats(samples):
     seen, groups = set(), set()
     for sample in samples:
         for message in sample['messages']:
-            key = (sample['person_id'], normalized_words(message['text']))
+            # Older samples can contain standalone punctuation.
+            words = _normalized_reply(message.get('text', ''))
+            if not words:
+                continue
+            key = (sample['person_id'], words)
             if key not in seen:
                 seen.add(key)
                 groups.add(sample['event_group'])

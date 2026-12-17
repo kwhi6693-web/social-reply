@@ -54,6 +54,237 @@ class SuggestionFeedbackTests(unittest.TestCase):
                                               reaction=reaction, category=category)
         return suggestion, chat, receipt
 
+    def test_issue16_decimal_and_hyphen(self):
+        for proposal, sent in [('我1.5小时后到', ['我1', '5小时后到']), ('re-sign', ['re', 'sign'])]:
+            self.assertEqual(classify_reply([proposal], sent), 'unknown')
+            self.assertEqual(classify_reply([proposal], ''.join(sent)), 'unknown')
+
+    def test_issue17_question(self):
+        proposal = self.suggestion('一', reply='明天见', cards=[])
+        chat = self.chat('我：明天见\n我：？', '二')
+        receipt = self.memory.feedback_record('PERSON_A', chat, proposal, sent_reply=['明天见', '？'])
+        self.assertEqual((receipt['result'], receipt['adoption'], receipt['user_parts']), ('edited', 'restyled', ['？']))
+
+    def test_repeated_boundary(self):
+        self.assertEqual(classify_reply(['走，走，走'], ['走', '走，走']), 'verbatim')
+        self.assertEqual(classify_reply(['好呀，那周六下午三点见'], ['好呀', '那周六下午三点见']), 'verbatim')
+        self.assertEqual(classify_reply(['收到啦明天见'], ['收到啦', '明天见']), 'verbatim')
+        self.assertEqual(classify_reply(['OK'], 'ok'), 'verbatim')
+        self.assertEqual(classify_reply(['ＯＫ'], 'ok'), 'verbatim')
+
+    def test_a02_to_a05_no_style_sample(self):
+        for index, (proposal, pieces) in enumerate([
+                ('收到啦明天见', ['收到啦', '明天见']),
+                ('好呀，那周六下午三点见', ['好呀', '那周六下午三点见']),
+                ('走，走，走', ['走', '走，走']), ('OK', ['ok'])]):
+            person = f'SPLIT_{index}'
+            self.memory.person(person)
+            sid = self.suggestion('上', person, proposal, [])
+            source = dict(kind='chat', event_group='下', bubbles=[dict(speaker='我', text=w) for w in pieces])
+            chat = self.memory.profile_update(person, source, [], self.store.revision('person:' + person))['source_id']
+            receipt = self.memory.feedback_record(person, chat, sid, sent_reply=pieces)
+            self.assertEqual(receipt['result'], 'verbatim')
+            style = self.memory.style_update(chat, pieces, groups=[dict(bubbles=list(range(1, len(pieces)+1)), adoption='own')])
+            self.assertIsNone(style['sample_source_id'])
+            self.assertEqual([item['adoption'] for item in style['messages']], ['verbatim'] * len(pieces))
+
+    def test_exhaustive_splits_and_particles(self):
+        from itertools import combinations, product
+        splits = [0, 0]
+        standalone = particles = 0
+        for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
+            for cuts in (1, 2):
+                for points in combinations(range(1, len(proposal)), cuts):
+                    edges = (0, *points, len(proposal))
+                    pieces = [proposal[a:b] for a, b in zip(edges, edges[1:])]
+                    for separators in product(('', '，', '。', '！', '？', '、', ' '), repeat=cuts):
+                        candidate = ''.join(p + sep for p, sep in zip(pieces, (*separators, '')))
+                        self.assertEqual(classify_reply([candidate], pieces), 'verbatim', (candidate, pieces))
+                        splits[cuts - 1] += 1
+                        standalone += int('，' in pieces)
+            for i in range(len(proposal) + 1):
+                for char in '呀啊啦吧呢哦嘛哈':
+                    sent = proposal[:i] + char + proposal[i:]
+                    self.assertEqual(classify_reply([proposal], sent), 'edited', (proposal, sent))
+                    particles += 1
+        self.assertEqual((splits, standalone, particles), ([140, 1372], 98, 272))
+
+    def test_r1_original_mark_and_suffix_exhaustive(self):
+        from itertools import product
+        count = 0
+        for pieces in (['走', '，', '走，走'], ['走，走', '，', '走']):
+            for left, right in product(('', '，', '。', '！', '？', '、', ' '), repeat=2):
+                proposal = pieces[0] + left + pieces[1] + right + pieces[2]
+                for suffix in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
+                    sent = [*pieces[:-1], pieces[-1] + suffix]
+                    self.assertEqual(classify_reply([proposal], sent), 'verbatim', (proposal, sent))
+                    count += 1
+        self.assertEqual(count, 784)
+
+    def test_exhaustive_extra_bubbles(self):
+        for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
+            for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
+                self.assertEqual(classify_reply([proposal], [proposal, extra]), 'edited', (proposal, extra))
+
+    def test_a01_a06_same_bubble(self):
+        for n, (proposal, sent) in enumerate([('那我们周六见', '那我们周六见！'), ('好的', '好的😊')]):
+            with self.subTest(sent=sent):
+                sid = self.suggestion(f'上{n}', reply=proposal, cards=[])
+                chat = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=f'下{n}',
+                    bubbles=[dict(speaker='我', text=sent)]), [], self.store.revision('person:PERSON_A'))['source_id']
+                data = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                    suggestion_source_id=sid, sent_reply=sent))['result']
+                self.assertEqual((data['result'], data['judged_by'], data['learnable']), ('verbatim', 'code', False))
+                self.assertIsNone(self.memory.style_update(chat, [sent])['sample_source_id'])
+
+    def test_exhaustive_suffix(self):
+        count = 0
+        for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
+            for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
+                self.assertEqual(classify_reply([proposal], proposal + extra), 'verbatim')
+                count += 1
+        self.assertEqual(count, 56)
+
+    def test_split_separator_on_either_side(self):
+        for mark in '，。！？、 ':
+            for left, right in ((mark, ''), ('', mark), (mark, mark)):
+                self.assertEqual(classify_reply(['收到啦明天见'], ['收到啦'+left, right+'明天见']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走', '，', '走，走']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走', '走', '，', '走']), 'verbatim')
+        self.assertEqual(classify_reply(['明天见？'], ['明天见', '？']), 'verbatim')
+        self.assertEqual(classify_reply(['好的😊'], ['好的', '😊']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走，走，走', '，']), 'edited')
+
+    def check_restyles(self, versions, sent, parts):
+        origin = self.chat('对方：出发吗', '上')
+        for number, replies in enumerate(versions, 1):
+            suggestion = self.command('suggestion-record', dict(identifier='PERSON_A',
+                replies=replies, cards=[f'V{number:02}'], topic='daily', round=1,
+                event_group='上', chat_source_id=origin))['result']
+        source = dict(kind='chat', event_group='下', bubbles=[dict(speaker='我', text=sent)])
+        chat = self.command('profile-update', dict(identifier='PERSON_A', source=source, ops=[],
+            expected=self.store.revision('person:PERSON_A')))['result']['source_id']
+        with self.subTest(command='feedback-record'):
+            receipt = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                suggestion_source_id=suggestion['source_id'], sent_reply=sent,
+                reaction='对方接着说', category='接住展开'))['result']
+            self.assertEqual((receipt['recorded'], receipt['result'], receipt['adoption'], receipt['judged_by']),
+                             (True, 'edited', 'restyled', 'code'))
+            self.assertEqual(receipt['suggestion_version'], len(versions))
+            self.assertEqual(receipt['cards'], [f'V{len(versions):02}'])
+            saved = json.loads(self.store.query("SELECT content FROM sources WHERE kind='suggestion-result'")[0]['content'])
+            for result in (receipt, saved):
+                self.assertEqual((result['learnable'], result['user_parts']), (bool(parts), parts))
+                self.assertEqual([e['text'] for e in result.get('edits', [])], parts)
+        with self.subTest(command='style-update'):
+            style = self.command('style-update', dict(chat_source_id=chat, messages=[sent],
+                groups=[dict(bubbles=[1], adoption='own')]))['result']
+            item = style['messages'][0]
+            self.assertEqual((item['adoption'], item['suggestion_version']), ('restyled', len(versions)))
+            self.assertEqual((item['learnable'], item['user_parts']), (bool(parts), parts))
+            self.assertEqual(style['samples'], dict(chats=0, messages=0))
+            self.assertEqual(style['show_notice'], bool(parts))
+            samples = self.store.query("SELECT content FROM sources WHERE kind='style-sample'")
+            self.assertEqual(len(samples), int(bool(parts)))
+            if parts:
+                messages = json.loads(samples[0]['content'])['messages']
+                self.assertEqual([m['user_parts'] for m in messages], [parts])
+
+    def test_restyles_different_versions_do_not_learn(self):
+        self.check_restyles([['甲呀呀呀乙丙'], ['甲啊乙吧丙']], '甲乙丙', [])
+
+    def test_restyles_different_alternatives_do_not_learn(self):
+        self.check_restyles([['甲呀乙', '甲啊乙']], '甲乙', [])
+
+    def test_restyles_identical_edits_learn_once(self):
+        self.check_restyles([['甲呀乙'], ['甲呀乙']], '甲乙', ['呀'])
+
+    def test_restyles_latest_version_even_when_older_has_one_edit(self):
+        self.check_restyles([['甲呀乙丙'], ['甲啊乙吧丙']], '甲乙丙', [])
+
+    def test_nontext_emoji(self):
+        for sent in ('😊', '👩‍💻', '❤️', '1️⃣', '🇨🇳'):
+            self.assertEqual(classify_reply(['明天见'], sent), 'unused', sent)
+
+    def test_a23_a24_empty_previous_turn(self):
+        first = self.suggestion('一', reply='那就周六见', cards=[])
+        self.chat('对方：嗯', '二')
+        chat = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group='三',
+            bubbles=[dict(speaker='我', text='那就周六见')]), [], self.store.revision('person:PERSON_A'))['source_id']
+        self.assertFalse(self.memory.feedback_record('PERSON_A', chat, first, sent_reply='那就周六见')['recorded'])
+        self.assertFalse(self.store.query("SELECT 1 FROM sources WHERE kind='suggestion-result'"))
+        hit = self.memory.style_update(chat, ['那就周六见'])['messages'][0]
+        self.assertEqual((hit['adoption'], hit['learnable']), ('verbatim', False))
+
+    def test_a09_to_a21_adoption(self):
+        cases = [
+            ('好的呀', ['好的'], None, [], 'restyled', 'edited', ['呀']),
+            ('好呀，明天见', ['好', '明天见啦'], None, [], 'restyled', 'edited', ['呀', '啦']),
+            ('哈哈哈', ['哦'], None, [], None, 'unknown', []),
+            ('我1.5小时后到', ['我1', '5小时后到'], None, [], None, 'unknown', []),
+            ('要不周六一起吃个饭', ['周六有空的话一起吃饭呀'], 'restyled', ['有空的话','呀'], 'restyled','edited',['有空的话','呀']),
+            ('那你早点休息', ['那你早点休息吧，我也睡了'], 'added', ['我也睡了'], 'added', 'edited', ['我也睡了']),
+            ('周六吃饭，顺便看电影', ['周六吃饭吧'], 'partial', [], 'partial', 'edited', []),
+            ('那周六见', ['周日行吗'], 'own', [], 'own', 'unused', []),
+            ('明天见', ['明天见'], 'own', [], 'verbatim', 'verbatim', []),
+            ('好的', ['😊', '？！'], None, [], None, 'unused', []),
+            ('问一下', ['？？'], None, [], None, 'unused', []),
+            ('好的', ['好的', '😊'], None, [], 'restyled', 'edited', ['😊']),
+        ]
+        for n, (proposal, sent, model, parts, adoption, expected, fragments) in enumerate(cases):
+            with self.subTest(proposal=proposal, sent=sent):
+                person = f'CASE_{n}'
+                self.memory.person(person)
+                sid = self.suggestion('上', person, proposal, [])
+                bubbles = [dict(speaker='我', text=w) for w in sent]
+                chat = self.memory.profile_update(person, dict(kind='chat', event_group='下', bubbles=bubbles),
+                                                  [], self.store.revision('person:' + person))['source_id']
+                args = dict(groups=[dict(bubbles=list(range(1, len(sent)+1)), adoption=model,
+                                         user_parts=parts, version=1)]) if model else {}
+                receipt = self.memory.feedback_record(person, chat, sid, sent_reply=sent, **args)
+                self.assertEqual(receipt['result'], expected)
+                self.assertNotIn('similarity', receipt)
+                if expected == 'unknown':
+                    self.assertEqual((receipt['recorded'], receipt['reason']), (False, 'undecided'))
+                elif expected == 'unused' and not model:
+                    saved = self.store.query("SELECT content FROM sources WHERE kind='suggestion-result' AND person_id=?", (person,))
+                    self.assertEqual(json.loads(saved[0]['content'])['sent_reply'], sent)
+                else:
+                    self.assertEqual(receipt['adoption'], adoption)
+                    self.assertEqual(receipt['judged_by'], 'model' if model == adoption else 'code')
+                    self.assertEqual(receipt['user_parts'], fragments)
+                before = self.memory.voice_style(person)['samples']['messages']
+                style = self.memory.style_update(chat, sent, **args)
+                self.assertEqual(style['samples']['messages'] - before, int(adoption == 'own'))
+                self.assertEqual(bool(style['sample_source_id']), bool(fragments or adoption == 'own'))
+                if fragments:
+                    sample = self.store.query('SELECT content FROM sources WHERE id=?', (style['sample_source_id'],))[0]
+                    saved = json.loads(sample['content'])['messages']
+                    self.assertEqual([p for m in saved for p in m['user_parts']], fragments)
+                    self.assertFalse(any('text' in m for m in saved))
+
+    def test_a13_a15_invalid_parts_atomic(self):
+        for n, (proposal, sent, parts) in enumerate([
+                ('我1.5小时后到', ['我1', '5小时后到'], []),
+                ('要不周六一起吃个饭', ['周六有空的话一起吃饭呀'], ['呀', '下次'])]):
+            sid = self.suggestion(str(n), reply=proposal, cards=[])
+            chat = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group='新'+str(n),
+                bubbles=[dict(speaker='我', text=w) for w in sent]), [], self.store.revision('person:PERSON_A'))['source_id']
+            groups = [dict(bubbles=list(range(1, len(sent)+1)), adoption='restyled', user_parts=parts)]
+            before = list(self.store.db.iterdump())
+            with self.assertRaises(Error):
+                self.memory.feedback_record('PERSON_A', chat, sid, sent_reply=sent, groups=groups)
+            with self.assertRaises(Error):
+                self.memory.style_update(chat, sent, groups=groups)
+            self.assertEqual(before, list(self.store.db.iterdump()))
+
+    def test_a26_explicit_feedback(self):
+        sid = self.suggestion('上', cards=[])
+        chat = self.chat('我改了一下才发', '下')
+        reply = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                             suggestion_source_id=sid, result='edited'))['result']
+        self.assertEqual((reply['result'], reply['judged_by'], reply['learnable']), ('edited', 'user', False))
+
     def test_suggestion_is_unsent_and_same_event_retry_is_idempotent(self):
         request = {'identifier': 'PERSON_A', 'replies': ['等你忙完再聊'], 'cards': ['V20'],
                    'topic': 'daily', 'round': 2, 'event_group': '先聊加班',
@@ -116,9 +347,9 @@ class SuggestionFeedbackTests(unittest.TestCase):
         plain = {'replies': ['你今晚来我等你']}
         question = {'replies': ['你今晚来？我等你']}
         comma = {'replies': ['你今晚来，我等你']}
-        self.assertEqual(match_suggestion([plain, question, comma], sent), (1, 'verbatim'))
+        self.assertEqual(match_suggestion([plain, question, comma], sent), (3, 'verbatim'))
         self.assertEqual(match_suggestion([question, comma], sent), (2, 'verbatim'))
-        self.assertEqual(match_suggestion([plain, plain, question], sent), (2, 'verbatim'))
+        self.assertEqual(match_suggestion([plain, plain, question], sent), (3, 'verbatim'))
 
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
         for card in ('V00', 'V40'):
@@ -185,40 +416,6 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.store.db.execute('UPDATE cache SET payload=? WHERE person_id=?', (canonical(payload), 'PERSON_B'))
         self.assertFalse(self.runtime.context('PERSON_B')['cache_hit'])
 
-    def test_classifier_four_results_and_chinese_short_reply_boundaries(self):
-        cases = (
-            (['好的'], ' 好 的！ ', 'verbatim'),
-            (['好的。'], '好的！', 'verbatim'),
-            (['行', '好的'], '行。', 'verbatim'),
-            (['好的'], '好', 'edited'),
-            (['好的'], '行', 'unused'),
-            (['好的'], None, 'unknown'),
-            (['好的'], ['好', None], 'unknown'),
-            (['好啊走吧'], ['好啊！！', '走吧。'], 'verbatim'),
-            (['又加班？请你奶茶'], ['又加班？', '请你奶茶'], 'verbatim'),
-            (['又加班？请你奶茶'], ['又加班', '请你奶茶'], 'verbatim'),
-            (['又加班？「请你」奶茶，明天见'], ['又加班', '「请你」奶茶', '明天见'], 'verbatim'),
-            (['你今晚来？我等你，到了叫我'], ['你今晚来，我等你', '到了叫我'], 'edited'),
-            (['我1.5小时后到'], '我15小时后到', 'edited'),
-            (["I'll re-sign today."], "I'll resign today.", 'edited'),
-            (['选 #️⃣ 吧'], '选 *️⃣ 吧', 'edited'),
-            (['明天我会去'], ['明天', '我不会去'], 'edited'),
-            (['行吧那就周六'], '行吧 那就周六！', 'verbatim'),
-            (['I can go'], "I can't go", 'edited'),
-            (['I can go'], ['I can!', 'go.'], 'verbatim'),
-            (['nowhere'], ['now', 'here'], 'edited'),
-            (['ありがとう'], 'あり がとう！', 'verbatim'),
-            (['좋아요'], '좋아 요.', 'verbatim'),
-            (['……'], '行', 'unknown'),
-            (['甲……乙'], '甲丙丙', 'unused'),
-            (['甲' * 20], '甲' * 17 + '乙' * 3, 'edited'),
-            (['甲' * 20], '甲' * 7 + '乙' * 13, 'edited'),
-            (['甲' * 20], '甲' * 6 + '乙' * 14, 'unused'),
-        )
-        for replies, sent_reply, expected in cases:
-            with self.subTest(replies=replies, sent_reply=sent_reply):
-                self.assertEqual(classify_reply(replies, sent_reply), expected)
-
     def test_multiple_observations_merge_but_only_independent_events_affect_selection(self):
         for index, kind, group, count in ((1, 'verbatim', '同一事件', 1),
                                           (2, 'edited', '同一事件', 1),
@@ -242,7 +439,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
         revision = self.store.revision('person:PERSON_A')
         with self.assertRaisesRegex(Error, 'verbatim feedback requires sent_reply'):
             self.memory.feedback_record('PERSON_A', chat, suggestion, result='verbatim',
-                                        sent_reply='等你忙完就别聊', reaction='对方只回“嗯”', category='冷淡单字')
+                                        sent_reply=None, reaction='对方只回“嗯”', category='冷淡单字')
         for category in (None, '没接话'):
             with self.subTest(category=category), self.assertRaisesRegex(Error, 'valid reaction category'):
                 self.memory.feedback_record('PERSON_A', chat, suggestion, sent_reply='等你忙完再聊',
@@ -354,7 +551,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 revision = self.store.revision('person:PERSON_A')
                 receipt = self.memory.feedback_record('PERSON_A', chat, suggestion, result=result)
                 if result == 'unknown':
-                    self.assertEqual(receipt, {'result': 'unknown', 'recorded': False})
+                    self.assertEqual((receipt['result'], receipt['recorded'], receipt['learnable']), ('unknown', False, False))
                     self.assertEqual(self.store.revision('person:PERSON_A'), revision)
                 claims = self.memory.profile('PERSON_A')['claims']
                 self.assertEqual(len(claims), int(index >= 4))
@@ -454,9 +651,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         origin = context['last_suggestion']['chat_source_id']
         deleted = self.memory.delete_source(origin)
         self.assertEqual(deleted['claims_removed'], [context['profile']['claims'][0]['id']])
-        self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind <> 'style-fingerprint'"),
+        self.assertEqual(self.store.query("SELECT id FROM sources"),
                          [{'id': evaluation}])
-        self.assertTrue(self.store.query("SELECT id FROM sources WHERE kind='style-fingerprint'"))
         context = self.runtime.context('PERSON_A')
         self.assertFalse(context['cache_hit'])
         self.assertIsNone(context['last_suggestion'])

@@ -57,6 +57,15 @@ class Experience(unittest.TestCase):
         self.store.db.execute('UPDATE claims SET updated_at=? WHERE id=?', ('2026-11-02T08:00:00+00:00', result['claim_id']))
         return result['claim_id']
 
+    def test_a34_health_preserves_legacy_binary_slot(self):
+        self.store.db.execute('INSERT INTO config VALUES(?,?)', (b'legacy', b'old'))
+        for _ in range(2):
+            code, output = self.cli('health', data=True)
+            self.assertEqual(code, 0)
+            self.assertTrue(output['result']['warnings'])
+            stored = self.store.db.execute("SELECT data FROM config WHERE typeof(scope)='blob'").fetchone()
+            self.assertEqual(stored[0], b'old')
+
     def test_bound_context_works_in_new_process_without_data_argument(self):
         self.claim('喜欢散步')
         self.bind()
