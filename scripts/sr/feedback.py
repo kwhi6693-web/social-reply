@@ -18,12 +18,16 @@ REACTION_PREFIX = re.compile(r'\[反应\]\s*\[V[0-9]{2}\]')
 REACTION_CLAIM = re.compile(rf'\[反应\] \[({CARD_ID.pattern})\] ({"|".join(REACTION_CATEGORIES)})：.+')
 SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_source_id'}
 PARTICLES = frozenset('呀啊啦吧呢哦嘛哈')
-SEPARATORS = frozenset(',。!?、 ')
+SEPARATORS = ',。!?、 '
 OUTCOMES = {'verbatim': 'verbatim', 'restyled': 'edited', 'added': 'edited',
             'partial': 'edited', 'own': 'unused'}
 KEYCAP = re.compile(r'[#*0-9]\ufe0f?\u20e3')
 EMOJI = re.compile(r'[\U0001f000-\U0001faff\u2600-\u27bf'
                    r'\ufe0e\ufe0f\u200d\u20e3\U000e0020-\U000e007f©®™❤]')
+
+
+# Compile only on split replies. Match keycaps before counting digits as text.
+EDGE_PATTERN = f'(?:{KEYCAP.pattern}|{EMOJI.pattern}|[{re.escape(SEPARATORS)}])+'
 
 
 def _fold(value):
@@ -104,17 +108,13 @@ def _changes(before, after, reply, messages, ends):
             used += size
 
 
-# Match a whole keycap before its digit can count as text.
-EDGE = re.compile(f'(?:{KEYCAP.pattern}|{EMOJI.pattern}|[{re.escape("".join(sorted(SEPARATORS)))}])+')
-
-
 def _at_boundaries(value, cuts, *, restyled=False):
     """Drop only decorations at actual cuts, counting text rather than repeated substrings."""
     if not cuts:
         return value
     kept = []
     start = offset = 0
-    for edge in EDGE.finditer(value):
+    for edge in re.finditer(EDGE_PATTERN, value):
         span = value[start:edge.start()]
         kept.append(span)
         offset += len(_surface(span)[0]) if restyled else len(span)
@@ -210,24 +210,25 @@ def best_match(versions, sent_reply):
     if any(not isinstance(m, str) or not m.strip() for m in messages):
         return Match()
     pieces = [_fold(m) for m in messages]
-    text_indices = [i for i, piece in enumerate(pieces) if _normalized_reply(piece, folded=True)]
-    if not text_indices:
+    last = len(pieces) - 1
+    while last >= 0 and not _normalized_reply(pieces[last], folded=True):
+        last -= 1
+    if last < 0:
         return Match(judged_by='code', nontext=True)
-    last = text_indices[-1]
     trailing = last < len(pieces) - 1
     body = pieces[:last + 1]
     if trailing:
         body[-1] = _without_suffix(body[-1])
     # The same cut coordinates apply to every alternative. Keep empty entries
     # so a change still points at its original bubble after stripping edges.
-    widths = [len(EDGE.sub('', part)) for part in body] if len(body) > 1 else []
+    widths = [len(re.sub(EDGE_PATTERN, '', part)) for part in body] if len(body) > 1 else []
     cuts = set(accumulate(widths[:-1]))
     cleaned = [_at_boundaries(part, {0, width}) for part, width in zip(body, widths)] if cuts else body
     edit_cuts = set(accumulate(len(_surface(part)[0]) for part in cleaned[:-1]))
     ends = list(accumulate(map(len, cleaned)))
     joined = ''.join(cleaned)
     sent = _normalized_reply(joined)
-    literal = EDGE.sub('', joined) if cuts else joined
+    literal = re.sub(EDGE_PATTERN, '', joined) if cuts else joined
     core, marks = _surface(joined)
     edits = []
     for version in range(len(versions), 0, -1):
@@ -247,7 +248,7 @@ def best_match(versions, sent_reply):
                 if not core:
                     continue
                 # Only fall back to content offsets if particles themselves changed.
-                if cuts and EDGE.sub('', base) != literal:
+                if cuts and re.sub(EDGE_PATTERN, '', base) != literal:
                     candidate = _at_boundaries(base, edit_cuts, restyled=True)
                 other, previous = _surface(candidate)
                 if other != core:
