@@ -286,10 +286,6 @@ def match_suggestion(versions, sent_reply):
     return match.version, match.result
 
 
-def classify_reply(replies, sent_reply):
-    return best_match([{'replies': replies}], sent_reply).result
-
-
 def card_ids(cards):
     if (not isinstance(cards, list) or len(cards) > 39 or
             any(not isinstance(card, str) or not CARD_ID.fullmatch(card) for card in cards)):

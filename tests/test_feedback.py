@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from sr.feedback import classify_reply, match_suggestion
+from sr.feedback import best_match, match_suggestion
 from sr.integrity import Error, Store, canonical
 from sr.knowledge import Knowledge
 from sr.memory import Memory
@@ -56,8 +56,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
 
     def test_issue16_decimal_and_hyphen(self):
         for proposal, sent in [('我1.5小时后到', ['我1', '5小时后到']), ('re-sign', ['re', 'sign'])]:
-            self.assertEqual(classify_reply([proposal], sent), 'unknown')
-            self.assertEqual(classify_reply([proposal], ''.join(sent)), 'unknown')
+            self.assertEqual(best_match([{'replies': [proposal]}], sent).result, 'unknown')
+            self.assertEqual(best_match([{'replies': [proposal]}], ''.join(sent)).result, 'unknown')
 
     def test_issue17_question(self):
         proposal = self.suggestion('一', reply='明天见', cards=[])
@@ -66,11 +66,11 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual((receipt['result'], receipt['adoption'], receipt['user_parts']), ('edited', 'restyled', ['？']))
 
     def test_repeated_boundary(self):
-        self.assertEqual(classify_reply(['走，走，走'], ['走', '走，走']), 'verbatim')
-        self.assertEqual(classify_reply(['好呀，那周六下午三点见'], ['好呀', '那周六下午三点见']), 'verbatim')
-        self.assertEqual(classify_reply(['收到啦明天见'], ['收到啦', '明天见']), 'verbatim')
-        self.assertEqual(classify_reply(['OK'], 'ok'), 'verbatim')
-        self.assertEqual(classify_reply(['ＯＫ'], 'ok'), 'verbatim')
+        self.assertEqual(best_match([{'replies': ['走，走，走']}], ['走', '走，走']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['好呀，那周六下午三点见']}], ['好呀', '那周六下午三点见']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['收到啦明天见']}], ['收到啦', '明天见']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['OK']}], 'ok').result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['ＯＫ']}], 'ok').result, 'verbatim')
 
     def test_a02_to_a05_no_style_sample(self):
         for index, (proposal, pieces) in enumerate([
@@ -99,13 +99,13 @@ class SuggestionFeedbackTests(unittest.TestCase):
                     pieces = [proposal[a:b] for a, b in zip(edges, edges[1:])]
                     for separators in product(('', '，', '。', '！', '？', '、', ' '), repeat=cuts):
                         candidate = ''.join(p + sep for p, sep in zip(pieces, (*separators, '')))
-                        self.assertEqual(classify_reply([candidate], pieces), 'verbatim', (candidate, pieces))
+                        self.assertEqual(best_match([{'replies': [candidate]}], pieces).result, 'verbatim', (candidate, pieces))
                         splits[cuts - 1] += 1
                         standalone += int('，' in pieces)
             for i in range(len(proposal) + 1):
                 for char in '呀啊啦吧呢哦嘛哈':
                     sent = proposal[:i] + char + proposal[i:]
-                    self.assertEqual(classify_reply([proposal], sent), 'edited', (proposal, sent))
+                    self.assertEqual(best_match([{'replies': [proposal]}], sent).result, 'edited', (proposal, sent))
                     particles += 1
         self.assertEqual((splits, standalone, particles), ([140, 1372], 98, 272))
 
@@ -117,14 +117,14 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 proposal = pieces[0] + left + pieces[1] + right + pieces[2]
                 for suffix in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
                     sent = [*pieces[:-1], pieces[-1] + suffix]
-                    self.assertEqual(classify_reply([proposal], sent), 'verbatim', (proposal, sent))
+                    self.assertEqual(best_match([{'replies': [proposal]}], sent).result, 'verbatim', (proposal, sent))
                     count += 1
         self.assertEqual(count, 784)
 
     def test_exhaustive_extra_bubbles(self):
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
             for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
-                self.assertEqual(classify_reply([proposal], [proposal, extra]), 'edited', (proposal, extra))
+                self.assertEqual(best_match([{'replies': [proposal]}], [proposal, extra]).result, 'edited', (proposal, extra))
 
     def test_a01_a06_same_bubble(self):
         for n, (proposal, sent) in enumerate([('那我们周六见', '那我们周六见！'), ('好的', '好的😊')]):
@@ -138,14 +138,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 self.assertIsNone(self.memory.style_update(chat, [sent])['sample_source_id'])
 
     def test_b3_keep_punctuation_away_from_cut(self):
-        from sr.feedback import best_match
         match = best_match([{'replies': ['好😊呀明天见']}], ['好呀', '明天见'])
         self.assertEqual(match.result, 'edited')
         self.assertEqual(match.fields()['user_parts'], ['😊'])
 
     def test_b3_boundary_and_extra_matrix(self):
         from itertools import product
-        from sr.feedback import best_match
 
         emoji = ('', '😊', '👩‍💻', '❤️', '1️⃣')
         punctuation = tuple('，。！？、')
@@ -171,19 +169,19 @@ class SuggestionFeedbackTests(unittest.TestCase):
         count = 0
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
             for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
-                self.assertEqual(classify_reply([proposal], proposal + extra), 'verbatim')
+                self.assertEqual(best_match([{'replies': [proposal]}], proposal + extra).result, 'verbatim')
                 count += 1
         self.assertEqual(count, 56)
 
     def test_split_separator_on_either_side(self):
         for mark in '，。！？、 ':
             for left, right in ((mark, ''), ('', mark), (mark, mark)):
-                self.assertEqual(classify_reply(['收到啦明天见'], ['收到啦'+left, right+'明天见']), 'verbatim')
-        self.assertEqual(classify_reply(['走，走，走'], ['走', '，', '走，走']), 'verbatim')
-        self.assertEqual(classify_reply(['走，走，走'], ['走', '走', '，', '走']), 'verbatim')
-        self.assertEqual(classify_reply(['明天见？'], ['明天见', '？']), 'verbatim')
-        self.assertEqual(classify_reply(['好的😊'], ['好的', '😊']), 'verbatim')
-        self.assertEqual(classify_reply(['走，走，走'], ['走，走，走', '，']), 'edited')
+                self.assertEqual(best_match([{'replies': ['收到啦明天见']}], ['收到啦'+left, right+'明天见']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['走，走，走']}], ['走', '，', '走，走']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['走，走，走']}], ['走', '走', '，', '走']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['明天见？']}], ['明天见', '？']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['好的😊']}], ['好的', '😊']).result, 'verbatim')
+        self.assertEqual(best_match([{'replies': ['走，走，走']}], ['走，走，走', '，']).result, 'edited')
 
     def check_restyles(self, versions, sent, parts):
         origin = self.chat('对方：出发吗', '上')
@@ -234,7 +232,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
 
     def test_nontext_emoji(self):
         for sent in ('😊', '👩‍💻', '❤️', '1️⃣', '🇨🇳'):
-            self.assertEqual(classify_reply(['明天见'], sent), 'unused', sent)
+            self.assertEqual(best_match([{'replies': ['明天见']}], sent).result, 'unused', sent)
 
     def test_a23_a24_empty_previous_turn(self):
         first = self.suggestion('一', reply='那就周六见', cards=[])
