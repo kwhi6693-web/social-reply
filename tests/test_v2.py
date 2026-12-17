@@ -183,6 +183,22 @@ class Acceptance(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(p/'social-reply.sqlite3')) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],99)
 
+    def test_config_cycle_and_check_reply_cli(self):
+        def cli(command, **request):
+            script = Path(__file__).resolve().parents[1] / 'scripts' / 'social_reply.py'
+            result = subprocess.run([sys.executable, '-B', str(script), '--data', str(self.store.root), command],
+                                    input=canonical(request), encoding='utf-8', capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)['result']
+        before = cli('config-get', scope='global')
+        cli('config-set', scope='global', data={'style_learning': False}, expected=before['revision'])
+        changed = cli('config-get', scope='global')
+        self.assertFalse(changed['config']['style_learning'])
+        cli('config-reset', scope='global', expected=changed['revision'])
+        self.assertEqual(cli('config-get', scope='global')['config'], before['config'])
+        self.assertEqual(cli('check-reply', reply='好啊', config={'max_chars': 2})['violations'], [])
+        self.assertTrue(cli('check-reply', reply='好啊', config={'max_chars': 1})['violations'])
+
     def test_null_versions_cannot_bypass_protection(self):
         with self.assertRaises(Error):self.store.configure('global',{'tone':'自然'},None)
         with self.assertRaises(Error):self.memory.delete_person('PERSON_A',None)

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -14,6 +15,33 @@ SCRIPT = ROOT / 'scripts' / 'validate_skill.py'
 
 
 class BootstrapTests(unittest.TestCase):
+    @unittest.skipUnless((ROOT / '.git').exists(), 'requires a Git checkout')
+    def test_a35_git_archive_and_installed_cli(self):
+        excluded = ['scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py']
+        for item in excluded + ['tests/fixtures/profile-chat/M02.png']:
+            self.assertTrue((ROOT / item).is_file())
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'skill.zip'
+            subprocess.run(['git', 'archive', '--worktree-attributes', '--format=zip', '--prefix=social-reply/',
+                            '-o', str(archive), 'HEAD'], cwd=ROOT, check=True)
+            with zipfile.ZipFile(archive) as bundle:
+                paths = {p.removeprefix('social-reply/') for p in bundle.namelist()}
+                self.assertFalse(set(excluded).intersection(paths))
+                self.assertFalse(any(p.startswith('tests/') or p.endswith('.png') for p in paths))
+                self.assertIn('SKILL.md', paths)
+            destination = Path(directory).resolve() / 'unpacked'
+            extracted = subprocess.run([sys.executable, '-B', 'scripts/social_reply.py', 'extract'],
+                input=json.dumps(dict(archive=str(archive), destination=str(destination))),
+                capture_output=True, cwd=ROOT, encoding='utf-8')
+            self.assertEqual(extracted.returncode, 0, extracted.stdout + extracted.stderr)
+            installed = destination / 'social-reply'
+            cli = [sys.executable, '-B', 'scripts/social_reply.py', '--data', str(Path(directory).resolve() / 'private')]
+            for command in ['init', 'health']:
+                result = subprocess.run(cli + [command], input='{}', cwd=installed,
+                                        capture_output=True, encoding='utf-8')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)['result']['integrity'], 'ok')
+
     def test_installable_entry_has_no_scaffold_markers(self):
         text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
         self.assertTrue(text.startswith('---\nname: social-reply\n'))

@@ -94,12 +94,13 @@ def dispatch(store, command, request):
     if command=='suggestion-record':return m.suggestion_record(**request)
     if command=='feedback-record':return m.feedback_record(**request)
     if command=='style-update':return m.style_update(**request)
+    if command=='style-notice-ack':return m.style_notice_ack(**request)
     if command=='style-reset':return m.style_reset(**request)
     if command=='claim-upsert':return m.claim_upsert(**request)
     if command=='source-add':return m.source(**request)
     if command=='source-get':
         rows=store.query("SELECT * FROM sources WHERE id=? AND person_id IS ? "
-                         "AND kind NOT IN ('style-fingerprint','style-off-fingerprint')",
+                         "AND kind NOT IN ('style-off','style-fingerprint','style-off-fingerprint')",
                          (request['source_id'],request.get('identifier')))
         if not rows:raise Error('source not found in authorized scope')
         if rows[0]['kind']=='chat' and rows[0]['digest'].startswith('bubbles:'):
@@ -109,7 +110,7 @@ def dispatch(store, command, request):
         limit=request.get('limit',50);offset=request.get('offset',0)
         if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or offset<0:raise Error('invalid page')
         return store.query("SELECT id,kind,digest,event_group,created_at FROM sources WHERE person_id IS ? "
-                           "AND kind NOT IN ('style-fingerprint','style-off-fingerprint') ORDER BY id LIMIT ? OFFSET ?",
+                           "AND kind NOT IN ('style-off','style-fingerprint','style-off-fingerprint') ORDER BY id LIMIT ? OFFSET ?",
                            (request.get('identifier'),limit,offset))
     if command=='source-delete':return m.delete_source(**request)
     if command=='person-delete':return m.delete_person(**request)
@@ -139,7 +140,12 @@ def dispatch(store, command, request):
         return {'version':version,'rules':[json.loads(r['data']) for r in store.query('SELECT data FROM core_rules WHERE version=? ORDER BY id',(version,))]}
     if command=='migrate':return migrate(store,request)
     if command=='health':
-        return {'integrity':store.db.execute('PRAGMA integrity_check').fetchone()[0],
+        legacy = store.db.execute(
+            "SELECT EXISTS(SELECT 1 FROM sources WHERE kind IN ('style-fingerprint','style-off-fingerprint') "
+            "OR digest LIKE 'hmac:%' OR digest LIKE 'bubbles:hmac:%') OR EXISTS("
+            "SELECT 1 FROM config WHERE typeof(scope)='blob')"
+        ).fetchone()[0]
+        return {'warnings': ['旧版风格记录可清理'] if legacy else [], 'integrity':store.db.execute('PRAGMA integrity_check').fetchone()[0],
                 'foreign_keys':not bool(store.db.execute('PRAGMA foreign_key_check').fetchall()),'schema':2,'core_version':k.version()}
     raise Error('unknown command')
 
@@ -160,7 +166,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, style-notice-ack, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
