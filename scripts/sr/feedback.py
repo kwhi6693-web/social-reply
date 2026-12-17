@@ -146,25 +146,19 @@ class Match:
 
     def fields(self):
         data = dict(adoption=self.adoption, judged_by=self.judged_by,
-                    learnable=self.adoption in ('own', 'added', 'restyled'), user_parts=list(self.parts))
+                    learnable=self.adoption == 'own' or bool(self.parts), user_parts=list(self.parts))
         if self.changes:
             data['edits'] = [dict(action=action, text=part) for action, part in self.changes]
         return data
 
 
-def fewest_edits(matches):
-    """Only attribute a version when both character and fragment counts agree."""
-    def choose(size):
-        return min(matches, key=lambda m: (size(m), -m.version))
-
-    by_parts = choose(lambda m: len(m.changes))
-    by_chars = choose(lambda m: sum(len(part) for _, part in m.changes))
-    if by_parts is not by_chars:
-        raise Error('fragment and character counts select different edits; attribution pending')
-    if any(m.version == by_parts.version and len(m.changes) == len(by_parts.changes)
-           and m.changes != by_parts.changes for m in matches):
-        raise Error('different edits tied in the same delivery; attribution pending')
-    return by_parts
+def resolve_restyles(matches):
+    """Prefer the newest version, keeping delivery order for alternatives."""
+    latest = max(matches, key=lambda match: match.version)
+    if any(match.changes != latest.changes for match in matches):
+        # Adoption is known but no single edit can be attributed to the user.
+        return Match('restyled', latest.version, 'code')
+    return latest
 
 
 def best_match(versions, sent_reply):
@@ -203,7 +197,7 @@ def best_match(versions, sent_reply):
                     changes = tuple((action, _original_part(part, reply if action == 'remove' else ''.join(messages)))
                                     for action, part in changes)
                     edits.append(Match('restyled', version, 'code', tuple(p for _, p in changes), changes))
-    return fewest_edits(edits) if edits else Match()
+    return resolve_restyles(edits) if edits else Match()
 
 
 def _original_part(part, text):

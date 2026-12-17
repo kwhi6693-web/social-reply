@@ -143,10 +143,52 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual(classify_reply(['好的😊'], ['好的', '😊']), 'verbatim')
         self.assertEqual(classify_reply(['走，走，走'], ['走，走，走', '，']), 'edited')
 
-    def test_version_fewest_edits_then_newest(self):
-        older, newer = dict(replies=['甲呀乙丙']), dict(replies=['甲啊乙吧丙'])
-        self.assertEqual(match_suggestion([older, newer], '甲乙丙'), (1, 'edited'))
-        self.assertEqual(match_suggestion([older, dict(replies=['甲乙啊丙'])], '甲乙丙'), (2, 'edited'))
+    def check_restyles(self, versions, sent, parts):
+        origin = self.chat('对方：出发吗', '上')
+        for number, replies in enumerate(versions, 1):
+            suggestion = self.command('suggestion-record', dict(identifier='PERSON_A',
+                replies=replies, cards=[f'V{number:02}'], topic='daily', round=1,
+                event_group='上', chat_source_id=origin))['result']
+        source = dict(kind='chat', event_group='下', bubbles=[dict(speaker='我', text=sent)])
+        chat = self.command('profile-update', dict(identifier='PERSON_A', source=source, ops=[],
+            expected=self.store.revision('person:PERSON_A')))['result']['source_id']
+        with self.subTest(command='feedback-record'):
+            receipt = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                suggestion_source_id=suggestion['source_id'], sent_reply=sent,
+                reaction='对方接着说', category='接住展开'))['result']
+            self.assertEqual((receipt['recorded'], receipt['result'], receipt['adoption'], receipt['judged_by']),
+                             (True, 'edited', 'restyled', 'code'))
+            self.assertEqual(receipt['suggestion_version'], len(versions))
+            self.assertEqual(receipt['cards'], [f'V{len(versions):02}'])
+            saved = json.loads(self.store.query("SELECT content FROM sources WHERE kind='suggestion-result'")[0]['content'])
+            for result in (receipt, saved):
+                self.assertEqual((result['learnable'], result['user_parts']), (bool(parts), parts))
+                self.assertEqual([e['text'] for e in result.get('edits', [])], parts)
+        with self.subTest(command='style-update'):
+            style = self.command('style-update', dict(chat_source_id=chat, messages=[sent],
+                groups=[dict(bubbles=[1], adoption='own')]))['result']
+            item = style['messages'][0]
+            self.assertEqual((item['adoption'], item['suggestion_version']), ('restyled', len(versions)))
+            self.assertEqual((item['learnable'], item['user_parts']), (bool(parts), parts))
+            self.assertEqual(style['samples'], dict(chats=0, messages=0))
+            self.assertEqual(style['show_notice'], bool(parts))
+            samples = self.store.query("SELECT content FROM sources WHERE kind='style-sample'")
+            self.assertEqual(len(samples), int(bool(parts)))
+            if parts:
+                messages = json.loads(samples[0]['content'])['messages']
+                self.assertEqual([m['user_parts'] for m in messages], [parts])
+
+    def test_restyles_different_versions_do_not_learn(self):
+        self.check_restyles([['甲呀呀呀乙丙'], ['甲啊乙吧丙']], '甲乙丙', [])
+
+    def test_restyles_different_alternatives_do_not_learn(self):
+        self.check_restyles([['甲呀乙', '甲啊乙']], '甲乙', [])
+
+    def test_restyles_identical_edits_learn_once(self):
+        self.check_restyles([['甲呀乙'], ['甲呀乙']], '甲乙', ['呀'])
+
+    def test_restyles_latest_version_even_when_older_has_one_edit(self):
+        self.check_restyles([['甲呀乙丙'], ['甲啊乙吧丙']], '甲乙丙', [])
 
     def test_nontext_emoji(self):
         for sent in ('😊', '👩‍💻', '❤️', '1️⃣', '🇨🇳'):

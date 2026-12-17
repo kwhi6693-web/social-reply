@@ -3,7 +3,7 @@ from itertools import groupby
 import re
 import unicodedata
 
-from .feedback import Match, _normalized_reply, best_match, bubble_value, fewest_edits, model_match, sticker
+from .feedback import Match, _normalized_reply, best_match, bubble_value, resolve_restyles, model_match, sticker
 from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
@@ -107,8 +107,8 @@ def classify_messages(bubbles, requested, deliveries, groups):
                 single = Match()
             options = (full, single, model)
             match = max(options, key=lambda item: item.rank)
-            if match.adoption == 'restyled' and single.changes and full.changes:
-                match = fewest_edits([full, single])
+            if match.adoption == single.adoption == full.adoption == 'restyled' and single is not full:
+                match = resolve_restyles([full, single])
             fields = match.fields()
             if match is full and len(words) > 1 and match.changes:
                 changes = []
