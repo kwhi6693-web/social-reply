@@ -157,6 +157,41 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.store.get_config('PERSON_A'), {})
         self.assertEqual(self.samples(), [])
 
+    def test_punctuation_only_never_starts_learning(self):
+        words = ['？？', '…！']
+        chat = self.chat('PERSON_A', '一', words)
+        result = self.command('style-update', dict(chat_source_id=chat, messages=words,
+                              ops=[dict(content='[风格:标点] 连用问号')]))['result']
+        self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
+        self.assertFalse(any(m['learnable'] for m in result['messages']))
+        self.assertFalse(result['show_notice'])
+        self.assertIsNone(result['sample_source_id'])
+        self.assertEqual(self.samples(), [])
+
+    def test_punctuation_does_not_unlock_style_but_attached_marks_survive(self):
+        op = dict(content='[风格:标点] 句末连用问号')
+        self.learn('PERSON_A', '一', ['甲', '乙', '丙', '丁'], ops=[op])
+        _, standalone = self.learn('PERSON_A', '二', ['？？'], ops=[op])
+        self.assertEqual(standalone['samples'], {'chats': 1, 'messages': 4})
+        self.assertFalse(standalone['ready'])
+        self.assertEqual(self.voice()['global'], {})
+        _, mixed = self.learn('PERSON_A', '三', ['到了吗？？', '！'], ops=[op])
+        self.assertEqual([m['learnable'] for m in mixed['messages']], [True, False])
+        self.assertEqual(mixed['samples'], {'chats': 2, 'messages': 5})
+        self.assertTrue(mixed['ready'])
+        self.assertEqual(self.voice()['global'], {'punctuation': '句末连用问号'})
+        sample = next(s for s in self.samples() if s['id'] == mixed['sample_source_id'])
+        self.assertEqual([m['text'] for m in json.loads(sample['content'])['messages']], ['到了吗？？'])
+
+    def test_punctuation_in_existing_samples_does_not_count(self):
+        self.learn('PERSON_A', '一', ['甲', '乙', '丙', '丁'])
+        chat = self.chat('PERSON_A', '二', ['？？'])
+        old = dict(person_id='PERSON_A', chat_source_id=chat, messages=[dict(line=1, text='？？', kind='self')])
+        with self.store.write('person:SELF') as db:
+            self.memory._insert_source(db, 'SELF', 'style-sample', canonical(old), sha(chat), '二')
+        self.assertEqual(self.voice()['samples'], {'chats': 1, 'messages': 4})
+        self.assertFalse(self.voice()['ready'])
+
     def test_independent_chats_and_message_threshold_and_notice(self):
         op = {'content': '[风格:句长] 喜用短句'}
         first, receipt = self.learn('PERSON_A', '第一轮', ['好啊', '明白', '可以'], ops=[op])

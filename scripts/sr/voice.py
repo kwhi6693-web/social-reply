@@ -70,7 +70,9 @@ def classify_messages(bubbles, requested, deliveries):
             if full.version and not full.learnable and (not match.version or full.priority() > match.priority()):
                 match = full
             kind = 'self' if match.result in ('unknown', 'unused') else match.result
-            outcome = dict(line=i + 1, kind=kind, learnable=match.learnable or not match.version)
+            # Keep standalone punctuation in the group comparison, but never sample it on its own.
+            learnable = (match.learnable or not match.version) and bool(_normalized_reply(words))
+            outcome = dict(line=i + 1, kind=kind, learnable=learnable)
             if match.version and kind != 'self':
                 source_id, number, _ = deliveries[match.version - 1]
                 outcome.update(suggestion_source_id=source_id, suggestion_version=number)
@@ -81,7 +83,11 @@ def sample_stats(samples):
     seen, groups = set(), set()
     for sample in samples:
         for message in sample['messages']:
-            key = (sample['person_id'], normalized_words(message['text']))
+            # Older samples can contain standalone punctuation.
+            words = _normalized_reply(message['text'])
+            if not words:
+                continue
+            key = (sample['person_id'], words)
             if key not in seen:
                 seen.add(key)
                 groups.add(sample['event_group'])
