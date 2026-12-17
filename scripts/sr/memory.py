@@ -156,13 +156,17 @@ class Memory:
     def __init__(self, store):
         self.s = store
 
+    @staticmethod
+    def _validated_aliases(aliases):
+        if not isinstance(aliases, list) or len(aliases) > 16:
+            raise Error('invalid aliases')
+        return list(dict.fromkeys(text(alias, 80) for alias in aliases))
+
     def person(self, identifier, aliases=None, allow_recreate=False):
         identifier = person_id(identifier)
         aliases = [] if aliases is None else aliases
         if type(allow_recreate) is not bool:raise Error('recreation requires an explicit boolean')
-        if not isinstance(aliases,list) or len(aliases)>16:
-            raise Error('invalid aliases')
-        aliases = list(dict.fromkeys(text(a,80) for a in aliases))
+        aliases = self._validated_aliases(aliases)
         with self.s.write('person:'+identifier) as db:
             if db.execute('SELECT 1 FROM tombstones WHERE id=?',(identifier,)).fetchone() and allow_recreate is not True:
                 raise Error('deleted person cannot be rebuilt without explicit recreation')
@@ -184,8 +188,7 @@ class Memory:
 
     def update_aliases(self,identifier,aliases,expected):
         person_id(identifier);expected_version(expected)
-        if not isinstance(aliases,list) or len(aliases)>16:raise Error('invalid aliases')
-        values=list(dict.fromkeys(text(a,80) for a in aliases))
+        values = self._validated_aliases(aliases)
         with self.s.write('person:'+identifier,expected) as db:
             if not db.execute('SELECT 1 FROM people WHERE id=?',(identifier,)).fetchone():raise Error('person unavailable')
             db.execute('UPDATE people SET aliases=? WHERE id=?',(canonical(values),identifier))
@@ -229,7 +232,8 @@ class Memory:
         return digest, self._find_source(db, owner, kind, digest)
 
     def _mark_learning_off(self, db, owner, source_id):
-        if self.style_switches()['style_learning'] or self._find_source(db, owner, 'style-off', sha(source_id)):
+        learning = self.s.get_config('global').get('style_learning', STYLE_DEFAULTS['style_learning'])
+        if learning or self._find_source(db, owner, 'style-off', sha(source_id)):
             return False
         self._insert_source(db, owner, 'style-off', '', sha(source_id), source_id, sent=False)
         return True
@@ -283,6 +287,7 @@ class Memory:
                     data = json.loads(existing['content'])
                     if data.get('chat_source_id') not in (None, chat_source_id) or data['round'] != round:
                         raise Error('suggestion deliveries for one event must use the same chat source and round')
+                    times = data.get('version_times', [])
                     # Pre-fix records had a single delivery and no chat binding.
                     versions = data.get('versions') or [{key: data[key] for key in ('replies', 'cards', 'topic')}]
                     if delivery in versions and data.get('chat_source_id'):
@@ -302,7 +307,6 @@ class Memory:
                         'round': round, 'versions': versions}
                 if existing and len(versions) > 1:
                     # Old records only have a source timestamp. A rewrite must not renew earlier versions.
-                    times = json.loads(existing['content']).get('version_times', [])
                     data['version_times'] = times or [existing['created_at']] * (len(versions) - 1)
                     data['version_times'].append(now())
                 if existing:
@@ -405,8 +409,6 @@ class Memory:
         existing = {claim_label(row['content']): row for row in self._style_claims(db)}
         changed = False
         for label, (content, sources) in updates.items():
-            if set(sources) - samples.keys():
-                raise Error('style evidence must refer to saved SELF style samples')
             previous = existing.get(label)
             refs = {sample_id, *sources}
             if previous and previous['content'] == content:
@@ -429,6 +431,7 @@ class Memory:
 
     def _refresh_style_claims(self, db, samples):
         removed = []
+        global_ready = None
         for claim in self._style_claims(db):
             surviving = [samples[row[0]] for row in db.execute(
                 'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],),
@@ -437,9 +440,12 @@ class Memory:
                 db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
                 removed.append(claim['id'])
                 continue
-            ready = style_ready(sample_stats(surviving))
             if any('user_parts' in m for sample in surviving for m in sample['messages']):
-                ready = style_ready(sample_stats(samples.values()))
+                if global_ready is None:
+                    global_ready = style_ready(sample_stats(samples.values()))
+                ready = global_ready
+            else:
+                ready = style_ready(sample_stats(surviving))
             confidence, status = ('medium', 'active') if ready else ('low', 'pending')
             if (confidence, status) != (claim['confidence'], claim['status']):
                 db.execute('UPDATE claims SET confidence=?,status=?,updated_at=? WHERE id=?',

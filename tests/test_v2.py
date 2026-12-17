@@ -113,7 +113,7 @@ class Acceptance(unittest.TestCase):
         rule = dict(id='V39', topic='other', content='示例', conditions='示例',
                     limits='示例', source_refs=['builtin:V39'])
         with self.assertRaisesRegex(Error, 'invalid theory topic'):
-            self.knowledge.validate_rule(rule, bundled=True)
+            self.knowledge.validate_rule(rule)
 
     def test_extension_default_off(self):
         result = Runtime(self.store).context('PERSON_A', 'daily')
