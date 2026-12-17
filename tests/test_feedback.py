@@ -1,5 +1,6 @@
 """Private suggestion storage, attributed outcomes, and profile feedback."""
 import json
+from difflib import SequenceMatcher
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from sr.feedback import classify_reply, match_suggestion
+from sr.feedback import best_match, classify_reply, match_suggestion
 from sr.integrity import Error, Store, canonical
 from sr.knowledge import Knowledge
 from sr.memory import Memory
@@ -53,6 +54,107 @@ class SuggestionFeedbackTests(unittest.TestCase):
                                               sent_reply='等你忙完再聊' if result == 'verbatim' else None,
                                               reaction=reaction, category=category)
         return suggestion, chat, receipt
+
+    def test_issue16_decimal_and_hyphen_at_real_split(self):
+        for proposal, sent in [('我1.5小时后到', ['我1', '5小时后到']), ('re-sign', ['re', 'sign'])]:
+            with self.subTest(proposal=proposal):
+                self.assertEqual(classify_reply([proposal], sent), 'edited')
+
+    def test_issue17_standalone_question(self):
+        self.assertEqual(classify_reply(['明天见'], ['明天见', '？']), 'edited')
+
+    def incoming(self, person, words):
+        bubbles = [dict(speaker='我', text=w) for w in words]
+        source = dict(kind='chat', bubbles=bubbles, event_group='实发')
+        return self.memory.profile_update(person, source, [], self.store.revision('person:' + person))['source_id']
+
+    def test_a01_to_a11_feedback_and_actual_sampling(self):
+        cases = [
+            ('那我们周六见', ['那我们周六见！'], 'verbatim', False, []),
+            ('好呀，那周六下午三点见', ['好呀', '那周六下午三点见'], 'verbatim', False, []),
+            ('那我们周六下午见吧', ['那我们周六下午见'], 'edited', False, []),
+            ('明天一起去看电影或者逛街', ['明天一起去吃饭'], 'edited', False, []),
+            ('要不周六一起吃个饭', ['周六有空的话一起吃饭呀'], 'edited', True, [0]),
+            ('周末要不要一起去看展', ['刚下班，累死'], 'unused', True, [0]),
+            ('好的', ['好的'], 'verbatim', False, []),
+            ('好的呀', ['好的'], 'edited', True, [0]),
+            ('明天见', ['明天见', '？'], 'edited', False, []),
+            ('我1.5小时后到', ['我1', '5小时后到'], 'edited', False, []),
+            ('好的', ['好的', '今天确实没空'], 'edited', True, [1]),
+        ]
+        for i, (proposal, words, expected, learnable, lines) in enumerate(cases, 1):
+            with self.subTest(acceptance=i):
+                person = f'CASE{i}'
+                self.memory.person(person)
+                suggestion = self.suggestion('建议', person, proposal, [])
+                chat = self.incoming(person, words)
+                def record():
+                    return self.memory.feedback_record(person, chat, suggestion, sent_reply=words)
+                outcome = record()
+                self.assertEqual((outcome['result'], outcome['learnable']), (expected, learnable))
+                sent = ''.join(words).rstrip('！？').replace('，', ',')
+                score = SequenceMatcher(None, proposal.replace('，', ''), sent, autojunk=False).ratio()
+                self.assertEqual(outcome['similarity'], score)
+                self.assertEqual(record(), dict(outcome, duplicate=True))
+                row = self.store.query("SELECT content FROM sources WHERE person_id=? AND kind='suggestion-result'",
+                                       (person,))[0]
+                stored = json.loads(row['content'])
+                self.assertEqual((stored['similarity'], stored['learnable']), (score, learnable))
+                receipt = self.memory.style_update(chat, words)
+                samples = self.store.query('SELECT content FROM sources WHERE id=?', (receipt['sample_source_id'],))
+                actual = [m['line'] for r in samples for m in json.loads(r['content'])['messages']]
+                self.assertEqual(actual, lines)
+
+    def test_a12_same_turn_and_cross_turn(self):
+        large, small = '明晚一起去看电影吃饭吗', '明天一起去看电影或者逛街'
+        sent = '明天一起去吃饭'
+        for person, same in [('PERSON_A', True), ('PERSON_B', False)]:
+            if not same:
+                earlier = self.suggestion('旧', person, small, ['V19'])
+            origin = self.chat('一起出去吗', '上轮', person)
+            def deliver(reply, card):
+                return self.memory.suggestion_record(person, [reply], [card], 'daily', 2, '上轮', origin)['source_id']
+            suggestion = deliver(large, 'V20')
+            if same:
+                deliver(small, 'V21')
+            chat = self.incoming(person, [sent])
+            if not same:
+                with self.assertRaises(Error):
+                    self.memory.feedback_record(person, chat, earlier, sent_reply=sent, cards=[])
+            result = self.memory.feedback_record(person, chat, suggestion, sent_reply=sent,
+                                                 category='接住展开', reaction='好啊')
+            self.assertEqual((result['suggestion_version'], result['cards'], result['learnable']),
+                             (2, ['V21'], False) if same else (1, ['V20'], True))
+            self.assertEqual(round(result['similarity'], 2), 0.53 if same else 0.67)
+            style = self.memory.style_update(chat, [sent])
+            self.assertEqual(style['suggestion_source_id'], suggestion if same else earlier)
+            self.assertIsNone(style['sample_source_id'])
+
+    def test_explicit_result_and_text_metrics_are_independent(self):
+        for i, (result, sent) in enumerate([('edited', None), ('unused', None), ('unused', '等你忙完再聊'),
+                                            ('edited', '等你忙完再聊'), ('verbatim', '天空')]):
+            suggestion = self.suggestion(f'建议{i}', cards=[])
+            chat = self.chat(f'记录{i}', f'新{i}')
+            outcome = self.memory.feedback_record('PERSON_A', chat, suggestion, result=result, sent_reply=sent)
+            self.assertEqual((outcome['result'], outcome['similarity'], outcome['learnable']),
+                             (result, 0.0 if sent == '天空' else 1.0 if sent else None, sent == '天空'))
+
+    def test_thresholds_and_candidate_order(self):
+        for count in (6, 7, 8):
+            match = best_match([dict(replies=['甲' * 20])], '甲' * count + '乙' * (20 - count))
+            self.assertEqual(match.result, 'unused' if count < 7 else 'edited')
+        for count in (13, 14, 15):
+            proposal = 'abcdefghijklmnopqrst'
+            sent = proposal[:7] + '乙' * (20 - count) + proposal[27 - count:]
+            match = best_match([dict(replies=[proposal])], sent)
+            self.assertEqual(match.similarity, count / 20)
+            self.assertEqual(match.learnable, count < 14)
+        for count in (5, 6, 7):
+            sent = '甲' * count + '乙' * (10 - count)
+            self.assertEqual(best_match([dict(replies=['甲' * 20])], sent).learnable, count < 6)
+        self.assertEqual(best_match([dict(replies=['tide'])], 'diet').similarity, 0.25)
+        self.assertEqual(match_suggestion([dict(replies=['甲乙丙丁戊']), dict(replies=['甲乙丙丁己庚'])],
+                                          '甲乙丙丁'), (1, 'edited'))
 
     def test_suggestion_is_unsent_and_same_event_retry_is_idempotent(self):
         request = {'identifier': 'PERSON_A', 'replies': ['等你忙完再聊'], 'cards': ['V20'],
@@ -116,9 +218,9 @@ class SuggestionFeedbackTests(unittest.TestCase):
         plain = {'replies': ['你今晚来我等你']}
         question = {'replies': ['你今晚来？我等你']}
         comma = {'replies': ['你今晚来，我等你']}
-        self.assertEqual(match_suggestion([plain, question, comma], sent), (1, 'verbatim'))
+        self.assertEqual(match_suggestion([plain, question, comma], sent), (3, 'verbatim'))
         self.assertEqual(match_suggestion([question, comma], sent), (2, 'verbatim'))
-        self.assertEqual(match_suggestion([plain, plain, question], sent), (2, 'verbatim'))
+        self.assertEqual(match_suggestion([plain, plain, question], sent), (3, 'verbatim'))
 
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
         for card in ('V00', 'V40'):
@@ -206,7 +308,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
             (['行吧那就周六'], '行吧 那就周六！', 'verbatim'),
             (['I can go'], "I can't go", 'edited'),
             (['I can go'], ['I can!', 'go.'], 'verbatim'),
-            (['nowhere'], ['now', 'here'], 'edited'),
+            (['nowhere'], ['now', 'here'], 'verbatim'),
             (['ありがとう'], 'あり がとう！', 'verbatim'),
             (['좋아요'], '좋아 요.', 'verbatim'),
             (['……'], '行', 'unknown'),
@@ -242,7 +344,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
         revision = self.store.revision('person:PERSON_A')
         with self.assertRaisesRegex(Error, 'verbatim feedback requires sent_reply'):
             self.memory.feedback_record('PERSON_A', chat, suggestion, result='verbatim',
-                                        sent_reply='等你忙完就别聊', reaction='对方只回“嗯”', category='冷淡单字')
+                                        sent_reply=None, reaction='对方只回“嗯”', category='冷淡单字')
         for category in (None, '没接话'):
             with self.subTest(category=category), self.assertRaisesRegex(Error, 'valid reaction category'):
                 self.memory.feedback_record('PERSON_A', chat, suggestion, sent_reply='等你忙完再聊',
@@ -354,7 +456,7 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 revision = self.store.revision('person:PERSON_A')
                 receipt = self.memory.feedback_record('PERSON_A', chat, suggestion, result=result)
                 if result == 'unknown':
-                    self.assertEqual(receipt, {'result': 'unknown', 'recorded': False})
+                    self.assertEqual(receipt, {'result': 'unknown', 'recorded': False, 'similarity': None, 'learnable': False})
                     self.assertEqual(self.store.revision('person:PERSON_A'), revision)
                 claims = self.memory.profile('PERSON_A')['claims']
                 self.assertEqual(len(claims), int(index >= 4))
@@ -454,9 +556,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         origin = context['last_suggestion']['chat_source_id']
         deleted = self.memory.delete_source(origin)
         self.assertEqual(deleted['claims_removed'], [context['profile']['claims'][0]['id']])
-        self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind <> 'style-fingerprint'"),
+        self.assertEqual(self.store.query("SELECT id FROM sources"),
                          [{'id': evaluation}])
-        self.assertTrue(self.store.query("SELECT id FROM sources WHERE kind='style-fingerprint'"))
         context = self.runtime.context('PERSON_A')
         self.assertFalse(context['cache_hit'])
         self.assertIsNone(context['last_suggestion'])

@@ -1,10 +1,10 @@
 """Private-chat style evidence and the portable VOICE section."""
-import hmac
+from itertools import groupby
 import re
 import unicodedata
 
-from .feedback import _normalized_reply, match_suggestion
-from .integrity import Error, STYLE_FIELDS, canonical, text, voice_key
+from .feedback import _normalized_reply, best_match
+from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
@@ -12,6 +12,7 @@ VOICE_LIMIT = 200
 MIN_CHATS = 2
 MIN_MESSAGES = 5
 NOTICE_SCOPE = 'notice:SELF'
+PENDING_NOTICE = 'notice-pending:SELF'
 STYLE_LABELS = {f'风格:{name}': key for key, name in STYLE_FIELDS.items()}
 VOICE_STATS = re.compile(
     r'状态[:：]\s*学习(?:开启|关闭)\s*\|\s*提示[:：]\s*(?:已关闭|已显示|未显示)\s*\|\s*'
@@ -29,97 +30,51 @@ def normalized_words(words):
     return _normalized_reply(words) or unicodedata.normalize('NFKC', words).strip()
 
 
-def scoped_mac(db, owner, purpose='voice'):
-    """Bind every digest to its library, person and purpose."""
-    prefix = canonical([purpose, owner]).encode('utf-8') + b'\x00'
-    base = hmac.new(voice_key(db, create=True), prefix, 'sha256')
-
-    def digest(words):
-        mac = base.copy()
-        mac.update(words.encode('utf-8'))
-        return mac.hexdigest()
-
-    return digest
-
-
-def _windows(words, width, mac):
-    return (mac(words[i:i + width]) for i in range(len(words) - width + 1))
-
-
-def fingerprint(words, mac):
-    """Unordered MACs only. Keep storage linear even for long replies."""
-    parts = ''.join(' ' if unicodedata.category(c).startswith('P') else c for c in words).split()
-    hashes = {mac(part) for part in parts}
-    for width in (1, 2, 3):
-        hashes.update(_windows(words, width, mac))
-    return sorted(hashes)
-
-
-class StyleFilter:
-    """Index one person's deliveries for the duration of one style-update."""
-
-    def __init__(self, deliveries, mac):
-        self.mac = mac
-        self.versions = []
-        self.refs = []
-        self.live = {}
-        for source_id, versions in deliveries:
-            for number, version in enumerate(versions, 1):
-                self.versions.append(version)
-                self.refs.append((source_id, number))
-                for reply in version['replies']:
-                    self.live[normalized_words(reply)] = (source_id, number)
-        self.archived = {}
-
-    def excluded(self, words):
-        if words in self.live:
-            return self.live[words]
-        for reply, ref in self.live.items():
-            if words in reply:
-                return ref
-        if self.archived:
-            digest = self.mac(words)
-            if digest in self.archived:
-                return (None, None)
-            # With the sentence deleted, require all windows in the SAME reply.
-            # Reordered or repeated windows can conservatively exclude extra text.
-            candidates = list(self.archived.values())
-            if any(digest in hashes for hashes in candidates):
-                return (None, None)
-            if len(words) > 3:
-                for window in _windows(words, 3, self.mac):
-                    candidates = [hashes for hashes in candidates if window in hashes]
-                    if not candidates:
-                        return None
-                return (None, None)
-        return None
-
-    def classify(self, line, words):
-        ref = self.excluded(normalized_words(words))
-        result = {'line': line + 1, 'kind': 'verbatim' if ref else 'self'}
-        if not ref and self.versions:
-            version, kind = match_suggestion(self.versions, words)
-            if kind == 'edited':
-                result['kind'] = kind
-                ref = self.refs[version - 1]
-        if ref and ref[0]:
-            result.update(suggestion_source_id=ref[0], suggestion_version=ref[1])
-        return result
-
-
 def verified_messages(bubbles, messages, limit):
-    """Select ordered positions without interpreting quoted lines as speakers."""
+    """Verify the original speaker, position and optional stable bubble ID."""
     if not isinstance(messages, list):
         raise Error('messages must be an ordered list of the user’s sent messages')
-    available = ((i, item['text']) for i, item in enumerate(bubbles) if item['speaker'] == '我')
+    available = ((i, b) for i, b in enumerate(bubbles) if b['speaker'] == '我')
     verified = []
     for message in messages:
-        message = text(message, limit)
-        match = next(((index, words) for index, words in available if words == message), None)
-        if match is None:
+        bubble_id = None
+        if isinstance(message, dict):
+            if set(message) != {'id', 'text'}:
+                raise Error('expected a message string or {id, text}')
+            bubble_id = text(message['id'], 120)
+            message = message['text']
+        words = text(message, limit)
+        index = next((i for i, b in available if b['text'] == words
+                      and (bubble_id is None or b.get('id') == bubble_id)), None)
+        if index is None:
             raise Error('each message must match its own 我：bubble in the saved private chat, in order')
-        verified.append(match[0])
+        verified.append(index)
     return verified
+
+
+def classify_messages(bubbles, requested, deliveries):
+    """Group before selecting positions so unrequested bubbles cannot erase a boundary."""
+    versions = [delivery for _, _, delivery in deliveries]
+    selected = set(requested)
+    for speaker, items in groupby(enumerate(bubbles), key=lambda pair: pair[1]['speaker']):
+        if speaker != '我':
+            continue
+        group = [(i, item['text']) for i, item in items]
+        if not any(i in selected for i, _ in group):
+            continue
+        full = best_match(versions, [words for _, words in group])
+        for i, words in group:
+            if i not in selected:
+                continue
+            match = full if len(group) == 1 else best_match(versions, words)
+            if full.version and not full.learnable and (not match.version or full.priority() > match.priority()):
+                match = full
+            kind = 'self' if match.result in ('unknown', 'unused') else match.result
+            outcome = dict(line=i + 1, kind=kind, learnable=match.learnable or not match.version)
+            if match.version and kind != 'self':
+                source_id, number, _ = deliveries[match.version - 1]
+                outcome.update(suggestion_source_id=source_id, suggestion_version=number)
+            yield i, outcome
 
 
 def sample_stats(samples):

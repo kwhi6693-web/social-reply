@@ -1,6 +1,7 @@
 """Validation and comparison for private-chat suggestion feedback."""
 import re
 import unicodedata
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from .integrity import Error, text
@@ -36,76 +37,99 @@ def _join_reply_parts(parts):
     return ''.join(joined)
 
 
-def _normalized_reply(reply):
-    if not isinstance(reply, str):
-        return ''
-    value = unicodedata.normalize('NFKC', reply).casefold().strip()
-    while value and unicodedata.category(value[-1]).startswith('P'):
-        value = value[:-1].rstrip()
-    return _join_reply_parts(value.split())
+def _normalized_reply(reply, *, first=True, last=True):
+    value = unicodedata.normalize('NFKC', reply).strip()
+    start, end = 0, len(value)
+    # Inside a group only ordinary separators may disappear at a bubble boundary.
+    def trim(char, outer):
+        return char.isspace() or (unicodedata.category(char).startswith('P') if outer else char in ',。!?、')
+
+    while start < end and trim(value[start], first):
+        start += 1
+    while end > start and trim(value[end - 1], last):
+        end -= 1
+    return _join_reply_parts(value[start:end].split())
 
 
-def _skip_separators(reply, offset):
-    while offset < len(reply):
-        char = reply[offset]
-        if not (char.isspace() or unicodedata.category(char).startswith('P')):
-            break
-        offset += 1
-    return offset
+def _fold_boundaries(candidate, sent, breaks):
+    """Drop ordinary separators only where adjacent matching text spans a real split."""
+    if not breaks or candidate == sent:
+        return candidate
+    matcher = SequenceMatcher(None, candidate, sent, autojunk=False)
+    chunks = []
+    for tag, i, j, left, right in matcher.get_opcodes():
+        gap = candidate[i:j]
+        if (tag == 'delete' and left in breaks and i and j < len(candidate)
+                and all(c in ',。!?、 ' for c in gap)
+                and candidate[i-1] == sent[left-1] and candidate[j] == sent[left]):
+            continue
+        chunks.append(gap)
+    return ''.join(chunks)
 
 
-def _is_non_cjk_alnum(char):
-    return char.isalnum() and not _is_cjk(char)
+@dataclass(frozen=True)
+class Match:
+    version: int | None = None
+    result: str = 'unknown'
+    similarity: float | None = None
+    learnable: bool = False
+
+    def priority(self):
+        return (self.result == 'verbatim', self.result == 'edited', not self.learnable,
+                self.similarity, self.version)
 
 
-def _matches_message_boundaries(reply, parts):
-    if not reply.startswith(parts[0]):
-        return False
-    offset = len(parts[0])
-    for part in parts[1:]:
-        next_content = _skip_separators(reply, offset)
-        # Leading punctuation in the next message still has to match.
-        start = next_content - _skip_separators(part, 0)
-        if start < offset or not reply.startswith(part, start):
-            return False
-        if next_content == offset and _is_non_cjk_alnum(reply[offset - 1]) and _is_non_cjk_alnum(part[0]):
-            return False
-        offset = start + len(part)
-    return offset == len(reply)
+def _compare(candidate, sent, punctuation, version):
+    if candidate == sent:
+        return Match(version, 'edited' if punctuation else 'verbatim', 1.0, False)
+    matcher = SequenceMatcher(None, candidate, sent, autojunk=False)
+    score = matcher.ratio()
+    if len(sent) >= 4:
+        longest = matcher.find_longest_match().size
+        if score >= 0.70 or (longest >= 4 and longest * 5 >= len(sent) * 3):
+            return Match(version, 'edited', score, False)
+    return Match(version, 'edited' if score >= EDITED_THRESHOLD else 'unused', score, True)
 
 
-def match_suggestion(versions, sent_reply, *, exact_only=False):
-    """Return the closest 1-based delivery and result, or (None, 'unknown')."""
+def best_match(versions, sent_reply):
+    """Compare a single bubble or a complete group against each delivery."""
     messages = sent_reply if isinstance(sent_reply, list) else [sent_reply]
-    if not messages or any(not isinstance(part, str) or not part.strip() for part in messages):
-        return None, 'unknown'
-    parts = [part for message in messages if (part := _normalized_reply(message))]
-    if not parts:
-        return None, 'unknown'
-    sent = _join_reply_parts(parts)
-    candidates = [(_normalized_reply(reply), version)
-                  for version, delivery in enumerate(versions, 1) for reply in delivery['replies']]
-    for candidate, version in reversed(candidates):
-        if candidate == sent:
-            return version, 'verbatim'
-    if len(parts) > 1:
-        for candidate, version in reversed(candidates):
-            if _matches_message_boundaries(candidate, parts):
-                return version, 'verbatim'
-    if exact_only:
-        return None, 'unknown'
+    if not messages or any(not isinstance(m, str) or not m.strip() for m in messages):
+        return Match()
+    bodies = [m for m in messages if _normalized_reply(m)]
+    punctuation = len(bodies) != len(messages)
+    words = [_normalized_reply(m, first=i == 0, last=i == len(bodies) - 1)
+             for i, m in enumerate(bodies)]
+    if not words:
+        return Match()
+    sent = ''.join(words)
+    breaks = set()
+    offset = 0
+    for word in words[:-1]:
+        offset += len(word)
+        breaks.add(offset)
+    best = None
+    for version in range(len(versions), 0, -1):
+        for reply in versions[version - 1]['replies']:
+            candidate = _normalized_reply(reply)
+            if not candidate:
+                continue
+            candidate = _fold_boundaries(candidate, sent, breaks)
+            match = _compare(candidate, sent, punctuation, version)
+            if match.result == 'verbatim':
+                return match
+            if best is None or match.priority() > best.priority():
+                best = match
+    return best or Match()
 
-    scores = ((SequenceMatcher(None, candidate, sent, autojunk=False).ratio(), version)
-              for candidate, version in candidates if candidate)
-    score, version = max(scores, default=(0.0, None))
-    if version is None:
-        return None, 'unknown'
-    return version, 'edited' if score >= EDITED_THRESHOLD else 'unused'
+
+def match_suggestion(versions, sent_reply):
+    match = best_match(versions, sent_reply)
+    return match.version, match.result
 
 
 def classify_reply(replies, sent_reply):
-    """Compare one delivery containing one or more candidate replies."""
-    return match_suggestion([{'replies': replies}], sent_reply)[1]
+    return best_match([{'replies': replies}], sent_reply).result
 
 
 def card_ids(cards):

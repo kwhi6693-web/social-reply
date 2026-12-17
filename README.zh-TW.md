@@ -122,8 +122,9 @@ context返回資料，由宿主模型繼續生成成稿。不要把完整JSON展
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可選 claim_id、status。支援自由文字反應，帶卡號的反應使用 feedback-record。 |
 | profile-update | identifier、expected、source、ops（最多 5 條帶標籤的變動）。一對一私聊來源傳 kind（值為 chat）、bubbles（舊版 content 不採樣）、event_group。見[畫像記憶](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每輪最多儲存 10 版，綁定產生它們的聊天，記為未傳送來源。 |
-| feedback-record | identifier、chat_source_id、suggestion_source_id。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。原樣須有相符的 sent_reply，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
-| style-update | chat_source_id、有序的 messages，可選 ops、tuning。核驗使用者原話，排除此人歷次建議及子字串，按正規化正文去重。刪除建議或重設風格保留指紋，刪除人物時清除。 |
+| feedback-record | identifier、chat_source_id、suggestion_source_id。回傳 similarity 和 learnable。可選 result、sent_reply（字串或有序陣列）、cards、suggestion_version。明確指定原樣須有 sent_reply，回流依指定結果記錄，學習依原文判斷，寫入知識卡反應須提供 category 和 reaction。見[畫像記憶](references/profile-memory.md)。 |
+| style-update | 傳 chat_source_id、按順序排列的 messages（字串或 {id, text}），可選 ops、tuning。逐則和整組對照 30 天內最近 30 個有建議的輪次，排除原樣、小改及與關閉期間完全相同的訊息。 |
+| style-notice-ack | 首次提示確認送達後傳空物件。可重複確認。 |
 | style-reset | 空物件。清除 SELF 風格樣本、結論及所有人物微調。 |
 | profile-card | identifier。輸出 PROFILE 與 VOICE 兩節純文字，放在同一個複製區塊。 |
 | card-check | identifier、content。唯讀核對貼回的 PROFILE v2.2 或 v2.3 卡與目標代號或已登記的別名，丟棄對象不符的 VOICE 微調。 |
@@ -183,3 +184,11 @@ Benchmark測量本地上下文準備：SQL讀取、邏輯資料檔案、位元�
 三份 README 已本地化；鏈接的實現參考資料和技能入口尚未完整翻譯。
 
 程式碼和自寫文件採用MIT；第三方影片和使用者資料的權利不由本許可授予。
+
+## 維護者
+
+在儲存庫中完成驗證與測試，再從已核驗的提交產生安裝包。封裝自動排除維護工具和測試目錄。
+
+```sh
+git archive --format=zip --prefix=social-reply/ -o ../social-reply.zip HEAD
+```

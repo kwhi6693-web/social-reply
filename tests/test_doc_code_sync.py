@@ -221,6 +221,17 @@ class DocCodeSyncTests(unittest.TestCase):
         documented = set(re.split('[、或]', match.group(1)))
         self.assertEqual(documented, TOPICS)
 
+    def test_a30_voice_guidance_and_ack(self):
+        import hashlib
+        voice = (ROOT / 'references/voice.md').read_text(encoding='utf-8')
+        self.assertNotIn('指纹', voice)
+        self.assertIn('style-notice-ack', (ROOT / 'SKILL.md').read_text(encoding='utf-8'))
+        guide = voice.split('## 没有存储时的判断标准\n\n')[1].split('\n## ')[0].rstrip()
+        self.assertEqual(guide.count('- 建议「'), 9)
+        # Exact approved text including the two extra examples.
+        self.assertEqual(hashlib.sha256(guide.encode()).hexdigest(),
+                         '4adbcc5f59bb05a30b97bcda0e13c5a524b139073b3cdba4ecb914f05b2da733')
+
     def test_skill_cli_subcommands_exist(self):
         text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
         commands = set(re.findall(COMMAND_INVOCATION, text))

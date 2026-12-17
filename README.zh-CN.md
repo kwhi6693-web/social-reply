@@ -122,8 +122,9 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可选 claim_id、status。支持自由文本反应，带卡号的反应使用 feedback-record。 |
 | profile-update | identifier、expected、source、ops（最多 5 条带标签的变动）。一对一私聊来源传 kind（值为 chat）、bubbles（旧版 content 不采样）、event_group。见[画像记忆](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每轮最多保存 10 版，绑定生成它们的聊天，记为未发送来源。 |
-| feedback-record | identifier、chat_source_id、suggestion_source_id。可选 result、sent_reply（字符串或有序数组）、cards、suggestion_version。原样须有匹配的 sent_reply，写入知识卡反应须提供 category 和 reaction。见[画像记忆](references/profile-memory.md)。 |
-| style-update | chat_source_id、有序的 messages，可选 ops、tuning。核验用户原话，排除此人历次建议及子串，按规范化正文去重。删除建议或重置风格保留指纹，删除人物时清除。 |
+| feedback-record | identifier、chat_source_id、suggestion_source_id。返回 similarity 和 learnable。可选 result、sent_reply（字符串或有序数组）、cards、suggestion_version。显式原样须有 sent_reply，回流按显式结果记，学习按原文判断，写入知识卡反应须提供 category 和 reaction。见[画像记忆](references/profile-memory.md)。 |
+| style-update | 传 chat_source_id、按顺序排列的 messages（字符串或 {id, text}），可选 ops、tuning。逐条和整组对照 30 天内最近 30 个有建议的轮次，排除原样、小改及与关闭期间完全相同的消息。 |
+| style-notice-ack | 首次提示确认送达后传空对象。可重复确认。 |
 | style-reset | 空对象。清除 SELF 风格样本、结论及所有人物微调。 |
 | profile-card | identifier。输出 PROFILE 与 VOICE 两节纯文本，放在同一个复制块。 |
 | card-check | identifier、content。只读核对贴回的 PROFILE v2.2 或 v2.3 卡与目标代号或已登记的别名，丢弃对象不符的 VOICE 微调。 |
@@ -183,3 +184,11 @@ Benchmark测量本地上下文准备：SQL读取、逻辑数据文件、字节�
 三份 README 已本地化；链接的实现参考资料和技能入口尚未完整翻译。
 
 代码和自写文档采用MIT；第三方视频和用户资料的权利不由本许可授予。
+
+## 维护者
+
+在仓库中完成验证与测试，再从已核验的提交生成安装包。归档自动排除维护工具和测试目录。
+
+```sh
+git archive --format=zip --prefix=social-reply/ -o ../social-reply.zip HEAD
+```
