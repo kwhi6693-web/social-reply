@@ -322,20 +322,6 @@ class Memory:
             (source_id, identifier),
         ).fetchone()
 
-    @classmethod
-    def _latest_suggestion(cls, db, identifier, before=None):
-        rows = db.execute(
-            "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
-            "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
-            (identifier, before, before),
-        )
-        for row in rows:
-            data = json.loads(row['content'])
-            origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
-            if origin and (before is None or origin['rowid'] < before):
-                return row, data
-        return None
-
     @staticmethod
     def _feedback_result(db, identifier, suggestion_source_id):
         return db.execute(
@@ -344,12 +330,16 @@ class Memory:
         ).fetchone()
 
     def last_suggestion(self, identifier):
-        suggestion = self._latest_suggestion(self.s.db, identifier)
-        if suggestion is None:
-            return None
-        row, data = suggestion
-        return dict(data, source_id=row['id'],
-                    feedback_recorded=self._feedback_result(self.s.db, identifier, row['id']) is not None)
+        db = self.s.db
+        rows = db.execute(
+            "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? "
+            "AND kind='suggestion' AND sent=0 ORDER BY rowid DESC", (identifier,))
+        for row in rows:
+            data = json.loads(row['content'])
+            if self._owned_chat(db, identifier, data.get('chat_source_id')):
+                return dict(data, source_id=row['id'],
+                            feedback_recorded=self._feedback_result(db, identifier, row['id']) is not None)
+        return None
 
     def style_switches(self, global_config=None):
         if global_config is None:
