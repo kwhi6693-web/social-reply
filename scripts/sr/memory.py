@@ -756,7 +756,7 @@ class Memory:
                     else:
                         previous_chat = self._previous_unused_chat(db, identifier, row['rowid'], card)
                         content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
-                        if previous_chat and not self._claim_by_content(db, identifier, content):
+                        if previous_chat and not self._find_claim(db, identifier, content):
                             claims = self._feedback_claims(db, identifier)
                             if self._feedback_has_room(claims, '待核实'):
                                 self._write_claim(db, identifier, None, content, [previous_chat, chat_source_id],
@@ -888,13 +888,13 @@ class Memory:
         with self.s.write('person:'+identifier,expected) as db:
             legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
             self._validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status)
-            existing = self._claim_by_content(db, identifier, content)
+            existing = self._find_claim(db, identifier, content)
             if existing and preserve_existing:
                 return {'claim_id': existing['id'], 'preserved_existing': True, 'legacy_cleaned': legacy_cleaned}
             if existing and claim_id is None:
                 claim_id = existing['id']
             if claim_id:
-                previous = self._claim_by_id(db, identifier, claim_id)
+                previous = self._find_claim(db, identifier, claim_id, by_id=True)
                 require_unstructured_claim(previous['content'])
                 if previous['reason'] == STYLE_REASON:
                     raise Error('use style-update for learned style claims')
@@ -939,15 +939,11 @@ class Memory:
         return evidence
 
     @staticmethod
-    def _claim_by_content(db, identifier, content):
-        return db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.content=? AND {VALID_CLAIM_SQL}',
-                          (identifier, content)).fetchone()
-
-    @staticmethod
-    def _claim_by_id(db, identifier, claim_id):
-        row = db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.id=? AND {VALID_CLAIM_SQL}',
-                         (identifier, claim_id)).fetchone()
-        if row is None:
+    def _find_claim(db, identifier, value, *, by_id=False):
+        key = 'c.id' if by_id else 'c.content'
+        row = db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND {key}=? AND {VALID_CLAIM_SQL}',
+                         (identifier, value)).fetchone()
+        if by_id and row is None:
             raise Error('claim does not belong to person')
         return row
 
@@ -1083,8 +1079,8 @@ class Memory:
         dimension = claim_label(content)
         if dimension not in (*DIMENSIONS, *STYLE_DIMENSIONS) or not content.partition(']')[2].strip():
             raise Error('profile claim must start with a field label followed by its conclusion')
-        match = self._claim_by_content(db, identifier, content)
-        existing = self._claim_by_id(db, identifier, claim_id) if claim_id is not None else match
+        match = self._find_claim(db, identifier, content)
+        existing = self._find_claim(db, identifier, claim_id, by_id=True) if claim_id is not None else match
         existing_id = existing['id'] if existing else None
         if match and match['id'] != existing_id:
             raise Error('another claim already has this conclusion')
@@ -1094,7 +1090,7 @@ class Memory:
                 len(set(merge_from)) != len(merge_from) or existing_id in merge_from or
                 (merge_from and existing is None)):
             raise Error('merge_from must list distinct, other claims to combine into an existing claim')
-        merged = [self._claim_by_id(db, identifier, ref) for ref in merge_from]
+        merged = [self._find_claim(db, identifier, ref, by_id=True) for ref in merge_from]
         for claim in ([existing] if existing else []) + merged:
             require_unstructured_claim(claim['content'])
             if claim['reason'] == STYLE_REASON:
@@ -1371,7 +1367,7 @@ class Memory:
                 legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
             existing = None
             if retain_anonymized is not None and identifier is not None:
-                existing = self._claim_by_content(db, identifier, retain_anonymized)
+                existing = self._find_claim(db, identifier, retain_anonymized)
             affected = db.execute(
                 'SELECT c.id,c.person_id,c.content FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
                 'WHERE cs.source_id=? AND c.reason<>?', (source_id, STYLE_REASON),
