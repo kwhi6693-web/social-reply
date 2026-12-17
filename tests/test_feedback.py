@@ -137,6 +137,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 self.assertEqual((data['result'], data['judged_by'], data['learnable']), ('verbatim', 'code', False))
                 self.assertIsNone(self.memory.style_update(chat, [sent])['sample_source_id'])
 
+    def test_b3_keep_punctuation_away_from_cut(self):
+        from sr.feedback import best_match
+        match = best_match([{'replies': ['好😊呀明天见']}], ['好呀', '明天见'])
+        self.assertEqual(match.result, 'edited')
+        self.assertEqual(match.fields()['user_parts'], ['😊'])
+
     def test_b3_boundary_and_extra_matrix(self):
         from itertools import product
         from sr.feedback import best_match

@@ -1,5 +1,6 @@
 """Validation and comparison for private-chat suggestion feedback."""
 from bisect import bisect_right
+from collections import Counter
 from itertools import accumulate
 import re
 import unicodedata
@@ -33,8 +34,8 @@ def _decoration(char):
     return char.isspace() or unicodedata.category(char).startswith('P') or bool(EMOJI.fullmatch(char))
 
 
-def _normalized_reply(reply):
-    value = _fold(reply)
+def _normalized_reply(reply, *, folded=False):
+    value = reply if folded else _fold(reply)
     left, right = 0, len(value)
     while left < right:
         if keycap := KEYCAP.match(value, left):
@@ -103,29 +104,41 @@ def _changes(before, after, reply, messages, ends):
             used += size
 
 
-def _at_boundaries(candidate, pieces):
-    """Consume each real boundary once. Standalone marks must occur at that edge."""
-    offset = 0
-    for i, part in enumerate(pieces):
-        standalone = not _normalized_reply(part)
-        if i:
-            if standalone:
-                # Ordinary separators can surround an original punctuation bubble.
-                while (offset < len(candidate) and candidate[offset] in SEPARATORS
-                       and not candidate.startswith(part, offset)):
-                    offset += 1
-            else:
-                while offset < len(candidate) and candidate[offset] in SEPARATORS:
-                    offset += 1
-                part = part.lstrip(',。!?、 ')
-        if not standalone:
-            if i == len(pieces) - 1:
-                return _without_suffix(candidate[offset:]) == _without_suffix(part)
-            part = part.rstrip(',。!?、 ')
-        if not candidate.startswith(part, offset):
-            return False
-        offset += len(part)
-    return not candidate[offset:].strip(',。!?、 ')
+# Match a whole keycap before its digit can count as text.
+EDGE = re.compile(f'(?:{KEYCAP.pattern}|{EMOJI.pattern}|[{re.escape("".join(sorted(SEPARATORS)))}])+')
+
+
+def _at_boundaries(value, cuts, *, restyled=False):
+    """Drop only decorations at actual cuts, counting text rather than repeated substrings."""
+    if not cuts:
+        return value
+    kept = []
+    start = offset = 0
+    for edge in EDGE.finditer(value):
+        span = value[start:edge.start()]
+        kept.append(span)
+        offset += len(_surface(span)[0]) if restyled else len(span)
+        if offset not in cuts:
+            kept.append(edge.group())
+        start = edge.end()
+    return ''.join(kept) + value[start:]
+
+
+def _trailing_edits(original, pieces, messages, last):
+    """Spend each original suffix character once, including any sent with the text."""
+    remaining = Counter(original[len(_without_suffix(original)):])
+    for index in range(last, len(pieces)):
+        piece = pieces[index]
+        start = len(_without_suffix(piece)) if index == last else 0
+        added = []
+        for pos, char in enumerate(piece[start:], start):
+            if remaining[char]:
+                remaining[char] -= 1
+            elif index > last:
+                added.append(messages[index][pos] if len(piece) == len(messages[index])
+                             else _original_part(char, messages[index]))
+        if added:
+            yield 'add', ''.join(added), index
 
 
 def sticker(value):
@@ -197,33 +210,51 @@ def best_match(versions, sent_reply):
     if any(not isinstance(m, str) or not m.strip() for m in messages):
         return Match()
     pieces = [_fold(m) for m in messages]
-    extra = [not _normalized_reply(m) for m in messages]
-    if all(extra):
+    text_indices = [i for i, piece in enumerate(pieces) if _normalized_reply(piece, folded=True)]
+    if not text_indices:
         return Match(judged_by='code', nontext=True)
-    ends = list(accumulate(map(len, pieces)))
-    joined = ''.join(pieces)
+    last = text_indices[-1]
+    trailing = last < len(pieces) - 1
+    body = pieces[:last + 1]
+    if trailing:
+        body[-1] = _without_suffix(body[-1])
+    # The same cut coordinates apply to every alternative. Keep empty entries
+    # so a change still points at its original bubble after stripping edges.
+    widths = [len(EDGE.sub('', part)) for part in body] if len(body) > 1 else []
+    cuts = set(accumulate(widths[:-1]))
+    cleaned = [_at_boundaries(part, {0, width}) for part, width in zip(body, widths)] if cuts else body
+    edit_cuts = set(accumulate(len(_surface(part)[0]) for part in cleaned[:-1]))
+    ends = list(accumulate(map(len, cleaned)))
+    joined = ''.join(cleaned)
     sent = _normalized_reply(joined)
+    literal = EDGE.sub('', joined) if cuts else joined
     core, marks = _surface(joined)
     edits = []
     for version in range(len(versions), 0, -1):
         for reply in versions[version - 1]['replies']:
-            candidate = _normalized_reply(reply)
-            if not candidate:
-                continue
             original = _fold(reply)
-            if not any(extra) and candidate == sent:
-                return Match('verbatim', version, 'code')
-            if len(pieces) > 1 and _at_boundaries(original, pieces):
-                return Match('verbatim', version, 'code')
-            if not core:
+            base = _without_suffix(original) if trailing else original
+            candidate = _at_boundaries(base, cuts)
+            normalized = _normalized_reply(candidate, folded=True)
+            if not normalized:
                 continue
-            if len(pieces) > 1:
-                original = _remove_split_separators(original, pieces)
-            other, previous = _surface(original)
-            if other == core:
-                changes = tuple(_changes(previous, marks, reply, messages, ends))
-                if changes:
-                    edits.append(Match('restyled', version, 'code', changes=changes))
+            tail = tuple(_trailing_edits(original, pieces, messages, last)) if trailing else ()
+            if normalized == sent:
+                if not tail:
+                    return Match('verbatim', version, 'code')
+                changes = tail
+            else:
+                if not core:
+                    continue
+                # Only fall back to content offsets if particles themselves changed.
+                if cuts and EDGE.sub('', base) != literal:
+                    candidate = _at_boundaries(base, edit_cuts, restyled=True)
+                other, previous = _surface(candidate)
+                if other != core:
+                    continue
+                changes = tuple(_changes(previous, marks, reply, messages, ends)) + tail
+            if changes:
+                edits.append(Match('restyled', version, 'code', changes=changes))
     return resolve_restyles(edits) if edits else Match()
 
 
@@ -234,24 +265,6 @@ def _original_part(part, text):
     if start >= 0:
         return text[start:start+len(part)]
     return part
-
-
-def _remove_split_separators(original, pieces):
-    boundaries = set()
-    offset = 0
-    for piece in pieces[:-1]:
-        offset += len(_surface(piece)[0])
-        if piece and piece[-1] not in SEPARATORS:
-            boundaries.add(offset)
-    kept = []
-    pos = 0
-    for char in original:
-        if char in SEPARATORS and pos in boundaries:
-            continue
-        kept.append(char)
-        if char not in PARTICLES and not _decoration(char):
-            pos += 1
-    return ''.join(kept)
 
 
 def model_match(messages, adoption, user_parts):

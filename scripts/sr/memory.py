@@ -354,9 +354,11 @@ class Memory:
     def style_switches(self, global_config=None):
         if global_config is None:
             global_config = self.s.get_config('global')
+        notices = dict(self.s.db.execute(
+            'SELECT scope,value FROM revisions WHERE scope IN (?,?)', (NOTICE_SCOPE, PENDING_NOTICE)))
         return dict({key: global_config.get(key, default) for key, default in STYLE_DEFAULTS.items()},
-                    notice_shown=bool(self.s.revision(NOTICE_SCOPE)),
-                    notice_pending=bool(self.s.revision(PENDING_NOTICE)))
+                    notice_shown=bool(notices.get(NOTICE_SCOPE)),
+                    notice_pending=bool(notices.get(PENDING_NOTICE)))
 
     @staticmethod
     def _style_samples(db):
