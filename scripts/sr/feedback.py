@@ -87,19 +87,44 @@ def _changes(before, after):
 
 
 def _at_boundaries(candidate, pieces):
-    """Walk real bubble edges, including repeated text. Only skip separators there."""
+    """Consume each real boundary once. Standalone marks must occur at that edge."""
     offset = 0
-    for index, piece in enumerate(pieces):
-        if index:
-            end = offset
-            while end < len(candidate) and candidate[end] in SEPARATORS:
-                end += 1
-            while offset < end and not candidate.startswith(piece, offset):
-                offset += 1
-        if not candidate.startswith(piece, offset):
+    for i, part in enumerate(pieces):
+        standalone = not _normalized_reply(part)
+        if i:
+            if standalone:
+                # Ordinary separators can surround an original punctuation bubble.
+                while (offset < len(candidate) and candidate[offset] in SEPARATORS
+                       and not candidate.startswith(part, offset)):
+                    offset += 1
+            else:
+                while offset < len(candidate) and candidate[offset] in SEPARATORS:
+                    offset += 1
+                part = part.lstrip(',。!?、 ')
+        if i + 1 < len(pieces) and not standalone:
+            part = part.rstrip(',。!?、 ')
+        if not candidate.startswith(part, offset):
             return False
-        offset += len(piece)
-    return offset == len(candidate)
+        offset += len(part)
+    return not candidate[offset:].strip(',。!?、 ')
+
+
+def sticker(value):
+    if not isinstance(value, dict):
+        return False
+    if value.get('type') != 'sticker' or set(value) - {'type', 'caption', 'id'}:
+        raise Error('expected a sticker with optional caption and id')
+    if 'caption' in value:
+        text(value['caption'])
+    if 'id' in value:
+        text(value['id'], 120)
+    return True
+
+
+def bubble_value(bubble):
+    if 'type' in bubble:
+        return {k: v for k, v in bubble.items() if k != 'speaker'}
+    return bubble['text']
 
 
 class Match:
@@ -117,7 +142,7 @@ class Match:
 
     @property
     def rank(self):
-        return {'verbatim': 3, 'edited': 2, 'unused': 1, 'unknown': 0}[self.result]
+        return {'verbatim': 4, 'partial': 3, 'restyled': 2, 'added': 2, 'own': 1, None: 0}[self.adoption]
 
     def fields(self):
         data = dict(adoption=self.adoption, judged_by=self.judged_by,
@@ -127,43 +152,48 @@ class Match:
         return data
 
 
+def fewest_edits(matches):
+    """Only attribute a version when both character and fragment counts agree."""
+    def choose(size):
+        return min(matches, key=lambda m: (size(m), -m.version))
+
+    by_parts = choose(lambda m: len(m.changes))
+    by_chars = choose(lambda m: sum(len(part) for _, part in m.changes))
+    if by_parts is not by_chars:
+        raise Error('fragment and character counts select different edits; attribution pending')
+    if any(m.version == by_parts.version and len(m.changes) == len(by_parts.changes)
+           and m.changes != by_parts.changes for m in matches):
+        raise Error('different edits tied in the same delivery; attribution pending')
+    return by_parts
+
+
 def best_match(versions, sent_reply):
     messages = sent_reply if isinstance(sent_reply, list) else [sent_reply]
-    if not messages or any(not isinstance(m, str) or not m.strip() for m in messages):
+    messages = [m for m in messages if not sticker(m)]
+    if not messages:
+        return Match(judged_by='code', nontext=True) if sent_reply else Match()
+    if any(not isinstance(m, str) or not m.strip() for m in messages):
         return Match()
-    if not any(_normalized_reply(m) for m in messages):
-        return Match(judged_by='code', nontext=True)
     pieces = [_fold(m) for m in messages]
+    extra = [not _normalized_reply(m) for m in messages]
+    if all(extra):
+        return Match(judged_by='code', nontext=True)
     joined = ''.join(pieces)
     sent = _normalized_reply(joined)
-    extra = any(not _normalized_reply(m) for m in messages)
     core, marks = _surface(joined)
     edits = []
-    pending = None
     for version in range(len(versions), 0, -1):
         for reply in versions[version - 1]['replies']:
             candidate = _normalized_reply(reply)
             if not candidate:
                 continue
-            # The draft does not adjudicate contradictory exhaustive cases.
-            if (len(pieces) == 1 and candidate == sent and joined.startswith(_fold(reply))
-                    and joined.strip() != _fold(reply)):
-                pending = 'same-bubble trailing decoration'
-                continue
-            if extra and joined == _fold(reply):
-                pending = 'standalone original punctuation'
-                continue
-            if not extra and (candidate == sent or _at_boundaries(candidate, pieces)):
+            original = _fold(reply)
+            if not any(extra) and candidate == sent:
                 return Match('verbatim', version, 'code')
-            if not extra and len(pieces) > 1:
-                stripped = [part.strip(',。!?、 ') for part in pieces]
-                if stripped != pieces and _at_boundaries(candidate, stripped):
-                    pending = 'new punctuation on split'
-                    continue
+            if len(pieces) > 1 and _at_boundaries(original, pieces):
+                return Match('verbatim', version, 'code')
             if not core:
                 continue
-            original = _fold(reply)
-            # Punctuation swallowed by splitting is not a user edit.
             if len(pieces) > 1:
                 original = _remove_split_separators(original, pieces)
             other, previous = _surface(original)
@@ -173,11 +203,7 @@ def best_match(versions, sent_reply):
                     changes = tuple((action, _original_part(part, reply if action == 'remove' else ''.join(messages)))
                                     for action, part in changes)
                     edits.append(Match('restyled', version, 'code', tuple(p for _, p in changes), changes))
-    if pending:
-        raise Error(pending + ' pending a maintainer ruling')
-    if len({match.changes for match in edits}) > 1:
-        raise Error('multiple deliveries imply different edits; attribution pending')
-    return edits[0] if edits else Match()
+    return fewest_edits(edits) if edits else Match()
 
 
 def _original_part(part, text):

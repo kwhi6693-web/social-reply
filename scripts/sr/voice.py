@@ -3,7 +3,7 @@ from itertools import groupby
 import re
 import unicodedata
 
-from .feedback import Match, _normalized_reply, best_match, model_match
+from .feedback import Match, _normalized_reply, best_match, bubble_value, fewest_edits, model_match, sticker
 from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
@@ -38,13 +38,13 @@ def verified_messages(bubbles, messages, limit):
     verified = []
     for message in messages:
         bubble_id = None
-        if isinstance(message, dict):
+        if isinstance(message, dict) and 'type' not in message:
             if set(message) != {'id', 'text'}:
-                raise Error('expected a message string or {id, text}')
+                raise Error('expected a message string, {id, text} or sticker')
             bubble_id = text(message['id'], 120)
             message = message['text']
-        words = text(message, limit)
-        index = next((i for i, b in available if b['text'] == words
+        value = message if sticker(message) else text(message, limit)
+        index = next((i for i, b in available if bubble_value(b) == value
                       and (bubble_id is None or b.get('id') == bubble_id)), None)
         if index is None:
             raise Error('each message must match its own 我：bubble in the saved private chat, in order')
@@ -52,50 +52,86 @@ def verified_messages(bubbles, messages, limit):
     return verified
 
 
-def classify_messages(bubbles, requested, deliveries, adoption, user_parts):
-    """Evaluate the saved group, even when the host requests just one of its bubbles."""
+def user_runs(bubbles):
+    for speaker, items in groupby(enumerate(bubbles), key=lambda pair: pair[1]['speaker']):
+        if speaker == '我':
+            yield tuple(i for i, _ in items)
+
+
+def verified_groups(bubbles, groups, version_count):
+    """Map one-based line numbers to complete, disjoint runs in this saved chat."""
+    if groups is None:
+        return {}
+    if not isinstance(groups, list):
+        raise Error('groups must be a list')
+    runs = set(user_runs(bubbles))
+    result = {}
+    for group in groups:
+        if not isinstance(group, dict) or set(group) - {'bubbles', 'adoption', 'user_parts', 'version'}:
+            raise Error('invalid adoption group')
+        lines = group.get('bubbles')
+        if not isinstance(lines, list) or not lines or any(type(n) is not int for n in lines):
+            raise Error('bubbles must list one-based lines')
+        run = tuple(n - 1 for n in lines)
+        if run not in runs or run in result:
+            raise Error('each judgement needs a distinct full run of consecutive user bubbles')
+        version = group.get('version')
+        if version is not None and (type(version) is not int or not 1 <= version <= version_count):
+            raise Error('version must refer to the preceding round')
+        result[run] = group
+    return result
+
+
+def classify_messages(bubbles, requested, deliveries, groups):
+    """Score a whole run and each individual message before selecting evidence."""
     versions = [delivery for _, _, delivery in deliveries]
     selected = set(requested)
-    for speaker, items in groupby(enumerate(bubbles), key=lambda pair: pair[1]['speaker']):
-        if speaker != '我':
+    for run in user_runs(bubbles):
+        if selected.isdisjoint(run):
             continue
-        group = [(i, item['text']) for i, item in items]
-        if not any(i in selected for i, _ in group):
-            continue
-        full = best_match(versions, [words for _, words in group])
-        selected_text = [words for i, words in group if i in selected]
-        for i, words in group:
+        words = [bubbles[i]['text'] for i in run if 'type' not in bubbles[i]]
+        full = best_match(versions, words)
+        group = groups.get(run, {})
+        model = Match()
+        if words and not full.nontext and full.adoption != 'verbatim':
+            model = model_match(words, group.get('adoption'), group.get('user_parts'))
+        for i in run:
             if i not in selected:
                 continue
-            single = full if len(group) == 1 else best_match(versions, words)
+            if 'type' in bubbles[i]:
+                yield i, dict(line=i + 1, kind='unused', **Match(nontext=True, judged_by='code').fields())
+                continue
+            value = bubbles[i]['text']
+            single = full if len(words) == 1 else best_match(versions, value)
             if single.nontext and not full.nontext:
                 single = Match()
-            if single.rank == full.rank == 2 and single.changes != full.changes:
-                raise Error('bubble and group imply different edits; attribution pending')
-            match = single if single.rank > full.rank else full
-            if not match.judged_by:
-                match = model_match(selected_text, adoption, user_parts)
+            options = (full, single, model)
+            match = max(options, key=lambda item: item.rank)
+            if match.adoption == 'restyled' and single.changes and full.changes:
+                match = fewest_edits([full, single])
             fields = match.fields()
-            if match is full and len(group) > 1 and match.changes:
-                # Retain additions on their actual line. A deletion has no sent text.
+            if match is full and len(words) > 1 and match.changes:
                 changes = []
                 for edit in fields['edits']:
-                    line = next((j for j, value in group if edit['action'] == 'add'
-                                 and edit['text'] in value), group[0][0])
+                    line = next((j for j in run if edit['action'] == 'add'
+                                 and edit['text'] in bubbles[j].get('text', '')),
+                                next(j for j in run if 'text' in bubbles[j]))
                     if line == i:
                         changes.append(edit)
                 fields.update(edits=changes, user_parts=[edit['text'] for edit in changes],
                               learnable=bool(changes))
-            elif match.judged_by == 'model' and match.parts:
-                fragments = [part for part in match.parts if part in words]
+            elif match is model and match.parts:
+                fragments = [part for part in match.parts if part in value]
                 fields.update(user_parts=fragments, learnable=bool(fragments))
-            if match.adoption == 'own' and not _normalized_reply(words):
-                fields['user_parts'] = [words]
+            if match.adoption == 'own' and not _normalized_reply(value):
+                fields['user_parts'] = [value]
             kind = 'self' if match.adoption == 'own' else match.result
             outcome = dict(line=i + 1, kind=kind, **fields)
             if match.version:
                 source_id, number, _ = deliveries[match.version - 1]
                 outcome.update(suggestion_source_id=source_id, suggestion_version=number)
+            elif match is model and group.get('version'):
+                outcome['suggestion_version'] = group['version']
             yield i, outcome
 
 

@@ -84,31 +84,69 @@ class SuggestionFeedbackTests(unittest.TestCase):
             chat = self.memory.profile_update(person, source, [], self.store.revision('person:' + person))['source_id']
             receipt = self.memory.feedback_record(person, chat, sid, sent_reply=pieces)
             self.assertEqual(receipt['result'], 'verbatim')
-            style = self.memory.style_update(chat, pieces, adoption='own')
+            style = self.memory.style_update(chat, pieces, groups=[dict(bubbles=list(range(1, len(pieces)+1)), adoption='own')])
             self.assertIsNone(style['sample_source_id'])
             self.assertEqual([item['adoption'] for item in style['messages']], ['verbatim'] * len(pieces))
 
     def test_exhaustive_splits_and_particles(self):
         from itertools import combinations, product
+        splits = [0, 0]
+        standalone = particles = 0
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
             for cuts in (1, 2):
                 for points in combinations(range(1, len(proposal)), cuts):
                     edges = (0, *points, len(proposal))
                     pieces = [proposal[a:b] for a, b in zip(edges, edges[1:])]
-                    if '，' in pieces:
-                        continue  # Existing punctuation as a separate bubble awaits a ruling.
                     for separators in product(('', '，', '。', '！', '？', '、', ' '), repeat=cuts):
                         candidate = ''.join(p + sep for p, sep in zip(pieces, (*separators, '')))
                         self.assertEqual(classify_reply([candidate], pieces), 'verbatim', (candidate, pieces))
+                        splits[cuts - 1] += 1
+                        standalone += int('，' in pieces)
             for i in range(len(proposal) + 1):
                 for char in '呀啊啦吧呢哦嘛哈':
                     sent = proposal[:i] + char + proposal[i:]
                     self.assertEqual(classify_reply([proposal], sent), 'edited', (proposal, sent))
+                    particles += 1
+        self.assertEqual((splits, standalone, particles), ([140, 1372], 98, 272))
 
     def test_exhaustive_extra_bubbles(self):
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
             for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
                 self.assertEqual(classify_reply([proposal], [proposal, extra]), 'edited', (proposal, extra))
+
+    def test_a01_a06_same_bubble(self):
+        for n, (proposal, sent) in enumerate([('那我们周六见', '那我们周六见！'), ('好的', '好的😊')]):
+            with self.subTest(sent=sent):
+                sid = self.suggestion(f'上{n}', reply=proposal, cards=[])
+                chat = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=f'下{n}',
+                    bubbles=[dict(speaker='我', text=sent)]), [], self.store.revision('person:PERSON_A'))['source_id']
+                data = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                    suggestion_source_id=sid, sent_reply=sent))['result']
+                self.assertEqual((data['result'], data['judged_by'], data['learnable']), ('verbatim', 'code', False))
+                self.assertIsNone(self.memory.style_update(chat, [sent])['sample_source_id'])
+
+    def test_exhaustive_suffix(self):
+        count = 0
+        for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
+            for extra in ('，', '。', '！', '？', '、', '😊', '👩‍💻', '❤️'):
+                self.assertEqual(classify_reply([proposal], proposal + extra), 'verbatim')
+                count += 1
+        self.assertEqual(count, 56)
+
+    def test_split_separator_on_either_side(self):
+        for mark in '，。！？、 ':
+            for left, right in ((mark, ''), ('', mark), (mark, mark)):
+                self.assertEqual(classify_reply(['收到啦明天见'], ['收到啦'+left, right+'明天见']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走', '，', '走，走']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走', '走', '，', '走']), 'verbatim')
+        self.assertEqual(classify_reply(['明天见？'], ['明天见', '？']), 'verbatim')
+        self.assertEqual(classify_reply(['好的😊'], ['好的', '😊']), 'verbatim')
+        self.assertEqual(classify_reply(['走，走，走'], ['走，走，走', '，']), 'edited')
+
+    def test_version_fewest_edits_then_newest(self):
+        older, newer = dict(replies=['甲呀乙丙']), dict(replies=['甲啊乙吧丙'])
+        self.assertEqual(match_suggestion([older, newer], '甲乙丙'), (1, 'edited'))
+        self.assertEqual(match_suggestion([older, dict(replies=['甲乙啊丙'])], '甲乙丙'), (2, 'edited'))
 
     def test_nontext_emoji(self):
         for sent in ('😊', '👩‍💻', '❤️', '1️⃣', '🇨🇳'):
@@ -147,7 +185,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
                 bubbles = [dict(speaker='我', text=w) for w in sent]
                 chat = self.memory.profile_update(person, dict(kind='chat', event_group='下', bubbles=bubbles),
                                                   [], self.store.revision('person:' + person))['source_id']
-                args = dict(adoption=model, user_parts=parts) if model else {}
+                args = dict(groups=[dict(bubbles=list(range(1, len(sent)+1)), adoption=model,
+                                         user_parts=parts, version=1)]) if model else {}
                 receipt = self.memory.feedback_record(person, chat, sid, sent_reply=sent, **args)
                 self.assertEqual(receipt['result'], expected)
                 self.assertNotIn('similarity', receipt)
@@ -177,11 +216,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
             sid = self.suggestion(str(n), reply=proposal, cards=[])
             chat = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group='新'+str(n),
                 bubbles=[dict(speaker='我', text=w) for w in sent]), [], self.store.revision('person:PERSON_A'))['source_id']
+            groups = [dict(bubbles=list(range(1, len(sent)+1)), adoption='restyled', user_parts=parts)]
             before = list(self.store.db.iterdump())
             with self.assertRaises(Error):
-                self.memory.feedback_record('PERSON_A', chat, sid, sent_reply=sent, adoption='restyled', user_parts=parts)
+                self.memory.feedback_record('PERSON_A', chat, sid, sent_reply=sent, groups=groups)
             with self.assertRaises(Error):
-                self.memory.style_update(chat, sent, adoption='restyled', user_parts=parts)
+                self.memory.style_update(chat, sent, groups=groups)
             self.assertEqual(before, list(self.store.db.iterdump()))
 
     def test_a26_explicit_feedback(self):

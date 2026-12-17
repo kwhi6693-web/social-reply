@@ -7,10 +7,10 @@ from .integrity import (Error, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FI
                         person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
-                       USED_RESULTS, card_ids, best_match, model_match, reaction_text, suggestion_data)
+                       USED_RESULTS, card_ids, best_match, bubble_value, model_match, sticker, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
                     PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_stats, select_voice,
-                    style_ready, verified_messages)
+                    style_ready, verified_groups, verified_messages)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
@@ -242,7 +242,7 @@ class Memory:
         blocked = set()
         for row in rows:
             if row['digest'].startswith('bubbles:'):
-                words = (b['text'] for b in json.loads(row['content'])['bubbles'] if b['speaker'] == '我')
+                words = (b['text'] for b in json.loads(row['content'])['bubbles'] if b['speaker'] == '我' and 'text' in b)
             else:
                 words = _off_text_bodies(row['content'])
             blocked.update(normalized_words(w) for w in words if w.strip())
@@ -488,11 +488,24 @@ class Memory:
             return unchanged.receipt
         return self.style_switches()
 
-    def style_update(self, chat_source_id, messages, ops=None, tuning=None, adoption=None, user_parts=None):
+    @staticmethod
+    def _previous_delivery(db, identifier, before):
+        origin = db.execute("SELECT id,rowid FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
+                            "AND rowid<? ORDER BY rowid DESC LIMIT 1", (identifier, before)).fetchone()
+        row = origin and db.execute(
+            "SELECT id,content,rowid FROM sources WHERE person_id=? AND kind='suggestion' AND sent=0 "
+            "AND rowid>? AND rowid<? ORDER BY rowid DESC LIMIT 1",
+            (identifier, origin['rowid'], before)).fetchone()
+        data = json.loads(row['content']) if row else None
+        if not data or data.get('chat_source_id') != origin['id']:
+            return None, None
+        return row, data
+
+    def style_update(self, chat_source_id, messages=None, ops=None, tuning=None, groups=None):
         chat_source_id = text(chat_source_id, 80)
         try:
             with self.s.write('person:SELF') as db:
-                chat = db.execute("SELECT person_id,content,digest,event_group FROM sources "
+                chat = db.execute("SELECT rowid,person_id,content,digest,event_group FROM sources "
                                   "WHERE id=? AND kind='chat' AND sent=1 AND person_id<>'SELF'",
                                   (chat_source_id,)).fetchone()
                 if chat is None:
@@ -524,7 +537,12 @@ class Memory:
                     receipt['status'] = 'legacy_transcript_not_sampled'
                     raise NoMemoryChange(receipt)
                 bubbles = json.loads(chat['content'])['bubbles']
-                requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
+                previous = self._previous_delivery(db, owner, chat['rowid'])[1] if groups else None
+                decisions = verified_groups(bubbles, groups, len(previous['versions']) if previous else 0)
+                if messages is None and decisions:
+                    requested = sorted(i for run in decisions for i in run)
+                else:
+                    requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
                 digest = sha(chat_source_id)
                 existing = self._find_source(db, 'SELF', 'style-sample', digest)
                 old = samples[existing[0]]['messages'] if existing else []
@@ -534,7 +552,10 @@ class Memory:
                 accepted = has_own = False
                 deliveries = self._style_deliveries(db, owner, chat['event_group'])
                 off = self._off_words(db, owner)
-                for i, outcome in classify_messages(bubbles, requested, deliveries, adoption, user_parts):
+                for i, outcome in classify_messages(bubbles, requested, deliveries, decisions):
+                    if 'type' in bubbles[i]:
+                        receipt['messages'].append(outcome)
+                        continue
                     words = bubbles[i]['text']
                     key = normalized_words(words)
                     if key in off:
@@ -618,41 +639,55 @@ class Memory:
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
-                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None,
-                        adoption=None, user_parts=None):
+                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None, groups=None):
         person_id(identifier)
         if result is not None and (not isinstance(result, str) or result not in RESULTS):
             raise Error('feedback result must be verbatim, edited, unused or unknown')
         def skip(reason):
             return dict(result='unknown', recorded=False, reason=reason, **Match().fields())
 
-        if result == 'unknown' or (result is None and sent_reply is None and adoption is None):
+        if result == 'unknown' or (result is None and sent_reply is None and groups is None):
             return skip('undecided')
         sent = sent_reply if isinstance(sent_reply, list) else [sent_reply] if sent_reply is not None else []
-        if sent_reply is not None and (not sent or any(not isinstance(m, str) or not m.strip() for m in sent)):
+        if sent_reply is not None and (not sent or any(not sticker(m) and (not isinstance(m, str) or not m.strip()) for m in sent)):
             raise Error('sent_reply requires nonempty messages')
         try:
             with self.s.write('person:' + identifier) as db:
                 chat = self._owned_chat(db, identifier, chat_source_id)
                 if not chat:
                     raise Error('feedback requires an owned, sent chat source')
-                origin = db.execute("SELECT id,rowid FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
-                                    "AND rowid<? ORDER BY rowid DESC LIMIT 1", (identifier, chat['rowid'])).fetchone()
-                row = origin and db.execute(
-                    "SELECT id,content,rowid FROM sources WHERE person_id=? AND kind='suggestion' AND sent=0 "
-                    "AND rowid>? AND rowid<? ORDER BY rowid DESC LIMIT 1",
-                    (identifier, origin['rowid'], chat['rowid'])).fetchone()
-                data = json.loads(row['content']) if row else None
-                if not data or data.get('chat_source_id') != origin['id']:
+                row, data = self._previous_delivery(db, identifier, chat['rowid'])
+                if not row:
                     raise NoMemoryChange(skip('no_previous_suggestion'))
                 if row['id'] != suggestion_source_id:
                     raise Error('feedback requires this person’s latest suggestion bound to an earlier chat')
                 if data['event_group'] == chat['event_group']:
                     raise Error('feedback requires a different event_group from the suggestion’s chat')
                 versions = data['versions']
+                group = {}
+                if groups is not None:
+                    source = db.execute("SELECT digest,content FROM sources WHERE id=?", (chat_source_id,)).fetchone()
+                    if not source['digest'].startswith('bubbles:'):
+                        raise Error('model groups need a structured chat')
+                    bubbles = json.loads(source['content'])['bubbles']
+                    decisions = verified_groups(bubbles, groups, len(versions))
+                    if len(decisions) != 1:
+                        raise Error('feedback-record takes one matching run')
+                    run, group = next(iter(decisions.items()))
+                    actual = [bubble_value(bubbles[i]) for i in run]
+                    if sent and sent != actual:
+                        raise Error('sent_reply must match the saved group')
+                    sent = actual
+                    if sent_reply is None:
+                        sent_reply = actual
                 match = best_match(versions, sent)
-                if not match.judged_by and (sent or adoption is not None):
-                    match = model_match(sent, adoption, user_parts)
+                if not match.judged_by:
+                    match = model_match([m for m in sent if isinstance(m, str)],
+                                        group.get('adoption'), group.get('user_parts'))
+                    if group.get('version') is not None:
+                        if suggestion_version is not None and suggestion_version != group['version']:
+                            raise Error('conflicting suggestion versions')
+                        suggestion_version = group['version']
                 version = match.version
                 if result == 'verbatim' and not sent:
                     raise Error('verbatim feedback requires sent_reply for comparison')
@@ -1025,15 +1060,20 @@ class Memory:
                 raise Error('expected a nonempty list of bubbles')
             bubbles = []
             for item in source['bubbles']:
-                if (not isinstance(item, dict) or set(item) - {'speaker', 'text', 'id'}
-                        or item.get('speaker') not in ('我', '对方')):
+                if not isinstance(item, dict) or item.get('speaker') not in ('我', '对方'):
                     raise Error('invalid private chat bubble')
-                bubble = dict(speaker=item['speaker'], text=text(item.get('text'), TRANSCRIPT_LIMIT))
+                if 'type' in item:
+                    sticker(bubble_value(item))
+                    bubble = dict(item)
+                elif not set(item) - {'speaker', 'text', 'id'}:
+                    bubble = dict(speaker=item['speaker'], text=text(item.get('text'), TRANSCRIPT_LIMIT))
+                else:
+                    raise Error('invalid private chat bubble')
                 if 'id' in item:
                     bubble['id'] = text(item['id'], 120)
                 bubbles.append(bubble)
-            transcript = text('\n'.join(f"{b['speaker']}：{b['text']}" for b in bubbles), TRANSCRIPT_LIMIT)
-            statements = [b['text'] for b in bubbles if b['speaker'] == '对方']
+            transcript = text('\n'.join(f"{b['speaker']}：{b.get('text', '')}" for b in bubbles), TRANSCRIPT_LIMIT)
+            statements = [b['text'] for b in bubbles if b['speaker'] == '对方' and 'text' in b]
             # A plain source-add digest can never opt into the structured format.
             payload = canonical(dict(content=transcript, bubbles=bubbles))
             return payload, statements, bubbles

@@ -61,8 +61,16 @@ class VoiceLearningTests(unittest.TestCase):
     def samples(self):
         return self.store.query("SELECT id,content,event_group,sent,person_id FROM sources WHERE kind='style-sample'")
 
-    def own_style(self, *args, **kwargs):
-        return self.memory.style_update(*args, adoption='own', **kwargs)
+    def own_style(self, chat, messages, **kwargs):
+        from itertools import groupby
+        row = self.store.db.execute('SELECT digest,content FROM sources WHERE id=?', (chat,)).fetchone()
+        groups = []
+        if row and row['digest'].startswith('bubbles:'):
+            bubbles = json.loads(row['content'])['bubbles']
+            for speaker, rows in groupby(enumerate(bubbles, 1), lambda item: item[1]['speaker']):
+                if speaker == '我':
+                    groups.append(dict(bubbles=[n for n, _ in rows], adoption='own'))
+        return self.memory.style_update(chat, messages, groups=groups, **kwargs)
 
     def test_edited_style_excludes_length_and_activates_after_own_text(self):
         self.suggest(self.chat('PERSON_A', '上', []), '上', '好的呀')
@@ -85,7 +93,7 @@ class VoiceLearningTests(unittest.TestCase):
             self.assertEqual(raw['source_id'], self.memory.source('PERSON_A', 'chat', '我：没带伞')['source_id'])
         self.store.configure('global', {'style_learning': True}, 1)
         self.assertEqual(len(self.store.query("SELECT id FROM sources WHERE kind='style-off'")), 2)
-        self.assertIsNone(self.memory.style_update(first, ['今天下雨'], adoption='own')['sample_source_id'])
+        self.assertIsNone(self.own_style(first, ['今天下雨'])['sample_source_id'])
         self.assertIsNone(self.learn('PERSON_A', '三', ['今天下雨', '没带伞'])[1]['sample_source_id'])
 
     def test_a28_normalized_off(self):
@@ -110,6 +118,60 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(items[0]['adoption'], 'verbatim')
         self.assertFalse(any(item['learnable'] for item in items))
 
+        result = self.command('style-update', dict(chat_source_id=chat, messages=['好的', '没空'],
+            groups=[dict(bubbles=[2, 3], adoption='own', version=1)]))['result']
+        self.assertEqual([m['adoption'] for m in result['messages']], ['verbatim', 'own'])
+        self.assertEqual(result['samples'], dict(messages=1, chats=1))
+        self.assertEqual([m['text'] for m in json.loads(self.samples()[0]['content'])['messages']], ['没空'])
+
+    def test_groups_split_priority_and_atomicity(self):
+        self.suggest(self.chat('PERSON_A', '一', []), '一', '好的呀')
+        chat = self.save('PERSON_A', '二', [dict(speaker=person, text=words) for person, words in
+                         [('我','好的'), ('我','明天'), ('对方','嗯'), ('我','周日行吗'), ('对方','行'), ('我','那我先走')]])
+        groups = [dict(bubbles=[1, 2], adoption='partial', version=1), dict(bubbles=[4], adoption='own'),
+                  dict(bubbles=[6], adoption='added', user_parts=['先走'])]
+        messages = ['好的', '明天', '周日行吗', '那我先走']
+        before = list(self.store.db.iterdump())
+        for bad in ([groups[0], groups[0]], [dict(groups[0], bubbles=[1])],
+                    [dict(groups[0], bubbles=[1, 2, 4])], [dict(groups[0], bubbles=[3])],
+                    [dict(groups[0], version=2)], [*groups[:2], dict(groups[2], user_parts=['周日'])]):
+            with self.subTest(bad=bad), self.assertRaises(Error):
+                self.memory.style_update(chat, messages, groups=bad)
+            self.assertEqual(before, list(self.store.db.iterdump()))
+        result = self.memory.style_update(chat, messages, groups=groups)
+        self.assertEqual([m['adoption'] for m in result['messages']], ['partial', 'partial', 'own', 'added'])
+        self.assertEqual(result['samples'], dict(chats=1, messages=1))
+        self.assertEqual(result['messages'][-1]['user_parts'], ['先走'])
+
+    def test_a22_sticker_round_trip(self):
+        for n, sticker in enumerate([dict(type='sticker'), dict(type='sticker', caption='我自己打的吗')]):
+            with self.subTest(sticker=sticker):
+                sid = self.suggest(self.chat('PERSON_A', f'上{n}', [f'来源{n}']), f'上{n}', '建议')
+                chat = self.save('PERSON_A', f'下{n}', [dict(speaker='我', **sticker)])
+                data = self.command('feedback-record', dict(identifier='PERSON_A', chat_source_id=chat,
+                    suggestion_source_id=sid['source_id'], sent_reply=sticker))['result']
+                self.assertEqual((data['result'], data['learnable']), ('unused', False))
+                stored = self.store.db.execute("SELECT content FROM sources WHERE kind='suggestion-result' ORDER BY rowid DESC").fetchone()
+                self.assertEqual(json.loads(stored[0])['sent_reply'], sticker)
+                result = self.command('style-update', dict(chat_source_id=chat, messages=[sticker],
+                    groups=[dict(bubbles=[1], adoption='own')]))['result']
+                self.assertEqual(result['samples'], dict(chats=0, messages=0))
+                self.assertFalse(result['show_notice'])
+                self.assertIsNone(result['sample_source_id'])
+        self.assertEqual(self.learn('PERSON_A', '文字', ['[表情包]'])[1]['samples']['messages'], 1)
+
+    def test_group_feedback_version_and_binding(self):
+        first = self.chat('PERSON_A', '上', [])
+        sid = self.suggest(first, '上', '吃饭')
+        self.suggest(first, '上', '散步')
+        chat = self.chat('PERSON_A', '下', ['我想慢慢走'])
+        req = dict(identifier='PERSON_A', chat_source_id=chat, suggestion_source_id=sid['source_id'], cards=[],
+                   groups=[dict(bubbles=[2], adoption='restyled', user_parts=['慢慢'], version=2)])
+        with self.assertRaises(Error):
+            self.memory.feedback_record(**req, sent_reply='别人的慢慢')
+        reply = self.command('feedback-record', req)['result']
+        self.assertEqual((reply['judged_by'], reply['suggestion_version'], reply['user_parts']), ('model', 2, ['慢慢']))
+
     def test_a25_no_model_unresolved(self):
         chat = self.chat('PERSON_A', '一', ['今天下雨'])
         self.assertIsNone(self.memory.style_update(chat, ['今天下雨'])['sample_source_id'])
@@ -130,7 +192,7 @@ class VoiceLearningTests(unittest.TestCase):
 
     def test_issue20_id_selects_second_identical_bubble(self):
         chat = self.save('PERSON_A', '一', [dict(speaker='我', text='哈哈', id=i) for i in ('a', 'b')])
-        request = dict(chat_source_id=chat, adoption='own', messages=[dict(id='b', text='哈哈')])
+        request = dict(chat_source_id=chat, groups=[dict(bubbles=[1, 2], adoption='own')], messages=[dict(id='b', text='哈哈')])
         result = self.command('style-update', request)['result']
         self.assertEqual([m['line'] for m in result['messages']], [2])
         legacy = self.command('style-update', dict(chat_source_id=chat, messages=['哈哈']))['result']
@@ -187,7 +249,7 @@ class VoiceLearningTests(unittest.TestCase):
                 bubbles.append(dict(speaker='对方', text='嗯'))
             bubbles.append(dict(speaker='我', text=word))
         chat = self.save('PERSON_A', '跟进', bubbles)
-        result = self.command('style-update', {'chat_source_id': chat, 'messages': own, 'adoption': 'own'})['result']
+        result = self.command('style-update', {'chat_source_id': chat, 'messages': own, 'groups': [dict(bubbles=[7], adoption='own'), dict(bubbles=[9], adoption='own')]})['result']
         self.assertEqual(result['suggestion_source_id'], suggestion['source_id'])
         self.assertEqual([item['kind'] for item in result['messages']], ['verbatim'] * 3 + ['self', 'self'])
         sample = self.samples()[0]
@@ -214,8 +276,8 @@ class VoiceLearningTests(unittest.TestCase):
     def test_punctuation_only_never_starts_learning(self):
         words = ['？？', '…！']
         chat = self.chat('PERSON_A', '一', words)
-        result = self.command('style-update', dict(chat_source_id=chat, adoption='own', messages=words,
-                              ops=[dict(content='[风格:标点] 连用问号')]))['result']
+        result = self.command('style-update', dict(chat_source_id=chat, groups=[dict(bubbles=[2, 3], adoption='own')],
+                              messages=words, ops=[dict(content='[风格:标点] 连用问号')]))['result']
         self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
         self.assertFalse(any(m['learnable'] for m in result['messages']))
         self.assertFalse(result['show_notice'])
@@ -341,7 +403,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.samples(), [])
 
     def suggest(self, chat, group, message, number=1):
-        self.memory.suggestion_record('PERSON_A', [message], ['V20'], 'daily', number, group, chat)
+        return self.memory.suggestion_record('PERSON_A', [message], ['V20'], 'daily', number, group, chat)
 
     def test_overlap_and_independent_reuse_of_an_older_version_are_both_excluded(self):
         origin = self.chat('PERSON_A', '一', [])
@@ -511,7 +573,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.store.configure('global', {'style_learning': True}, 1)
         next_chat = self.save('PERSON_A', '乙', own + [dict(speaker='对方', text='嗯')])
         for chat in (next_chat, first):
-            result = self.command('style-update', dict(chat_source_id=chat, adoption='own', messages=words))['result']
+            result = self.command('style-update', dict(chat_source_id=chat, groups=[dict(bubbles=list(range(1, len(words)+1)), adoption='own')], messages=words))['result']
             self.assertFalse(result['show_notice'])
             self.assertEqual(result['samples'], {'chats': 0, 'messages': 0})
         self.assertEqual(result['status'], 'learning_was_off_not_sampled')
@@ -615,7 +677,7 @@ class VoiceLearningTests(unittest.TestCase):
         recover_bundle(manifest, root / 'recovered', confirmed=True)
         for name in ('restored', 'recovered'):
             with closing(Store(root / name)) as restored:
-                result = Memory(restored).style_update(chat, words, adoption='own')
+                result = Memory(restored).style_update(chat, words, groups=[dict(bubbles=[2, 3, 4], adoption='own')])
                 self.assertEqual(result['samples'], {'chats': 1, 'messages': 2})
                 self.assertEqual(result['messages'][-1]['kind'], 'learning_was_off')
 

@@ -122,8 +122,8 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | claim-upsert | identifier、content、source_refs、evidence_type、confidence、reason、expected。可选 claim_id、status。支持自由文本反应，带卡号的反应使用 feedback-record。 |
 | profile-update | identifier、expected、source、ops（最多 5 条带标签的变动）。一对一私聊来源传 kind（值为 chat）、bubbles（旧版 content 不采样）、event_group。见[画像记忆](references/profile-memory.md)。 |
 | suggestion-record | identifier、chat_source_id、replies、cards、topic、round、event_group。每轮最多保存 10 版，绑定生成它们的聊天，记为未发送来源。 |
-| feedback-record | identifier、chat_source_id、suggestion_source_id。返回 adoption、judged_by、learnable 和 user_parts。可选 adoption、user_parts、result、sent_reply（字符串或有序数组）、cards、suggestion_version。显式原样须有 sent_reply，回流按显式结果记，学习按原文判断，写入知识卡反应须提供 category 和 reaction。见[画像记忆](references/profile-memory.md)。 |
-| style-update | 传 chat_source_id、按顺序排列的 messages（字符串或 {id, text}），可选 adoption、user_parts、ops、tuning。逐条和整组对照 30 天内最近 30 个有建议的轮次，换说法或加话只学改动片段，排除关闭期重叠消息。 |
+| feedback-record | identifier、chat_source_id、suggestion_source_id。返回 adoption、judged_by、learnable 和 user_parts。可选 groups（按连发组传判断）、result、sent_reply（文字、表情包或有序数组）、cards、suggestion_version。显式原样须有 sent_reply，回流按显式结果记，学习按原文判断，写入知识卡反应须提供 category 和 reaction。见[画像记忆](references/profile-memory.md)。 |
+| style-update | 传 chat_source_id、按顺序排列的 messages（文字、表情包或 {id, text}），可选 groups（按连发组传判断）、ops、tuning。逐条和整组对照 30 天内最近 30 个有建议的轮次，换说法或加话只学改动片段，排除关闭期重叠消息。 |
 | style-notice-ack | 首次提示确认送达后传空对象。可重复确认。 |
 | style-reset | 空对象。清除 SELF 风格样本、结论及所有人物微调。 |
 | profile-card | identifier。输出 PROFILE 与 VOICE 两节纯文本，放在同一个复制块。 |

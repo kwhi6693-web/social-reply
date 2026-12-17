@@ -18,7 +18,7 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 
 ### profile-update
 
-JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
+JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。表情包改传 `{"speaker":"我","type":"sticker","caption":"晚安"}`，可省略 `caption`，也可附 `id`。配字不作为用户原话或对方陈述。用户键入的“[表情包]”仍是文字。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[七栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
 - 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时只继承本人已发送的原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
@@ -32,11 +32,17 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 
 同一人物同一事件保留一个建议来源 ID。交付内容、卡号和话题一致时幂等返回原版本号。有变化时追加一个版本，每版保留自己的成稿和卡号。每轮最多 10 版，满后拒绝新增，已存版本仍可按原参数重试。单条成稿最多 2000 字符，每版合计最多 8000 字符。通过 `source-add` 提交时，`content` 须为相同入参字段组成的 JSON 文本，人物代号仍在外层。`suggestion` 的 `sent` 固定为 0，不能作为已发证据。无绑定的预览记录只能在同一轮尚未保存下一条已发私聊前，带正确来源重新提交以供回流。
 
-`feedback-record` 接收 `identifier`、`chat_source_id`（本轮已发私聊）和 `suggestion_source_id`（上一轮的建议）。两次聊天须属于不同事件。没有上轮建议或对不上号就跳过，不找更早的建议。`sent_reply` 传原话字符串或没有对方插话的一组连续气泡，按发送顺序排列。只和上一轮的全部版本和备选比。`cards` 只能选对应版本的卡。
+`feedback-record` 接收 `identifier`、`chat_source_id`（本轮已发私聊）和 `suggestion_source_id`（上一轮的建议）。两次聊天须属于不同事件。没有上轮建议或对不上号就跳过，不找更早的建议。`sent_reply` 可传原话字符串、表情包对象或按发送顺序排列的一组连续气泡。表情包对象如 `{"type":"sticker","caption":"晚安"}`。只和上一轮的全部版本和备选比。`cards` 只能选对应版本的卡。
 
-代码先统一 NFKC 和英文大小写，再按设计基线第六节依次核对原样、真实断点拆分、只改语气词（呀啊啦吧呢哦嘛哈）、标点或表情。断开处可吞普通标点（，。！？、）和空格，保留数字间的小数点与词内连字符。去掉表达特征后不能为空。整组只有标点或表情就记录原话为 `unused`，不学。
+代码先统一 NFKC 和英文大小写，去掉两端空白、标点和表情。同泡句尾补标点或表情算照发。按真实气泡断点拼接，断开处两边的普通标点（，。！？、空格）有没有都不影响判断，原有标点独立成泡也算照发。数字间小数点、词内连字符保留。只改语气词（呀啊啦吧呢哦嘛哈）、标点或表情且剩余文字非空，或另发建议没有的标点、表情，算换了说法。多个代码改写匹配取改动最少的版本，改动一样多取较新版本。整组只有标点、表情或表情包就记录原样为 `unused`，不学。
 
-`feedback-record` 和 `style-update` 均可传 `adoption`。模型只比上一轮。代码已判定时以代码为准。模型看说什么和怎么说，按以下方式传入。
+`feedback-record` 和 `style-update` 的模型判断放到 `groups` 数组。每组的 `bubbles` 按已保存 `source.bubbles` 的完整顺序编号，第一条为 1，对方也占位置。必须列全连续的“我”气泡，不能跳号、跨过对方、重复或混入对方。它与平台消息 `id` 分开。模型只比上一轮，`version` 可选，有值时是上一轮从 1 起算的建议版本。`restyled` 和 `added` 的 `user_parts` 要能在这一组的实发文字里核实。回流传匹配的一组，传入后可以省略 `sent_reply`，两者都传时原话须相同。风格可同时传多组。未传判断时仍按代码核对。
+
+例如已保存“对方、我、我、对方、我”五条，风格更新可传以下两组。
+
+```json
+{"chat_source_id":"本轮来源","groups":[{"bubbles":[2,3],"adoption":"own","version":1},{"bubbles":[5],"adoption":"added","user_parts":["我也睡了"],"version":1}]}
+```
 
 | adoption | 回流 | 风格 |
 |---|---|---|
@@ -102,11 +108,11 @@ user-status 为只读查询，只合并 global、SELF 和指定人物的设置�
 
 全局配置的 `style_learning` 与 `style_learning_notice` 均为布尔值，默认开启。用 `config-get` 读当前版本，用 `config-set` 修改。人物配置可以设置 `style_tuning`，只接受 `length`、`punctuation`、`catchphrases`、`emoji`、`humor`，每个值限 120 字。传空字典清除该人物微调，与全局描述完全一致的值不保存为差异。开关和微调均使用各自允许的作用域。
 
-`style-update` 传 `chat_source_id` 和有序的 `messages`，每项可以是原话字符串或 `{"id":"b","text":"哈哈"}`。按保存的“我”气泡顺序核验，给出 ID 时须与正文同时匹配。只采已发送的一对一私聊。`style_learning_disabled` 表示学习关闭。旧纯文本返回 `legacy_transcript_not_sampled`，不采样。同一人物按规范化正文去重，气泡 ID 只用于定位。重复正文标记为 `duplicate`，只有贡献新文本的事件计入次数。
+`style-update` 传 `chat_source_id`。有 `groups` 时可省略 `messages`，默认选取这些组的气泡。需要指定采样范围时传有序的 `messages`，每项可以是原话字符串、表情包对象或 `{"id":"b","text":"哈哈"}`。按保存的“我”气泡顺序核验，给出 ID 时须与正文同时匹配。只采已发送的一对一私聊。`style_learning_disabled` 表示学习关闭。旧纯文本返回 `legacy_transcript_not_sampled`，不采样。同一人物按规范化正文去重，气泡 ID 只用于定位。重复正文标记为 `duplicate`，只有贡献新文本的事件计入次数。
 
 关闭期间提交的私聊（包括重贴的旧截图）关联内部 `style-off` 标记，返回 `learning_was_off_not_sampled`。重新开启后按 NFKC、英文不分大小写、去掉两端空白标点和表情后的原文相等排除，标为 `learning_was_off`，不撤回关闭前样本。能归属的只看“我”的完整消息，无法归属的旧纯文本按整行和整块排除。标记不通过 `memory-list` 或 `source-get` 返回。
 
-只在采入时比较此人最近 30 个有建议的轮次，取每轮所有版本和备选，按各版本生成时间至处理时间限 30 天。用已保存的完整轮次分组，对方消息隔开连发组。单泡和整组分别判断，取更接近建议的结果（照发优先于换说法，换说法优先于没用）。改动只存用户片段，不能学句长或计入门槛。只有完全自己写的文字计入门槛。不因后续建议撤回已采的样本。
+只在采入时比较此人最近 30 个有建议的轮次，取每轮所有版本和备选，按各版本生成时间至处理时间限 30 天。用已保存的完整轮次分组，对方消息隔开连发组。每泡在代码单泡、代码整组、模型整组判断中，按 `verbatim > partial > restyled / added > own` 取更接近建议的结果。例：建议“好的”，连发“好的”“没空”，模型判整组 `own`，只学“没空”。改动只存用户片段，不能学句长或计入门槛。只有完全自己写的文字计入门槛。不因后续建议撤回已采的样本。
 
 派生来源固定以 SELF 名义保存为已发 `style-sample`，每个聊天来源保留一个样本记录。完整快照仍须作为未加密私人资料保管。
 
