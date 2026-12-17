@@ -281,11 +281,6 @@ def model_match(messages, adoption, user_parts):
     return Match(adoption, judged_by='model', parts=tuple(user_parts) if needs_parts else ())
 
 
-def match_suggestion(versions, sent_reply):
-    match = best_match(versions, sent_reply)
-    return match.version, match.result
-
-
 def card_ids(cards):
     if (not isinstance(cards, list) or len(cards) > 39 or
             any(not isinstance(card, str) or not CARD_ID.fullmatch(card) for card in cards)):

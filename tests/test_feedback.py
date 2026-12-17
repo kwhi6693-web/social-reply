@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from sr.feedback import best_match, match_suggestion
+from sr.feedback import best_match
 from sr.integrity import Error, Store, canonical
 from sr.knowledge import Knowledge
 from sr.memory import Memory
@@ -346,8 +346,10 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual(second, dict(first, version=2))
         self.assertEqual(self.command('suggestion-record', request)['result'], dict(first, duplicate=True))
         versions = self.runtime.context('PERSON_A')['last_suggestion']['versions']
-        self.assertEqual(match_suggestion(versions, request['replies'][0]), (1, 'verbatim'))
-        self.assertEqual(match_suggestion(versions, rewrite['replies'][0]), (2, 'verbatim'))
+        match = best_match(versions, request['replies'][0])
+        self.assertEqual((match.version, match.result), (1, 'verbatim'))
+        match = best_match(versions, rewrite['replies'][0])
+        self.assertEqual((match.version, match.result), (2, 'verbatim'))
 
         chat = self.chat('我：你慢慢来，等你忙完我们再聊\n对方：好呀', '下一轮')
         feedback = {'identifier': 'PERSON_A', 'chat_source_id': chat, 'suggestion_source_id': first['source_id'],
@@ -375,9 +377,12 @@ class SuggestionFeedbackTests(unittest.TestCase):
         plain = {'replies': ['你今晚来我等你']}
         question = {'replies': ['你今晚来？我等你']}
         comma = {'replies': ['你今晚来，我等你']}
-        self.assertEqual(match_suggestion([plain, question, comma], sent), (3, 'verbatim'))
-        self.assertEqual(match_suggestion([question, comma], sent), (2, 'verbatim'))
-        self.assertEqual(match_suggestion([plain, plain, question], sent), (3, 'verbatim'))
+        match = best_match([plain, question, comma], sent)
+        self.assertEqual((match.version, match.result), (3, 'verbatim'))
+        match = best_match([question, comma], sent)
+        self.assertEqual((match.version, match.result), (2, 'verbatim'))
+        match = best_match([plain, plain, question], sent)
+        self.assertEqual((match.version, match.result), (3, 'verbatim'))
 
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
         for card in ('V00', 'V40'):
@@ -410,7 +415,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         source = self.command('source-get', dict(identifier='PERSON_A', source_id=delivery['source_id']))['result']
         versions = json.loads(source['content'])['versions']
         self.assertEqual(len(versions), 10)
-        self.assertEqual(match_suggestion(versions, '第9版' + '甲' * 1950), (10, 'verbatim'))
+        match = best_match(versions, '第9版' + '甲' * 1950)
+        self.assertEqual((match.version, match.result), (10, 'verbatim'))
         header = self.memory.profile_card('PERSON_A').splitlines()[3]
         self.assertTrue(header.startswith('上轮建议: V20 | "第9版'))
         self.assertNotIn('第0版', header)
