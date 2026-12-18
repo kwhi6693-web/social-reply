@@ -127,7 +127,7 @@ def classify_messages(bubbles, requested, deliveries, groups):
             yield i, outcome
 
 
-def sample_stats(samples):
+def sample_count_keys(samples):
     seen, groups = set(), set()
     for sample in samples:
         for index, message in enumerate(sample['messages']):
@@ -139,7 +139,13 @@ def sample_stats(samples):
             key = (owner, words) if owner else (sample['event_group'], index)
             if key not in seen:
                 seen.add(key)
-                groups.add((sample.get('person_id'), message.get('chat_id', sample['event_group'])))
+                if message.get('count_chat', True):
+                    groups.add((owner, message.get('chat_id', sample['event_group'])))
+    return seen, groups
+
+
+def sample_stats(samples):
+    seen, groups = sample_count_keys(samples)
     return {'chats': len(groups), 'messages': len(seen)}
 
 

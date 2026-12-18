@@ -9,7 +9,7 @@ from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REAC
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
                        USED_RESULTS, card_ids, best_match, bubble_value, sticker, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
-                    PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_stats, select_voice,
+                    PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_count_keys, sample_stats, select_voice,
                     style_ready, verified_groups, verified_messages)
 
 MAX_CLAIMS = 48
@@ -1439,6 +1439,15 @@ class Memory:
 
     def _delete_style_samples(self, db, chat_source_ids, delete_samples):
         anonymous_topics = {}
+        live_topics = set()
+        if not delete_samples:
+            removed = {sha(source_id) for source_id in chat_source_ids}
+            rows = db.execute("SELECT content,event_group,digest FROM sources WHERE person_id='SELF' "
+                              "AND kind='style-sample' AND sent=1 ORDER BY rowid")
+            _, live_topics = sample_count_keys(
+                dict(json.loads(row['content']), event_group=row['event_group'])
+                for row in rows if row['digest'] not in removed
+            )
         count = 0
         for source_id in chat_source_ids:
             row = db.execute("SELECT id,content,event_group FROM sources WHERE person_id='SELF' "
@@ -1456,6 +1465,8 @@ class Memory:
                     message = {k: original[k] for k in ('text', 'kind', 'adoption', 'user_parts', 'edits')
                                if k in original}
                     message['chat_id'] = anonymous_topics[key]
+                    if key in live_topics:
+                        message['count_chat'] = False
                     messages.append(message)
                 archive_id = self._insert_source(db, None, 'style-archive',
                                                  canonical({'messages': messages}),
