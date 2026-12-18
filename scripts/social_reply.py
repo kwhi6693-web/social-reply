@@ -13,12 +13,17 @@ from pathlib import Path
 
 sys.dont_write_bytecode=True
 from sr.integrity import Store, StorageBinding, STYLE_DEFAULTS, backup_bundle, Error, Conflict, canonical, file_sha, private_path, safe_extract, validate_schema, expected_version
+from sr.integrity import ATTACHMENT_DIRECTORY, RECOVERY_MANIFEST_LIMIT, copy_managed_attachment, snapshot_attachments
 from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
 from sr.voice import StyleLearningDisabled
 
 def restore(source, destination, expected_sha256=None):
+    return _restore_snapshot(source, destination, expected_sha256)
+
+
+def _restore_snapshot(source, destination, expected_sha256, *, bundle=None, attachments=None):
     source=private_path(source);root=private_path(destination)
     if root.exists(): raise Error('restore requires a new private directory')
     if not source.is_file(): raise Error('backup unavailable')
@@ -32,11 +37,20 @@ def restore(source, destination, expected_sha256=None):
             raise Error('copied snapshot checksum mismatch; no restoration performed')
         with closing(sqlite3.connect(target.as_uri()+'?mode=ro',uri=True)) as db:
             validate_schema(db,full=True)
+            if attachments is not None and snapshot_attachments(db) != attachments.keys():
+                raise Error('attachment manifest does not match the snapshot')
+        if attachments is not None:
+            for path, entry in attachments.items():
+                copied = copy_managed_attachment(bundle, staging, path)
+                if copied != entry:
+                    raise Error('attachment checksum mismatch; no restoration performed')
         root.mkdir(mode=0o700)
-        try:os.link(target,root/'social-reply.sqlite3')
+        try:
+            os.link(target,root/'social-reply.sqlite3')
+            if attachments:
+                (staging / ATTACHMENT_DIRECTORY).rename(root / ATTACHMENT_DIRECTORY)
         except Exception:
-            try:root.rmdir()
-            except OSError:pass
+            shutil.rmtree(root)
             raise
     finally:
         if staging.exists():shutil.rmtree(staging)
@@ -45,16 +59,29 @@ def restore(source, destination, expected_sha256=None):
 def recover_bundle(manifest, destination, confirmed=False):
     if confirmed is not True:raise Error('explicit private recovery confirmation required')
     path=private_path(manifest)
-    if not path.is_file() or path.stat().st_size>8192:raise Error('recovery manifest unavailable')
+    if not path.is_file() or path.stat().st_size>RECOVERY_MANIFEST_LIMIT:raise Error('recovery manifest unavailable')
     value=json.loads(path.read_text(encoding='utf-8'))
-    if (not isinstance(value,dict) or value.get('format')!=1 or value.get('schema')!=2
+    if (not isinstance(value,dict) or value.get('format') not in (1, 2) or value.get('schema')!=2
             or value.get('snapshot')!='snapshot.sqlite3' or type(value.get('bytes')) is not int
             or not isinstance(value.get('sha256'),str)):
         raise Error('unsupported recovery manifest')
     source=private_path(path.parent/value['snapshot'])
     if not source.is_file() or source.stat().st_size!=value['bytes'] or file_sha(source)!=value['sha256']:
         raise Error('snapshot checksum mismatch; no restoration performed')
-    result=restore(source,destination,expected_sha256=value['sha256'])
+    attachments = None
+    if value['format'] == 2:
+        entries = value.get('attachments')
+        if not isinstance(entries, list):
+            raise Error('attachment manifest unavailable')
+        attachments = {}
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {'path', 'sha256', 'bytes'}
+                    or not isinstance(entry['path'], str) or entry['path'] in attachments
+                    or not isinstance(entry['sha256'], str)
+                    or type(entry['bytes']) is not int or entry['bytes'] < 0):
+                raise Error('invalid attachment manifest')
+            attachments[entry['path']] = entry
+    result = _restore_snapshot(source, destination, value['sha256'], bundle=path.parent, attachments=attachments)
     result.update({'manifest_verified':True,'binding_changed':False})
     return result
 

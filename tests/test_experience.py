@@ -378,6 +378,72 @@ class Experience(unittest.TestCase):
         self.assertEqual(code, 0, value)
         return destination
 
+    def test_backup_recovers_managed_attachments_and_excludes_deleted_person(self):
+        first = self.root / 'synthetic-a.txt'
+        second = self.root / 'synthetic-b.txt'
+        first.write_bytes(b'photo A fixture')
+        second.write_bytes(b'photo B fixture')
+        req = dict(identifier='PERSON_A', content='我：合成照片甲\n对方：合成照片乙',
+                   self_speaker='我', attachments={'1': str(first), '2': str(second)})
+        code, preview = self.cli('import', req, data=True)
+        self.assertEqual(code, 0, preview)
+        code, imported = self.cli('import', dict(req, apply=True, preview=preview['result']['preview']), data=True)
+        self.assertEqual(code, 0, imported)
+        source = imported['result']['source_ids'][0]
+
+        def backup(name):
+            path = self.root / name
+            code, result = self.cli('storage-backup', {'destination': str(path)}, data=True)
+            self.assertEqual(code, 0, result)
+            return path
+
+        def recover(bundle, dest):
+            code, result = self.cli('storage-recover', {'manifest': str(bundle / 'recovery.json'),
+                                    'destination': str(dest), 'confirmed': True})
+            self.assertEqual(code, 0, result)
+
+        bundle = backup('bundle-attached')
+        destination = self.root / 'restored-attachments'
+        recover(bundle, destination)
+        restored = Store(destination)
+        try:
+            row = restored.query('SELECT content FROM sources WHERE id=?', (source,))[0]
+            bubbles = json.loads(row['content'])['bubbles']
+            self.assertEqual([b['text'] for b in bubbles], ['合成照片甲', '合成照片乙'])
+            folder = destination / 'import-attachments' / source
+            self.assertEqual([(folder / b['attachment']).read_bytes() for b in bubbles],
+                             [first.read_bytes(), second.read_bytes()])
+        finally:
+            restored.close()
+        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'))
+        after = backup('bundle-after-deletion')
+        self.assertFalse((after / 'import-attachments' / source).exists())
+        recover(after, self.root / 'restored-after-deletion')
+        self.assertFalse((self.root / 'restored-after-deletion' / 'import-attachments').exists())
+        self.assertEqual(first.read_bytes(), b'photo A fixture')
+        self.assertEqual(second.read_bytes(), b'photo B fixture')
+
+    def test_format_one_backup_without_attachments_remains_recoverable(self):
+        from sr.integrity import file_sha
+
+        self.claim('合成旧版备份')
+        bundle = self.root / 'legacy-bundle'
+        bundle.mkdir()
+        snapshot = bundle / 'snapshot.sqlite3'
+        self.store.export(snapshot)
+        manifest = dict(format=1, schema=2, snapshot=snapshot.name, sha256=file_sha(snapshot),
+                        bytes=snapshot.stat().st_size, encrypted=False)
+        path = bundle / 'recovery.json'
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        destination = self.root / 'legacy-restored'
+        code, result = self.cli('storage-recover', dict(manifest=str(path), destination=str(destination), confirmed=True))
+        self.assertEqual(code, 0, result)
+        restored = Store(destination)
+        try:
+            self.assertEqual(Memory(restored).profile('PERSON_A')['claims'][0]['content'], '合成旧版备份')
+        finally:
+            restored.close()
+
     def test_cli_export_and_restore(self):
         self.claim('喜欢散步')
         snapshot = self.root / 'backup.sqlite3'
