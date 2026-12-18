@@ -517,6 +517,62 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
         self.assertEqual(self.runtime.context('PERSON_A')['user_profile']['claims'], [])
 
+    def test_partial_archive_ignores_restyled_samples_for_topic_counts(self):
+        for order, expected in (
+                (('own', 'edit'), [1, 1, 1]),
+                (('edit', 'own'), [1, 1, 1]),
+                (('edit',), [0, 0])):
+            with self.subTest(order=order):
+                self.memory.style_reset()
+                topic = '合成话题' + '-'.join(order)
+                first_group = topic + '上轮'
+                first = self.save('PERSON_A', first_group, [
+                    {'speaker': '对方', 'text': first_group},
+                    {'speaker': '我', 'text': '我先去买菜'},
+                ])
+                if 'own' in order:
+                    self.own_style(first, ['我先去买菜'], chat_id=topic)
+                self.suggest(first, first_group, '好的呀')
+                second_group = topic + '下轮'
+                second = self.save('PERSON_A', second_group, [
+                    {'speaker': '对方', 'text': second_group},
+                    {'speaker': '我', 'text': '好的'},
+                ])
+                restyled = self.memory.style_update(second, ['好的'], chat_id=topic)
+                self.assertEqual(restyled['messages'][0]['edits'], [{'action': 'remove', 'text': '呀'}])
+                sources = {'own': first, 'edit': second}
+                counts = [self.voice()['samples']]
+                for kind in order:
+                    self.memory.delete_source(sources[kind])
+                    counts.append(self.voice()['samples'])
+                self.assertEqual(counts, [{'chats': count, 'messages': int('own' in order)}
+                                          for count in expected])
+
+    def test_partial_topic_archive_counts_messages_without_a_live_link(self):
+        for keep in (True, False):
+            with self.subTest(keep_remaining_sample=keep):
+                self.memory.style_reset()
+                topic = f'同一个话题{keep}'
+                first, a = self.learn('PERSON_A', topic, [f'第一条原创消息{keep}'])
+                second, b = self.learn('PERSON_A', topic, [f'第二条原创消息{keep}'])
+                expected = {'chats': 1, 'messages': 2}
+                self.assertEqual(self.voice()['samples'], expected)
+                live = self.samples()
+                self.memory.delete_source(first)
+                self.assertEqual(self.voice()['samples'], expected)
+                row = self.store.query("SELECT * FROM sources WHERE kind='style-archive'")[0]
+                archive = json.loads(row['content'])
+                serialized = json.dumps(row, ensure_ascii=False)
+                self.assertEqual(row['person_id'], None)
+                for value in ('PERSON_A', first, second, topic, a['sample_source_id'], b['sample_source_id']):
+                    self.assertNotIn(value, serialized)
+                for live_row in live:
+                    self.assertNotEqual(row['event_group'], live_row['event_group'])
+                self.assertFalse(archive['messages'][0]['count_chat'])
+                self.memory.delete_source(second, delete_samples=not keep)
+                self.assertEqual(self.voice()['samples'],
+                                 expected if keep else {'chats': 0, 'messages': 1})
+
     def test_archives_preserve_global_counts_without_person_or_source_links(self):
         first, first_receipt = self.learn('PERSON_A', '甲事件', ['第一条原创', '第二条原创'])
         second, second_receipt = self.learn('PERSON_B', '乙事件', ['第三条原创'])
