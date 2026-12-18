@@ -292,6 +292,20 @@ class SuggestionFeedbackTests(unittest.TestCase):
         for sent in ('😊', '👩‍💻', '❤️', '1️⃣', '🇨🇳'):
             self.assertEqual(best_match([{'replies': ['明天见']}], sent).result, 'unused', sent)
 
+    def test_feedback_followup_only_bridges_the_immediately_previous_question(self):
+        sid = self.suggestion('生成', reply='周六见')
+        self.memory.profile_update('PERSON_A', dict(kind='chat', event_group='追问',
+            bubbles=[dict(speaker='对方', text='刚看到')], followup_pending=True), [],
+            self.store.revision('person:PERSON_A'))
+        host = self.chat('我：周六见', '补充')
+        req = dict(identifier='PERSON_A', chat_source_id=host, suggestion_source_id=sid,
+                   sent_reply='周六见', reaction='好', category='接住展开')
+        self.assertFalse(self.memory.feedback_record(**req)['recorded'])
+        self.assertTrue(self.memory.feedback_record(**req, followup=True)['recorded'])
+        later = self.chat('我：周六见呀', '迟到')
+        self.assertFalse(self.memory.feedback_record(**dict(req, chat_source_id=later),
+                                                    followup=True)['recorded'])
+
     def test_a23_a24_empty_previous_turn(self):
         first = self.suggestion('一', reply='那就周六见', cards=[])
         self.chat('对方：嗯', '二')

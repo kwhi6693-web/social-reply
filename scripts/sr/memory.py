@@ -497,8 +497,8 @@ class Memory:
         return self.style_switches()
 
     @staticmethod
-    def _previous_delivery(db, identifier, before):
-        origin = db.execute("SELECT id,rowid FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
+    def _previous_delivery(db, identifier, before, *, followup=False):
+        origin = db.execute("SELECT id,rowid,content,digest FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
                             "AND rowid<? ORDER BY rowid DESC LIMIT 1", (identifier, before)).fetchone()
         row = origin and db.execute(
             "SELECT id,content,rowid FROM sources WHERE person_id=? AND kind='suggestion' AND sent=0 "
@@ -506,6 +506,9 @@ class Memory:
             (identifier, origin['rowid'], before)).fetchone()
         data = json.loads(row['content']) if row else None
         if not data or data.get('chat_source_id') != origin['id']:
+            if (followup and origin and origin['digest'].startswith('bubbles:')
+                    and json.loads(origin['content']).get('followup_pending') is True):
+                return Memory._previous_delivery(db, identifier, origin['rowid'])
             return None, None
         return row, data
 
@@ -647,7 +650,7 @@ class Memory:
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
-                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None, groups=None, reply_number=None):
+                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None, groups=None, reply_number=None, followup=False):
         person_id(identifier)
         if result is not None and (not isinstance(result, str) or result not in RESULTS):
             raise Error('feedback result must be verbatim, edited, unused or unknown')
@@ -664,7 +667,9 @@ class Memory:
                 chat = self._owned_chat(db, identifier, chat_source_id)
                 if not chat:
                     raise Error('feedback requires an owned, sent chat source')
-                row, data = self._previous_delivery(db, identifier, chat['rowid'])
+                if type(followup) is not bool:
+                    raise Error('followup must be a boolean')
+                row, data = self._previous_delivery(db, identifier, chat['rowid'], followup=followup)
                 if not row:
                     raise NoMemoryChange(skip('no_previous_suggestion'))
                 if row['id'] != suggestion_source_id:
@@ -1070,8 +1075,12 @@ class Memory:
             raise Error('Profile updates support only one-to-one private chats. '
                         'Skip profile updates for group chats. For a private chat, send kind, content or bubbles, and event_group.')
         if (not isinstance(source, dict) or source.get('kind') != 'chat'
-                or set(source) not in ({'kind', 'content', 'event_group'}, {'kind', 'bubbles', 'event_group'})):
+                or set(source) - {'followup_pending'} not in ({'kind', 'content', 'event_group'},
+                    {'kind', 'bubbles', 'event_group'})):
             raise Error('private chat source needs kind set to chat, content or bubbles, and event_group')
+        followup_pending = source.get('followup_pending', False)
+        if type(followup_pending) is not bool or (followup_pending and 'bubbles' not in source):
+            raise Error('followup_pending requires structured chat bubbles')
         if 'bubbles' in source:
             if not isinstance(source['bubbles'], list) or not source['bubbles']:
                 raise Error('expected a nonempty list of bubbles')
@@ -1092,7 +1101,10 @@ class Memory:
             transcript = text('\n'.join(f"{b['speaker']}：{b.get('text', '')}" for b in bubbles), TRANSCRIPT_LIMIT)
             statements = [b['text'] for b in bubbles if b['speaker'] == '对方' and 'text' in b]
             # A plain source-add digest can never opt into the structured format.
-            payload = canonical(dict(content=transcript, bubbles=bubbles))
+            payload = dict(content=transcript, bubbles=bubbles)
+            if followup_pending:
+                payload['followup_pending'] = True
+            payload = canonical(payload)
             return payload, statements, bubbles
         content = text(source['content'], TRANSCRIPT_LIMIT)
         statements = []

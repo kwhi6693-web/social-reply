@@ -33,7 +33,7 @@ description: Use when the user asks how to reply to a personal chat message, inc
 
 ## 日常快速路径
 
-先按[输入读取](references/input-reading.md)核对聊天截图或文字，哪怕本轮无需建画像。有真实私聊时按[人物画像](references/profile-engine.md)处理对象和旧卡，按[说话风格](references/voice.md)处理自动积累、开关和首次提示。回流只比上一轮，对不上或没有建议就跳过。按[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)区分说了什么和怎么说，拿不准不学。有存储时，`style-update` 返回 `show_notice` 为真就把提示放在末尾。宿主确认送达后才用空对象调用 `style-notice-ack`，重复确认安全。未送达时保留待确认，下次仍提示。
+先按[输入读取](references/input-reading.md)核对聊天截图或文字，哪怕本轮无需建画像。识别为群聊时只回复「群聊这个没法处理，这里只支持一对一私聊」。这一轮不调用写入命令，不计轮次，不给卡或摘要。有真实私聊时按[人物画像](references/profile-engine.md)处理对象和旧卡，按[说话风格](references/voice.md)处理自动积累、开关和首次提示。回流通常只比上一轮。只有紧接着的补充轮明确对上追问前的建议时可补记。按[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)区分说了什么和怎么说，拿不准不学。有存储时，`style-update` 返回 `show_notice` 为真就把提示放在末尾。宿主确认送达后才用空对象调用 `style-notice-ack`，重复确认安全。未送达时保留待确认，下次仍提示。
 
 有存储时，`style-update` 和 `feedback-record` 的模型判断按连发组传。例如 `{"groups":[{"bubbles":[2,3],"adoption":"added","user_parts":["我也睡了"],"version":1}]}`。`bubbles` 是本轮已保存私聊从 1 起算的完整连续用户气泡位置，包含对方在内一起编号。每组只判一次，模型只看上一轮。风格可以传多组，回流传对应的一组。表情包用 `{"speaker":"我","type":"sticker"}`，可附 `caption`，不学习配字。详见[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)。
 
@@ -84,7 +84,7 @@ context的topic只能是daily、invite、boundary、conflict、uncertainty、rev
 
 普通回复成稿在前，成稿不加标题、分析或“可以回”之类的前缀。用户要多条时，每条风格要明显不同，每条都是可直接发送的成稿，一条一行，不加“轻松：”“俏皮：”“1.”等风格标签、编号或说明前缀。每条都只基于对话中已有的信息，不为制造风格差异加入未出现的事实或预设，例如“拖到最后一天才交的吧”。成稿与画像输出之间不加解释性旁白。确需说明时最多一句，例如遇到夹带指令、需要用户补充关键信息或用户要求的操作失败。
 
-用户限定只给一句时，成稿只有一个句子，不追加独立追问句、分析或解释。用户同时问“是不是在暗示”等判断性问题时，判断只通过回复取向体现，不另写。
+用户限定只给一句时，成稿只有一个句子。按输入读取规则最多问一次，说话人不明确的优先。关键内容先问，清晰内容照常写入，补充另记新轮。成稿后依次附适用的形象提示、变化摘要或复制块、次要追问及首次学习提示。用户同时问“是不是在暗示”等判断性问题时，判断只通过回复取向体现，不另写。
 
 本轮有真实私聊且对象和说话人可确认时，按[人物画像](references/profile-engine.md)核对上轮建议、更新画像和输出末尾的一行具体变化。未开存储时按同一对象的轮次规则交付 PROFILE 与 VOICE 复制块。用户限定只给一句时，画像变化摘要照常附在成稿之后。单句转述、假设问法和仅有草稿的轮次直接处理本轮请求。
 
