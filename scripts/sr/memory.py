@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import json
 import re
 import uuid
-from .integrity import (Error, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FIELDS, STYLE_REASON, canonical, now,
+from .integrity import (Error, private_path, STYLE_DEFAULTS, STYLE_DESCRIPTION_LIMIT, STYLE_FIELDS, STYLE_REASON, canonical, now,
                         person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
@@ -233,9 +233,9 @@ class Memory:
         digest = prefix + sha(content)
         return digest, self._find_source(db, owner, kind, digest)
 
-    def _mark_learning_off(self, db, owner, source_id):
+    def _mark_learning_off(self, db, owner, source_id, *, force=False):
         learning = self.s.get_config('global').get('style_learning', STYLE_DEFAULTS['style_learning'])
-        if learning or self._find_source(db, owner, 'style-off', sha(source_id)):
+        if (learning and not force) or self._find_source(db, owner, 'style-off', sha(source_id)):
             return False
         self._insert_source(db, owner, 'style-off', '', sha(source_id), source_id, sent=False)
         return True
@@ -308,7 +308,7 @@ class Memory:
                         raise NoMemoryChange(receipt)
                 else:
                     versions = []
-                if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 AND rowid>? LIMIT 1",
+                if db.execute("SELECT 1 FROM sources WHERE person_id=? AND kind='chat' AND sent=1 AND digest NOT LIKE 'bubbles:import:%' AND rowid>? LIMIT 1",
                               (identifier, chat['rowid'])).fetchone():
                     raise Error('record new suggestion deliveries before saving the next sent chat')
                 if delivery not in versions:
@@ -507,7 +507,8 @@ class Memory:
     @staticmethod
     def _previous_delivery(db, identifier, before, *, followup=False):
         origin = db.execute("SELECT id,rowid,content,digest FROM sources WHERE person_id=? AND kind='chat' AND sent=1 "
-                            "AND rowid<? ORDER BY rowid DESC LIMIT 1", (identifier, before)).fetchone()
+                            "AND digest NOT LIKE 'bubbles:import:%' AND rowid<? ORDER BY rowid DESC LIMIT 1",
+                            (identifier, before)).fetchone()
         row = origin and db.execute(
             "SELECT id,content,rowid FROM sources WHERE person_id=? AND kind='suggestion' AND sent=0 "
             "AND rowid>? AND rowid<? ORDER BY rowid DESC LIMIT 1",
@@ -1464,6 +1465,24 @@ class Memory:
             count += 1
         return count
 
+    def _remove_import_files(self, chat_source_ids):
+        directories = []
+        for source_id in chat_source_ids:
+            if not re.fullmatch(r'S[0-9a-f]{32}', source_id):
+                continue
+            directory = private_path(self.s.root / 'import-attachments' / source_id)
+            if not directory.exists():
+                continue
+            files = list(directory.iterdir())
+            if any(not re.fullmatch(r'[0-9a-f]{32}', f.name) or f.is_symlink() or not f.is_file()
+                   for f in files):
+                raise Error('unexpected file in managed attachment directory')
+            directories.append((directory, files))
+        for directory, files in directories:
+            for file in files:
+                file.unlink(missing_ok=True)
+            directory.rmdir()
+
     def delete_source(self, source_id, retain_anonymized=None, delete_samples=False):
         if type(delete_samples) is not bool:
             raise Error('delete_samples must be a boolean')
@@ -1522,6 +1541,8 @@ class Memory:
             self._remove_unsupported_claims(db, orphans, identifier, rebuilt)
             from .knowledge import Knowledge
             Knowledge(self.s).purge_source(db,source_id)
+            if row['kind'] == 'chat':
+                self._remove_import_files([source_id])
         return {'source_deleted':True,'claims_removed':[claim['id'] for claim in orphans] + styles_removed,'claims_retained':kept,
                 'legacy_cleaned':legacy_cleaned,
                 'boundary':'local managed records only; external originals and platform backups are outside this operation'}
@@ -1558,5 +1579,6 @@ class Memory:
             self._remove_unsupported_claims(db, [*orphans, *removed_reactions], identifier, rebuilt)
             db.execute('INSERT OR REPLACE INTO tombstones VALUES(?,?)',(identifier,now()))
             db.execute('DELETE FROM revisions WHERE scope IN (?,?)',('config:'+identifier,'extension:'+identifier))
+            self._remove_import_files(chat_ids)
         return {'person_deleted':True,'scope':'profile, evidence, extensions, configuration, aliases, local cache',
                 'boundary':'external originals, prior exports and platform versions are not remotely erased'}

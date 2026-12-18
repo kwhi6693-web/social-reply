@@ -138,6 +138,9 @@ def dispatch(store, command, request):
     if command=='core-get':
         version=request.get('version',k.version())
         return {'version':version,'rules':[json.loads(r['data']) for r in store.query('SELECT data FROM core_rules WHERE version=? ORDER BY id',(version,))]}
+    if command=='import':
+        from sr.importer import import_chat
+        return import_chat(store, **request)
     if command=='migrate':return migrate(store,request)
     if command=='health':
         legacy = store.db.execute(
@@ -166,7 +169,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, style-notice-ack, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, style-notice-ack, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, import, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -188,7 +191,8 @@ def main():
             try:
                 directory=args.data if args.data else StorageBinding(args.binding).directory()
                 if args.command=='init' and not args.data:raise Error('new storage initialization requires an explicit authorized directory')
-                store=Store(directory,create=args.command=='init')
+                store=Store(directory,create=args.command=='init',
+                            read_only=args.command=='import' and request.get('apply') is not True)
             except Error:
                 if args.command=='context':print(canonical({'status':'degraded','result':degraded_context()}));return 0
                 raise

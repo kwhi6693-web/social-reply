@@ -145,6 +145,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | extension-transition | identifier, state, expected_version, confirmed; optional content (revised only) |
 | extension-rollback / extension-delete / extension-list | identifier, version, expected_version, confirmed; or scope |
 | export / restore | destination; or source, destination (new directory) |
+| import | 先用 apply=false 预览。用户确认后传 apply=true 和返回的 preview。标明人物 identifier，提供文字 content 或选择的本地文件 path。attachments 按原消息序号映射到用户选定的本地文件。 |
 | migrate | records; dry-run by default, writes only with apply=true |
 | health | empty object; checks database integrity and foreign keys |
 | check-reply | reply, config; checks single-reply format, length, and avoided words only |

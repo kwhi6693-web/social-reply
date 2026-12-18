@@ -165,7 +165,7 @@ class Runtime:
                 "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "
                 "COALESCE(json_extract(content,'$.bubbles[#-1].chat_id'),event_group) "
                 "ELSE event_group END FROM sources WHERE person_id=? AND kind='chat' "
-                "AND sent=1 ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
+                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
             global_config = json.loads(state['configuration']) if state['configuration'] else {}
             person_config = self.s.get_config(identifier) if identifier != 'SELF' else {}
             feedback['chat_id'] = state['chat_id']

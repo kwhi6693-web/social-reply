@@ -155,7 +155,7 @@ def sticker(value):
 
 def bubble_value(bubble):
     if 'type' in bubble:
-        return {k: v for k, v in bubble.items() if k != 'speaker'}
+        return {k: v for k, v in bubble.items() if k in {'type', 'caption', 'id'}}
     return bubble['text']
 
 
