@@ -66,9 +66,9 @@ class ProfileStorageTests(unittest.TestCase):
         self.assertEqual(self.memory.source('PERSON_A', 'chat', '上轮'), dict(source, duplicate=True))
         self.assertEqual(self.store.query("SELECT digest FROM sources WHERE id=?", (source['source_id'],))[0]['digest'],
                          sha('上轮'))
-        record = self.memory.suggestion_record('PERSON_A', ['好呀'], [], 'daily', 1, '一', source['source_id'])
+        record = self.memory.suggestion_record('PERSON_A', ['好呀'], ['V20'], 'daily', 1, '一', source['source_id'])
         sent = self.memory.source('PERSON_A', 'chat', '我：好呀', event_group='二')
-        result = self.memory.feedback_record('PERSON_A', sent['source_id'], record['source_id'], sent_reply='好呀')
+        result = self.memory.feedback_record('PERSON_A', sent['source_id'], record['source_id'], sent_reply='好呀', cards=[])
         self.assertEqual(result['result'], 'verbatim')
         self.assertIn('PERSON_A', self.command('profile-card', {'identifier': 'PERSON_A'}).stdout)
         self.assertEqual(json.loads(self.command('health', {}).stdout)['result']['warnings'], [])

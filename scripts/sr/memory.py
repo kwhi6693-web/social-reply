@@ -199,7 +199,7 @@ class Memory:
     def source(self, identifier, kind, content, event_group=None, sent=True):
         if kind == 'suggestion':
             data = json.loads(text(content, TRANSCRIPT_LIMIT))
-            if not isinstance(data, dict) or set(data) != SUGGESTION_FIELDS:
+            if not isinstance(data, dict) or set(data) - {'reply_cards'} != SUGGESTION_FIELDS:
                 raise Error('suggestion content must contain replies, cards, topic, round, event_group and chat_source_id')
             if event_group is not None and text(event_group, 120) != data['event_group']:
                 raise Error('suggestion event_group must match its content')
@@ -264,11 +264,21 @@ class Memory:
                    (source_id, identifier, kind, content, digest, event_group, int(sent), now()))
         return source_id
 
-    def suggestion_record(self, identifier, replies, cards, topic, round, event_group, chat_source_id):
+    def suggestion_record(self, identifier, replies, cards, topic, round, event_group, chat_source_id, reply_cards=None):
         person_id(identifier)
         validated = suggestion_data(replies, cards, topic, round, event_group)
         event_group = validated['event_group']
         delivery = {key: validated[key] for key in ('replies', 'cards', 'topic')}
+        if reply_cards is None:
+            per_reply = [delivery['cards']] * len(delivery['replies'])
+        else:
+            if not isinstance(reply_cards, list) or len(reply_cards) != len(delivery['replies']):
+                raise Error('reply_cards must match replies in length')
+            per_reply = [card_ids(group) for group in reply_cards]
+        if not all(per_reply):
+            raise Error('each reply must use at least one card')
+        delivery['cards'] = list(dict.fromkeys(card for group in per_reply for card in group))
+        delivery['reply_cards'] = per_reply
         try:
             with self.s.write('person:' + identifier) as db:
                 if db.execute('SELECT 1 FROM tombstones WHERE id=?', (identifier,)).fetchone():
@@ -637,7 +647,7 @@ class Memory:
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
     def feedback_record(self, identifier, chat_source_id, suggestion_source_id, result=None,
-                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None, groups=None):
+                        sent_reply=None, reaction=None, cards=None, category=None, suggestion_version=None, groups=None, reply_number=None):
         person_id(identifier)
         if result is not None and (not isinstance(result, str) or result not in RESULTS):
             raise Error('feedback result must be verbatim, edited, unused or unknown')
@@ -700,7 +710,21 @@ class Memory:
                     version = suggestion_version
                 if type(version) is not int or not 1 <= version <= len(versions):
                     raise Error('provide sent_reply or the matching 1-based suggestion_version')
-                delivered_cards = versions[version - 1]['cards']
+                delivery = versions[version - 1]
+                index = match.reply_index
+                if reply_number is not None:
+                    if type(reply_number) is not int or not 1 <= reply_number <= len(delivery['replies']):
+                        raise Error('reply_number must identify a reply in the matching delivery')
+                    if index is not None and index != reply_number - 1:
+                        raise Error('reply_number conflicts with the matched reply')
+                    index = reply_number - 1
+                per_reply = delivery.get('reply_cards')
+                delivered_cards = delivery['cards']
+                if per_reply is not None:
+                    if index is not None:
+                        delivered_cards = per_reply[index]
+                    elif cards is None and any(group != per_reply[0] for group in per_reply[1:]):
+                        delivered_cards = []
                 selected = set(delivered_cards if cards is None else card_ids(cards))
                 if selected - set(delivered_cards):
                     raise Error('feedback cards must come from the matching delivery')

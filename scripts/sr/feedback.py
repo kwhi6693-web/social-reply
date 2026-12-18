@@ -160,13 +160,14 @@ def bubble_value(bubble):
 
 
 class Match:
-    def __init__(self, adoption=None, version=None, judged_by=None, parts=(), changes=(), nontext=False):
+    def __init__(self, adoption=None, version=None, judged_by=None, parts=(), changes=(), nontext=False, reply_index=None):
         self.adoption = adoption
         self.version = version
         self.judged_by = judged_by
         self.parts = parts
         self.changes = changes
         self.nontext = nontext
+        self.reply_index = reply_index
 
     @property
     def result(self):
@@ -198,7 +199,7 @@ def resolve_restyles(matches):
 
     if any(fragments(match) != fragments(latest) for match in matches):
         # Adoption is known but no single edit can be attributed to the user.
-        return Match('restyled', latest.version, 'code')
+        return Match('restyled', latest.version, 'code', reply_index=latest.reply_index)
     return latest
 
 
@@ -232,7 +233,7 @@ def best_match(versions, sent_reply):
     core, marks = _surface(joined)
     edits = []
     for version in range(len(versions), 0, -1):
-        for reply in versions[version - 1]['replies']:
+        for reply_index, reply in enumerate(versions[version - 1]['replies']):
             original = _fold(reply)
             base = _without_suffix(original) if trailing else original
             candidate = _at_boundaries(base, cuts)
@@ -242,7 +243,7 @@ def best_match(versions, sent_reply):
             tail = tuple(_trailing_edits(original, pieces, messages, last)) if trailing else ()
             if normalized == sent:
                 if not tail:
-                    return Match('verbatim', version, 'code')
+                    return Match('verbatim', version, 'code', reply_index=reply_index)
                 changes = tail
             else:
                 if not core:
@@ -255,7 +256,7 @@ def best_match(versions, sent_reply):
                     continue
                 changes = tuple(_changes(previous, marks, reply, messages, ends)) + tail
             if changes:
-                edits.append(Match('restyled', version, 'code', changes=changes))
+                edits.append(Match('restyled', version, 'code', changes=changes, reply_index=reply_index))
     return resolve_restyles(edits) if edits else Match()
 
 

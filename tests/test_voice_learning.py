@@ -579,7 +579,7 @@ class VoiceLearningTests(unittest.TestCase):
         options = ['冬天', '夏日', '春风', '秋雨', '晴朗']
         chat = self.chat('PERSON_A', '选', [])
         for replies in [options[:3], options[3:4], options[4:]]:
-            self.memory.suggestion_record('PERSON_A', replies, [], 'daily', 1, '选', chat)
+            self.memory.suggestion_record('PERSON_A', replies, ['V20'], 'daily', 1, '选', chat)
         _, receipt = self.learn('PERSON_A', '发', options)
         self.assertEqual([m['suggestion_version'] for m in receipt['messages']], [1, 1, 1, 2, 3])
         self.assertEqual(self.samples(), [])

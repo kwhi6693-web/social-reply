@@ -39,6 +39,15 @@ class SuggestionFeedbackTests(unittest.TestCase):
 
     def suggestion(self, event, person='PERSON_A', reply='等你忙完再聊', cards=None):
         origin = self.chat(f'生成建议的私聊 {event}', event, person=person)
+        if cards == []:
+            # Build a historical empty-card row while exercising the normal read paths.
+            from sr.integrity import sha
+
+            with self.store.write('person:' + person) as db:
+                return self.memory._insert_source(db, person, 'suggestion', canonical({
+                    'event_group': event, 'round': 1, 'chat_source_id': origin,
+                    'versions': [{'replies': [reply], 'cards': [], 'topic': 'daily'}],
+                }), sha(event), event, sent=False)
         return self.memory.suggestion_record(person, [reply], ['V20'] if cards is None else cards,
                                              'daily', 1, event, origin)['source_id']
 
@@ -362,6 +371,19 @@ class SuggestionFeedbackTests(unittest.TestCase):
                              suggestion_source_id=sid, result='edited'))['result']
         self.assertEqual((reply['result'], reply['judged_by'], reply['learnable']), ('edited', 'user', False))
 
+    def test_reply_cards_follow_the_matched_reply(self):
+        origin = self.chat('对方：下周有空吗', '生成')
+        request = dict(identifier='PERSON_A', replies=['周六见', '周日见'], topic='daily',
+                       round=1, event_group='生成', chat_source_id=origin)
+        self.command('suggestion-record', dict(request, cards=[]), expected_code=1)
+        suggestion = self.command('suggestion-record', dict(
+            request, cards=['V09', 'V22'], reply_cards=[['V09'], ['V22']]))['result']
+        sent = self.chat('我：周日见', '发出')
+        result = self.command('feedback-record', dict(
+            identifier='PERSON_A', chat_source_id=sent, suggestion_source_id=suggestion['source_id'],
+            sent_reply='周日见', reaction='对方确认', category='接住展开'))['result']
+        self.assertEqual((result['result'], result['cards']), ('verbatim', ['V22']))
+
     def test_suggestion_is_unsent_and_same_event_retry_is_idempotent(self):
         request = {'identifier': 'PERSON_A', 'replies': ['等你忙完再聊'], 'cards': ['V20'],
                    'topic': 'daily', 'round': 2, 'event_group': '先聊加班',
@@ -375,7 +397,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual((row['kind'], row['sent']), ('suggestion', 0))
         self.assertEqual(json.loads(row['content']), {
             'event_group': request['event_group'], 'round': request['round'], 'chat_source_id': request['chat_source_id'],
-            'versions': [{'replies': request['replies'], 'cards': request['cards'], 'topic': request['topic']}],
+            'versions': [{'replies': request['replies'], 'cards': request['cards'],
+                          'reply_cards': [request['cards']], 'topic': request['topic']}],
         })
         second = dict(request, event_group='另一轮', chat_source_id=self.chat('对方：今天有空', '另一轮'))
         second.pop('identifier')
