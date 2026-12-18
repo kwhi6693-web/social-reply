@@ -153,7 +153,8 @@ class Runtime:
                         'card_feedback_summary': memory.card_feedback_summary(identifier, profile['claims'])}
             for view in (profile, user_profile):
                 view['claims'] = [claim for claim in view['claims'] if claim['status'] in {'active','pending'}
-                                  and claim_label(claim['content']) not in STYLE_DIMENSIONS]
+                                  and claim_label(claim['content']) not in STYLE_DIMENSIONS
+                                  and (claim['dimension'] != '对方说话风格' or claim['status'] == 'active')]
             state = self.s.query(
                 "SELECT (SELECT data FROM config WHERE scope='global') AS configuration, "
                 "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "

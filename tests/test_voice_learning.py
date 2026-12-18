@@ -451,6 +451,30 @@ class VoiceLearningTests(unittest.TestCase):
         self.store.configure('PERSON_A', {'style_tuning_explicit': {'length': '对这人短一点'}}, 0)
         self.assertEqual(self.voice('PERSON_A')['style_tuning'], {'length': '对这人短一点'})
 
+    def test_other_style_requires_two_topics_and_downgrades_after_delete(self):
+        def source(topic):
+            return self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=topic,
+                bubbles=[dict(speaker='对方', text=topic + '我今天很好', chat_id=topic)]),
+                [], self.store.revision('person:PERSON_A'))['source_id']
+
+        first, second = source('早餐'), source('午餐')
+        def claim(identifier, title, sources):
+            return self.memory.claim(identifier, '[对方说话风格] ' + title, sources, 'fact',
+                                     'medium', 'stable_pattern', self.store.revision('person:' + identifier))
+
+        with self.assertRaises(Error):
+            claim('PERSON_A', '常用短句', [first])
+        with self.assertRaises(Error):
+            claim('SELF', '常用短句', [first, second])
+        for title in ('常用短句', '爱用逗号', '较少用表情'):
+            claim('PERSON_A', title, [first, second])
+        with self.assertRaises(Error):
+            claim('PERSON_A', '不加句号', [first, second])
+        self.memory.delete_source(first)
+        self.assertEqual([c['status'] for c in self.memory.profile('PERSON_A')['claims']], ['pending'] * 3)
+        self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
+        self.assertIn('待核实', self.memory.profile_card('PERSON_A'))
+
     def test_tuning_is_isolated_and_does_not_duplicate_global_style(self):
         op = {'content': '[风格:句长] 多数是短句'}
         self.learn('PERSON_A', '甲', ['甲一', '甲二', '甲三'], ops=[op],

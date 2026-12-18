@@ -16,10 +16,11 @@ MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
 TYPES = {'fact','statement','user_statement','inference','unknown'}
 REASONS = {'stable_fact','preference','boundary','correction','stable_pattern','reaction','hypothesis'}
-DIMENSIONS = ('边界', '基础', '节奏', '投入', '偏好', '反应', '待核实')
+DIMENSIONS = ('边界', '基础', '节奏', '投入', '偏好', '反应', '对方说话风格', '待核实')
 STYLE_DIMENSIONS = tuple(STYLE_LABELS)
 DIMENSION_LIMITS = dict.fromkeys(DIMENSIONS[1:], 6)
 DIMENSION_LIMITS['反应'] = 12
+DIMENSION_LIMITS['对方说话风格'] = 3
 UNCLASSIFIED = '未分栏'
 MAX_PROFILE_CHANGES = 5
 TRANSCRIPT_LIMIT = 2 * 1024 * 1024
@@ -940,7 +941,7 @@ class Memory:
             raise Error('expected person revision required')
         with self.s.write('person:'+identifier,expected) as db:
             legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
-            self._validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status)
+            self._validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status, content)
             existing = self._find_claim(db, identifier, content)
             if existing and preserve_existing:
                 return {'claim_id': existing['id'], 'preserved_existing': True, 'legacy_cleaned': legacy_cleaned}
@@ -958,12 +959,12 @@ class Memory:
                 raise Error('compact profile limit reached; consolidate before adding')
             claim_id = self._write_claim(db, identifier, claim_id, content, source_refs,
                                          evidence_type, confidence, reason, status)
-            if claim_dimension(content) == '反应':
+            if claim_dimension(content) in {'反应', '对方说话风格'}:
                 self._check_profile_capacity(db, identifier)
         return {'claim_id':claim_id,'revision':self.s.revision('person:'+identifier),
                 'legacy_cleaned':legacy_cleaned}
 
-    def _validate_claim(self, db, identifier, source_refs, evidence_type, confidence, reason, status):
+    def _validate_claim(self, db, identifier, source_refs, evidence_type, confidence, reason, status, content):
         if evidence_type not in TYPES or confidence not in {'high','medium','low','unknown'} or reason not in REASONS:
             raise Error('invalid promotion metadata')
         if (status not in {'active', 'pending', 'corrected', 'revoked'}
@@ -974,8 +975,27 @@ class Memory:
         if evidence_type in {'inference','unknown'} and confidence=='high':
             raise Error('inference cannot be a verified high-confidence fact')
         evidence = self._claim_evidence(db, identifier, source_refs)
-        if reason == 'stable_pattern' and len({row['event_group'] for row in evidence}) < 2:
+        if claim_dimension(content) == '对方说话风格':
+            validate_claim_scope(identifier, content)
+            if len(self._other_style_topics(db, identifier, source_refs)) < 2:
+                raise Error('other-person speaking style needs their messages from two topics')
+        elif reason == 'stable_pattern' and len({row['event_group'] for row in evidence}) < 2:
             raise Error('stable pattern needs independent contexts')
+
+    @staticmethod
+    def _other_style_topics(db, identifier, source_refs):
+        topics = set()
+        for source_id in source_refs:
+            row = db.execute("SELECT content,digest,event_group FROM sources WHERE id=? AND person_id=? "
+                             "AND sent=1 AND kind='chat'", (source_id, identifier)).fetchone()
+            if row is None:
+                continue
+            if row['digest'].startswith('bubbles:'):
+                topics.update(b.get('chat_id', row['event_group']) for b in json.loads(row['content'])['bubbles']
+                              if b['speaker'] == '对方' and b.get('text'))
+            elif any(line.strip().startswith(('对方：', '对方:')) for line in row['content'].splitlines()):
+                topics.add(row['event_group'])
+        return topics
 
     @staticmethod
     def _claim_evidence(db, identifier, source_refs):
@@ -1189,7 +1209,7 @@ class Memory:
             historical_ids = [row['id'] for row in historical]
             refs = [source_id, *historical_ids[:MAX_SOURCE_REFS - 1]]
             unlinked = historical_ids[MAX_SOURCE_REFS - 1:]
-        self._validate_claim(db, identifier, refs, evidence_type, confidence, reason, status)
+        self._validate_claim(db, identifier, refs, evidence_type, confidence, reason, status, content)
         new_id = self._write_claim(db, identifier, existing_id, content, refs, evidence_type, confidence, reason, status)
         db.executemany('DELETE FROM claims WHERE id=?', [(ref,) for ref in merge_from])
         if existing is None:
@@ -1280,6 +1300,11 @@ class Memory:
                 dimension = UNCLASSIFIED
             claim['dimension'] = dimension
             claim['event_group_count'] = len({ref['event_group'] for ref in evidence})
+            if dimension == '对方说话风格':
+                topics = self._other_style_topics(self.s.db, identifier, claim['source_refs'])
+                claim['event_group_count'] = len(topics)
+                if len(topics) < 2 and claim['status'] == 'active':
+                    claim['status'] = 'pending'
             claim['latest_source_date'] = max((ref['created_at'][:10] for ref in evidence), default=None)
         result = {'person_id': identifier, 'aliases': json.loads(rows[0]['aliases']),
                   'revision': self.s.revision('person:' + identifier), 'claims': claims}
@@ -1317,7 +1342,7 @@ class Memory:
             dimension = claim['dimension']
             content = claim['content'] if dimension == UNCLASSIFIED else claim['content'].partition(']')[2]
             content = ' '.join(LOCAL_PATH.sub('[路径已省略]', content).split())
-            details = []
+            details = ['待核实'] if dimension == '对方说话风格' and claim['status'] == 'pending' else []
             count = feedback_counts.get(claim['id'], claim['event_group_count'])
             if count and REACTION_CLAIM.fullmatch(claim['content']):
                 content += f"（×{count}）"
