@@ -437,6 +437,67 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertFalse(self.voice()['ready'])
         self.assertEqual(self.voice()['global'], {})
 
+    def test_one_topic_across_rounds_and_explicit_tuning(self):
+        for number, words in enumerate((['一呀', '二呀'], ['三呀', '四呀', '五呀'])):
+            source = self.memory.profile_update('PERSON_A',
+                dict(kind='chat', event_group=f'轮{number}',
+                     bubbles=[dict(speaker='我', text=w, chat_id='同一话题') for w in words]),
+                [], self.store.revision('person:PERSON_A'))['source_id']
+            self.own_style(source, words)
+        context = self.runtime.context('PERSON_A')
+        self.assertEqual(context['chat_id'], '同一话题')
+        self.assertEqual(context['voice_style']['tuning_samples'], {'chats': 1, 'messages': 5})
+        self.assertFalse(context['voice_style']['tuning_ready'])
+        self.store.configure('PERSON_A', {'style_tuning_explicit': {'length': '对这人短一点'}}, 0)
+        self.assertEqual(self.voice('PERSON_A')['style_tuning'], {'length': '对这人短一点'})
+
+    def test_persona_round_trip_and_wrong_target_filter(self):
+        from sr.memory import check_card
+
+        self.store.configure('SELF', {'persona': '从容一点'}, 0)
+        self.store.configure('PERSON_A', {'persona': '简洁一点', 'tone': '自然'}, 0)
+        expected = {'global': {'text': '从容一点', 'source': 'SELF'},
+                    'person': {'text': '简洁一点', 'source': 'PERSON_A'}}
+        self.assertEqual(self.runtime.context('PERSON_A')['personas'], expected)
+        self.assertEqual(self.runtime.status('PERSON_A')['personas'], expected)
+        card = self.memory.profile_card('PERSON_A')
+        self.assertIn('简洁一点', check_card('PERSON_A', card)['voice'])
+        mixed = card.replace('单人形象 [PERSON_A]', '单人形象 [PERSON_B]')
+        checked = check_card('PERSON_A', mixed)
+        self.assertIn('从容一点', checked['voice'])
+        self.assertNotIn('简洁一点', checked['voice'])
+        self.memory.style_reset()
+        self.assertEqual(self.store.get_config('PERSON_A')['persona'], '简洁一点')
+        self.store.configure('PERSON_A', {'persona': None}, self.store.revision('config:PERSON_A'))
+        self.assertEqual(self.store.get_config('PERSON_A')['tone'], '自然')
+        self.assertNotIn('persona', self.store.get_config('PERSON_A'))
+        with self.assertRaises(Error):
+            self.store.configure('global', {'persona': '很轻松'}, 0)
+
+    def test_other_style_requires_two_topics_and_downgrades_after_delete(self):
+        def source(topic):
+            return self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=topic,
+                bubbles=[dict(speaker='对方', text=topic + '我今天很好', chat_id=topic)]),
+                [], self.store.revision('person:PERSON_A'))['source_id']
+
+        first, second = source('早餐'), source('午餐')
+        def claim(identifier, title, sources):
+            return self.memory.claim(identifier, '[对方说话风格] ' + title, sources, 'fact',
+                                     'medium', 'stable_pattern', self.store.revision('person:' + identifier))
+
+        with self.assertRaises(Error):
+            claim('PERSON_A', '常用短句', [first])
+        with self.assertRaises(Error):
+            claim('SELF', '常用短句', [first, second])
+        for title in ('常用短句', '爱用逗号', '较少用表情'):
+            claim('PERSON_A', title, [first, second])
+        with self.assertRaises(Error):
+            claim('PERSON_A', '不加句号', [first, second])
+        self.memory.delete_source(first)
+        self.assertEqual([c['status'] for c in self.memory.profile('PERSON_A')['claims']], ['pending'] * 3)
+        self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
+        self.assertIn('待核实', self.memory.profile_card('PERSON_A'))
+
     def test_tuning_is_isolated_and_does_not_duplicate_global_style(self):
         op = {'content': '[风格:句长] 多数是短句'}
         self.learn('PERSON_A', '甲', ['甲一', '甲二', '甲三'], ops=[op],
@@ -444,13 +505,35 @@ class VoiceLearningTests(unittest.TestCase):
         self.learn('PERSON_B', '乙', ['乙一', '乙二'], ops=[op], tuning={'humor': '阿哲专属语气'})
         self.assertEqual(self.store.get_config('PERSON_A')['style_tuning'], {'emoji': '小林专属表情'})
         self.assertNotIn('style_tuning', self.store.get_config('SELF'))
+        self.assertEqual(self.voice('PERSON_B')['style_tuning'], {})
+        self.assertFalse(self.voice('PERSON_B')['tuning_ready'])
+        self.learn('PERSON_B', '乙第二次', ['乙三', '乙四', '乙五'])
         self.assertEqual(self.voice('PERSON_B')['style_tuning'], {'humor': '阿哲专属语气'})
         for output in (canonical(self.runtime.context('PERSON_B')), self.memory.profile_card('PERSON_B'),
                        canonical(self.runtime.status('PERSON_B'))):
             self.assertNotIn('小林专属表情', output)
+        self.learn('PERSON_A', '甲第二次', ['甲四', '甲五'])
         self.assertIn('小林专属表情', self.memory.profile_card('PERSON_A'))
         self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
         self.assertEqual(self.runtime.context('PERSON_A')['user_profile']['claims'], [])
+
+    def test_archives_preserve_global_counts_without_person_or_source_links(self):
+        first, first_receipt = self.learn('PERSON_A', '甲事件', ['第一条原创', '第二条原创'])
+        second, second_receipt = self.learn('PERSON_B', '乙事件', ['第三条原创'])
+        self.memory.delete_source(first)
+        self.memory.delete_person('PERSON_B', self.store.revision('person:PERSON_B'))
+        rows = self.store.query("SELECT * FROM sources WHERE kind='style-archive'")
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['person_id'] is None for row in rows))
+        payload = repr(rows)
+        for value in ('PERSON_A', 'PERSON_B', first, second, '甲事件', '乙事件',
+                      first_receipt['sample_source_id'], second_receipt['sample_source_id']):
+            self.assertNotIn(value, payload)
+        self.assertEqual(self.voice()['samples'], {'chats': 2, 'messages': 3})
+        self.assertEqual(self.voice('PERSON_A')['tuning_samples'], {'chats': 0, 'messages': 0})
+        self.memory.style_reset()
+        self.assertEqual(self.voice()['samples'], {'chats': 0, 'messages': 0})
+        self.assertFalse(self.store.query("SELECT 1 FROM sources WHERE kind='style-archive'"))
 
     def test_source_and_person_deletion_rebuild_style_and_invalidate_other_caches(self):
         op = {'content': '[风格:标点] 句尾少加标点'}
@@ -458,7 +541,7 @@ class VoiceLearningTests(unittest.TestCase):
                               tuning={'punctuation': '对甲用问号'})
         self.learn('PERSON_B', '乙一', ['乙回一', '乙回二'], ops=[op])
         self.assertTrue(self.voice('PERSON_B')['ready'])
-        self.memory.delete_source(a)
+        self.memory.delete_source(a, delete_samples=True)
         result = self.runtime.context('PERSON_B')
         self.assertFalse(result['cache_hit'])
         self.assertEqual(result['voice_style']['samples'], {'chats': 1, 'messages': 2})
@@ -467,7 +550,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertNotIn(first['sample_source_id'], [sample['id'] for sample in self.samples()])
         _, remaining_a = self.learn('PERSON_A', '甲二', ['甲补一'], ops=[op])
         self.learn('PERSON_B', '乙二', ['乙回三', '乙回四', '乙回五'], ops=[op])
-        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'))
+        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'), delete_samples=True)
         current = self.voice('PERSON_B')
         self.assertEqual(current['samples'], {'chats': 2, 'messages': 5})
         self.assertEqual(current['global'], {'punctuation': '句尾少加标点'})
@@ -579,7 +662,7 @@ class VoiceLearningTests(unittest.TestCase):
         options = ['冬天', '夏日', '春风', '秋雨', '晴朗']
         chat = self.chat('PERSON_A', '选', [])
         for replies in [options[:3], options[3:4], options[4:]]:
-            self.memory.suggestion_record('PERSON_A', replies, [], 'daily', 1, '选', chat)
+            self.memory.suggestion_record('PERSON_A', replies, ['V20'], 'daily', 1, '选', chat)
         _, receipt = self.learn('PERSON_A', '发', options)
         self.assertEqual([m['suggestion_version'] for m in receipt['messages']], [1, 1, 1, 2, 3])
         self.assertEqual(self.samples(), [])
@@ -804,7 +887,7 @@ class VoiceLearningTests(unittest.TestCase):
         voice = VOICE_HEADER + voice
         self.assertTrue(profile.endswith('[/SOCIAL-REPLY PROFILE]'))
         self.assertTrue(voice.endswith(VOICE_END))
-        self.assertLessEqual(len(voice), 200)
+        self.assertLessEqual(len(voice), 280)
         self.assertIn('学习开启 | 提示: 已显示 | 样本: 2 次聊天 / 5 条 | 生效: 是', voice)
         regular, tuning = voice.split('[对当前对象微调: PERSON_A]\n')
         self.assertEqual(regular.count('\n- '), 5)
@@ -818,7 +901,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertNotIn('微调', checked['voice'])
         self.assertNotIn('微微', checked['voice'])
         large_style = dict(self.voice(), samples={'chats': 987654321, 'messages': 987654321})
-        self.assertLessEqual(len(render_voice('A' * 32, large_style)), 200)
+        self.assertLessEqual(len(render_voice('A' * 32, large_style)), 280)
 
 
 if __name__ == '__main__':

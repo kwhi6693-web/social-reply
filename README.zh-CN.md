@@ -137,6 +137,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | extension-transition | identifier、state、expected_version、confirmed；可选content（仅revised） |
 | extension-rollback / extension-delete / extension-list | identifier、version、expected_version、confirmed；或scope |
 | export / restore | destination；或source、destination（新目录） |
+| import | 先用 apply=false 预览。用户确认后传 apply=true 和返回的 preview。标明人物 identifier，提供文字 content 或选择的本地文件 path。attachments 按原消息序号映射到用户选定的本地文件。 |
 | migrate | records；默认dry-run，apply=true才写入 |
 | health | 空对象，检查数据库与外键 |
 | check-reply | reply、config；只检查单条、长度和避用词 |

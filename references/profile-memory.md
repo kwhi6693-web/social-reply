@@ -12,15 +12,15 @@ claim 字段：id、person_id、content、evidence_type、source_refs、confiden
 
 `profile-update`、`claim-upsert` 和 `source-delete` 在写事务开头对当前人物执行一次性的旧数据修复。事务移除无效结论，并从其余结论解绑跨人或未发送的来源，保留来源正文。回执的 `legacy_cleaned` 是本次移除的无效结论数。合法结论的无效关联清理无需删除结论，因此该计数仍可为 0。如果本轮写入失败，旧数据修复也一起回滚。
 
-reason 可用 stable_fact、preference、boundary、correction、stable_pattern、reaction、hypothesis。单次有依据的反应可用 reaction，稳定模式至少需要两个独立 event_group，hypothesis 必须是 pending，inference 和 unknown 不能标为 high。普通问候无需晋升。旧 `claim-upsert` 仍可处理无栏位标签的结论。带七栏标签的新写入应使用 `profile-update`。迁移仍保留旧文本，缺少 statement|high 证据的旧边界标签在读取时归入未分栏。
+reason 可用 stable_fact、preference、boundary、correction、stable_pattern、reaction、hypothesis。单次有依据的反应可用 reaction，稳定模式至少需要两个独立 event_group，hypothesis 必须是 pending，inference 和 unknown 不能标为 high。普通问候无需晋升。旧 `claim-upsert` 仍可处理无栏位标签的结论。带八栏标签的新写入应使用 `profile-update`。迁移仍保留旧文本，缺少 statement|high 证据的旧边界标签在读取时归入未分栏。
 
-七栏的新写入只允许用于非 SELF 人物。SELF 保留 `[风格:句长]`、`[风格:标点]`、`[风格:口头禅]`、`[风格:表情]`、`[风格:幽默]` 五个标签。SELF 旧条目照常可读、可删。自动积累及生效的风格证据由 `style-update` 管理。个人微调的 `style_tuning` 归该人物的配置作用域。
+八栏的新写入只允许用于非 SELF 人物。SELF 保留 `[风格:句长]`、`[风格:标点]`、`[风格:口头禅]`、`[风格:表情]`、`[风格:幽默]` 五个标签。SELF 旧条目照常可读、可删。自动积累及生效的风格证据由 `style-update` 管理。个人微调的 `style_tuning` 归该人物的配置作用域。
 
 ### profile-update
 
 JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。表情包改传 `{"speaker":"我","type":"sticker","caption":"晚安"}`，可省略 `caption`，也可附 `id`。配字不作为用户原话或对方陈述。用户键入的“[表情包]”仍是文字。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
-- 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[七栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
+- 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[八栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
 - 本轮来源自动关联。单条写入可用 source_refs 选定关联的历史来源，省略时只继承本人已发送的原关联。用 merge_from 归并同栏有效旧结论时，会合并目标、被归入结论、本轮和显式提供的来源。每项操作超出八个来源时，保留本轮和其余最新七个，按来源记录时间排序，同一时刻优先保留后写入的来源。回执的 `unlinked_source_ids` 列出超出限额而未关联到该结论的来源 ID，来源正文仍保留。被归入的冗余结论移除，归并涉及的结论都算入本轮额度，不能整批归并边界。
 - 更新旧边界时，用 statement 和 high，并在本轮转写中以“对方：”标出新意愿的原话，同时在 boundary_statement 提供该句原话。宿主负责确认是谁说的，以及原话是否明确表达边界或改变意愿。
 - 每轮最多变动 5 条。各栏限额只计 active 和 pending，总量上限为 48 条有效结论，含未分栏和用户批准保留的脱敏摘要。超限会提示先归并哪一栏，或在总量已满时提示可清理的已撤销条目。操作整批回滚，原有边界和来源保留。成功返回 `changes`（added、merged、corrected）、文字 `summary`、`round`（人物的 chat 来源数）和更新后的 `revision`。

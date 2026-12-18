@@ -9,7 +9,7 @@ from .knowledge import Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 6
+CONTEXT_CACHE_FORMAT = 7
 
 class Runtime:
     def __init__(self, store):
@@ -93,10 +93,13 @@ class Runtime:
             if identifier is not None and not self.s.query('SELECT id FROM people WHERE id=?',(identifier,)):
                 return {'needs_identity':True,'profile_loaded':False}
             config={};origins={};revisions={}
+            personas = {}
             global_config=self.s.get_config('global')
             for scope in dict.fromkeys(['global','SELF']+([identifier] if identifier else [])):
                 stored=global_config if scope=='global' else self.s.get_config(scope)
-                values={key:value for key,value in stored.items() if key not in STYLE_DEFAULTS and key!='style_tuning'}
+                values={key:value for key,value in stored.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit'}}
+                if 'persona' in values:
+                    personas[scope] = {'text': values.pop('persona'), 'source': scope}
                 config.update(values)
                 origins.update({key:scope for key in values})
                 revisions[scope]=self.s.revision('config:'+scope)
@@ -107,7 +110,9 @@ class Runtime:
                     'extensions':{'apply':config.get('extension_enabled',False),'propose':config.get('extension_generate',False)},
                     '说话风格': {'学习': '已' + learning,
                                '首次提示': '已开启（' + notice + '）' if switches['style_learning_notice'] else notice},
-                    'inspection_only':True}
+                    'inspection_only':True,
+                    'personas': {'global': personas.get('SELF'),
+                                 'person': personas.get(identifier) if identifier != 'SELF' else None}}
             if identifier:
                 profile=memory.profile(identifier)
                 result['profile']=profile
@@ -153,16 +158,29 @@ class Runtime:
                         'card_feedback_summary': memory.card_feedback_summary(identifier, profile['claims'])}
             for view in (profile, user_profile):
                 view['claims'] = [claim for claim in view['claims'] if claim['status'] in {'active','pending'}
-                                  and claim_label(claim['content']) not in STYLE_DIMENSIONS]
-            global_config=self.s.get_config('global')
-            person_config=self.s.get_config(identifier) if identifier!='SELF' else {}
+                                  and claim_label(claim['content']) not in STYLE_DIMENSIONS
+                                  and (claim['dimension'] != '对方说话风格' or claim['status'] == 'active')]
+            state = self.s.query(
+                "SELECT (SELECT data FROM config WHERE scope='global') AS configuration, "
+                "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "
+                "COALESCE(json_extract(content,'$.bubbles[#-1].chat_id'),event_group) "
+                "ELSE event_group END FROM sources WHERE person_id=? AND kind='chat' "
+                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
+            global_config = json.loads(state['configuration']) if state['configuration'] else {}
+            person_config = self.s.get_config(identifier) if identifier != 'SELF' else {}
+            feedback['chat_id'] = state['chat_id']
             feedback['voice_style'] = memory.voice_style(identifier, global_config=global_config,
                                                          person_config=person_config)
             cfg={}
-            for scoped_config in (global_config, self.s.get_config('SELF')):
+            self_config = self.s.get_config('SELF')
+            feedback['personas'] = {
+                'global': {'text': self_config['persona'], 'source': 'SELF'} if self_config.get('persona') else None,
+                'person': {'text': person_config['persona'], 'source': identifier} if person_config.get('persona') else None,
+            }
+            for scoped_config in (global_config, self_config):
                 cfg.update({key:value for key,value in scoped_config.items()
-                            if key not in STYLE_DEFAULTS and key!='style_tuning'})
-            cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS})
+                            if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
+            cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
             rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
                               (core_version,topic,'general',topic))
             if len(rows)>16:

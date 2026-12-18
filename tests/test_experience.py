@@ -57,6 +57,241 @@ class Experience(unittest.TestCase):
         self.store.db.execute('UPDATE claims SET updated_at=? WHERE id=?', ('2026-11-02T08:00:00+00:00', result['claim_id']))
         return result['claim_id']
 
+    def test_import_chatlab_identity_preview_and_group_skip(self):
+        stamp = 1760000000
+        for format in ('json', 'jsonl'):
+            for known in (False, True):
+                with self.subTest(format=format, known=known):
+                    meta = {'type': 'private', 'name': '虚构私聊'}
+                    if known:
+                        meta['ownerId'] = 'self-42'
+                    header = {'chatlab': {'version': '0.0.2'}, 'meta': meta}
+                    messages = [
+                        {'sender': 'other-42', 'accountName': '我', 'timestamp': stamp,
+                         'type': 0, 'content': '对方写的原创'},
+                        {'sender': 'self-42', 'accountName': '对方', 'timestamp': stamp + 1,
+                         'type': 0, 'content': '本人写的原创'},
+                    ]
+                    group = dict(header, meta={'type': 'group', 'name': '虚构群聊'})
+                    if format == 'json':
+                        content = json.dumps([dict(group, messages=messages), dict(header, messages=messages)])
+                    else:
+                        content = '\n'.join(map(json.dumps, [dict(group, _type='header'),
+                            *[dict(x, _type='message') for x in messages],
+                            dict(header, _type='header'), *[dict(x, _type='message') for x in messages]]))
+                    identifier = 'LAB_' + format.upper() + ('_OWNER' if known else '_CONFIRMED')
+                    req = dict(identifier=identifier, content=content, format=format)
+                    before = self.store.path.read_bytes()
+                    code, raw = self.cli('import', req, data=True)
+                    self.assertEqual(code, 0, raw)
+                    self.assertEqual(before, self.store.path.read_bytes())
+                    if not known:
+                        self.assertTrue(raw['result']['needs_self_speaker'])
+                        code, rejected = self.cli('import', dict(req, apply=True), data=True)
+                        self.assertEqual(code, 1, rejected)
+                        self.assertEqual(before, self.store.path.read_bytes())
+                        req['self_speaker'] = 'self-42'
+                        code, raw = self.cli('import', req, data=True)
+                        self.assertEqual(code, 0, raw)
+                    self.assertEqual(raw['result']['messages'], 2)
+                    self.assertTrue(raw['result']['warnings'])
+                    code, outcome = self.cli('import', dict(req, apply=True, preview=raw['result']['preview']), data=True)
+                    self.assertEqual(code, 0, outcome)
+                    self.assertEqual(outcome['result']['samples'], 1)
+                    source_id = outcome['result']['source_ids'][0]
+                    payload = self.store.query('SELECT content FROM sources WHERE id=?', (source_id,))[0]['content']
+                    self.assertEqual([bubble['speaker'] for bubble in json.loads(payload)['bubbles']], ['对方', '我'])
+
+    def test_import_uses_stricter_learning_state_in_both_directions(self):
+        for index, preview_open in enumerate((False, True)):
+            with self.subTest(preview_open=preview_open):
+                word = f'关闭期间说过的话{index}'
+                req = dict(identifier='PERSON_A', content=f'我：{word}\n对方：了解', self_speaker='我')
+                self.store.configure('global', {'style_learning': preview_open}, self.store.revision('config:global'))
+                code, result = self.cli('import', req, data=True)
+                self.assertEqual(code, 0, result)
+                self.store.configure('global', {'style_learning': not preview_open}, self.store.revision('config:global'))
+                code, applied = self.cli('import', dict(req, apply=True, preview=result['result']['preview']), data=True)
+                self.assertEqual(code, 0, applied)
+                self.assertEqual(applied['result']['samples'], 0)
+                self.store.configure('global', {'style_learning': True}, self.store.revision('config:global'))
+                self.memory.style_reset()
+                self.assertIn(word, self.memory._off_words(self.store.db, 'PERSON_A'))
+                cid = self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=f'实时{index}',
+                    bubbles=[dict(speaker='我', text=word)]), [], self.store.revision('person:PERSON_A'))['source_id']
+                receipt = self.memory.style_update(cid, [word], groups=[{'bubbles': [1], 'adoption': 'own'}])
+                self.assertFalse(receipt['messages'][0]['learnable'])
+
+    def test_import_attachments_delete_only_managed_copies(self):
+        small = self.root / 'synthetic.txt'
+        small.write_text('合成附件', encoding='utf-8')
+        large = self.root / 'oversize.dat'
+        with large.open('wb') as fp:
+            fp.truncate(300 * 1024**2)
+        for index, person in enumerate(('PERSON_A', 'PERSON_B')):
+            req = dict(identifier=person, content=f'我：虚构文本{index}\n对方：已收到', self_speaker='我',
+                       attachments={'1': str(small), '2': str(large)})
+            code, raw = self.cli('import', req, data=True)
+            self.assertEqual(code, 0, raw)
+            managed = self.data / 'import-attachments'
+            self.assertFalse(managed.exists() and any(managed.iterdir()))
+            code, hit = self.cli('import', dict(req, apply=True, preview=raw['result']['preview']), data=True)
+            self.assertEqual(code, 0, hit)
+            self.assertEqual(hit['result']['skipped_attachments'], ['2'])
+            source = hit['result']['source_ids'][0]
+            self.assertEqual([p.read_bytes() for p in (managed / source).iterdir()], [small.read_bytes()])
+            self.memory.style_reset()
+            self.assertTrue((managed / source).exists())
+            if index == 0:
+                self.memory.delete_source(source)
+            else:
+                self.memory.delete_person(person, self.store.revision('person:' + person))
+            self.assertFalse((managed / source).exists())
+            self.assertFalse(self.store.query('SELECT id FROM sources WHERE id=?', (source,)))
+            self.assertTrue(small.is_file())
+            self.assertEqual(large.stat().st_size, 300 * 1024**2)
+
+    def test_import_keeps_live_feedback_and_accepts_more_than_five_claims(self):
+        origin = self.memory.source('PERSON_A', 'chat', '对方：下午有空吗', event_group='实时上轮')['source_id']
+        suggestion = self.memory.suggestion_record('PERSON_A', ['四点见'], ['V22'], 'daily', 1,
+                                                   '实时上轮', origin)['source_id']
+        ops = [dict(content=f'[偏好] 合成证据{i}', evidence_type='fact', confidence='medium',
+                    reason='preference') for i in range(6)]
+        req = dict(identifier='PERSON_A', content='我：四点见\n对方：那就四点',
+                   self_speaker='我', claims={'undated': ops})
+        code, before = self.cli('import', req, data=True)
+        self.assertEqual(code, 0, before)
+        code, applied = self.cli('import', dict(req, apply=True, preview=before['result']['preview']), data=True)
+        self.assertEqual(code, 0, applied)
+        self.assertEqual(applied['result']['samples'], 0)
+        self.assertEqual(len(self.memory.profile('PERSON_A')['claims']), 6)
+        sent = self.memory.source('PERSON_A', 'chat', '我：四点见', event_group='实时补充')['source_id']
+        result = self.memory.feedback_record('PERSON_A', sent, suggestion, sent_reply='四点见',
+                                             category='接住展开', reaction='对方确认')
+        self.assertTrue(result['recorded'])
+        self.assertEqual(result['cards'], ['V22'])
+
+    def test_import_counts_distinct_undated_batches_and_keeps_retries_idempotent(self):
+        def call(command, request):
+            code, response = self.cli(command, request, data=True)
+            self.assertEqual(code, 0, response)
+            return response['result']
+
+        identifier = 'PERSON_A'
+        batches = ('我：先烤蛋糕\n我：晾凉蛋糕\n我：加上奶油',
+                   '我：去山里走走\n我：带上登山杖')
+        requests = [dict(identifier=identifier, self_speaker='我', content=batch) for batch in batches]
+        confirms = []
+        for request, expected_count in zip(requests, (3, 2)):
+            preview = call('import', request)
+            self.assertEqual(preview['messages'], expected_count)
+            confirm = dict(request, apply=True, preview=preview['preview'])
+            result = call('import', confirm)
+            self.assertEqual(len(result['source_ids']), 1)
+            self.assertEqual(result['samples'], expected_count)
+            confirms.append(confirm)
+
+        def assert_ready():
+            style = call('context', {'identifier': identifier})['voice_style']
+            expected = {'chats': 2, 'messages': 5}
+            self.assertEqual(style['samples'], expected)
+            self.assertEqual(style['tuning_samples'], expected)
+            self.assertTrue(style['ready'])
+            self.assertTrue(style['tuning_ready'])
+
+        assert_ready()
+        for request, confirm in zip(requests, confirms):
+            for retry in (confirm, dict(request, apply=True, preview=call('import', request)['preview'])):
+                result = call('import', retry)
+                self.assertEqual(result['source_ids'], [])
+                self.assertEqual(result['samples'], 0)
+        assert_ready()
+
+        repeated = dict(identifier='PERSON_B', self_speaker='我',
+                        content='我：先读说明\n我：先读说明\n我：先读说明\n我：再做笔记')
+        preview = call('import', repeated)
+        self.assertEqual(preview['messages'], 2)
+        result = call('import', dict(repeated, apply=True, preview=preview['preview']))
+        self.assertEqual(result['samples'], 2)
+        stats = call('context', {'identifier': 'PERSON_B'})['voice_style']['tuning_samples']
+        self.assertEqual(stats, {'chats': 1, 'messages': 2})
+
+    def test_import_text_continuations_share_parser_across_formats(self):
+        for kind in ('text', 'txt', 'md'):
+            with self.subTest(kind=kind):
+                identifier = 'TEXT_' + kind.upper()
+                raw = '我：先做蛋糕\n  加一层奶油\n\n最后放水果\n对方：我会带盘子\n晚些到'
+                request = dict(identifier=identifier, self_speaker='我')
+                if kind == 'text':
+                    request['content'] = raw
+                else:
+                    local = self.root / ('synthetic.' + kind)
+                    local.write_text(raw, encoding='utf-8')
+                    request['path'] = str(local)
+                code, preview = self.cli('import', request, data=True)
+                self.assertEqual(code, 0, preview)
+                self.assertEqual(preview['result']['messages'], 2)
+                code, result = self.cli('import', dict(request, apply=True,
+                                        preview=preview['result']['preview']), data=True)
+                self.assertEqual(code, 0, result)
+                source = result['result']['source_ids'][0]
+                row = self.store.query('SELECT content FROM sources WHERE id=?', (source,))[0]
+                bubbles = json.loads(row['content'])['bubbles']
+                self.assertEqual([(b['speaker'], b['text']) for b in bubbles], [
+                    ('我', '先做蛋糕\n  加一层奶油\n\n最后放水果'), ('对方', '我会带盘子\n晚些到'),
+                ])
+                invalid = '首行无标签\n我：下一条'
+                if kind == 'text':
+                    request['content'] = invalid
+                else:
+                    local.write_text(invalid, encoding='utf-8')
+                code, error = self.cli('import', request, data=True)
+                self.assertEqual(code, 1, error)
+
+    def test_import_csv_accepts_common_dates_and_iso_timestamps(self):
+        for index, (value, expected) in enumerate((
+                ('2026/03/04 09:05', '2026-03-04T09:05:00+00:00'),
+                ('2026/03/04 09:05:06', '2026-03-04T09:05:06+00:00'),
+                ('2026-03-04 09:05', '2026-03-04T09:05:00+00:00'),
+                ('2026-03-04 09:05:06', '2026-03-04T09:05:06+00:00'),
+                ('2026-03-04T09:05:06+08:00', '2026-03-04T01:05:06+00:00'))):
+            with self.subTest(value=value):
+                req = dict(identifier=f'CSV_{index}', format='csv', self_speaker='我',
+                           content=f'时间,说话人,内容\n{value},我,虚构记录')
+                code, preview = self.cli('import', req, data=True)
+                self.assertEqual(code, 0, preview)
+                code, result = self.cli('import', dict(req, apply=True, preview=preview['result']['preview']), data=True)
+                self.assertEqual(code, 0, result)
+                source = result['result']['source_ids'][0]
+                row = self.store.query('SELECT content FROM sources WHERE id=?', (source,))[0]
+                self.assertEqual(json.loads(row['content'])['bubbles'][0]['timestamp'], expected)
+
+    def test_import_chatlab_bounds_dedup_and_xlsx(self):
+        base = 1760000000
+        messages = [{'sender': 'self' if n % 2 else 'other', 'timestamp': base + n * 8640,
+                     'type': 0, 'content': f'合成记录{n}'} for n in range(1200)]
+        doc = dict(chatlab={'version': '0.0.2'}, meta={'name': '合成', 'type': 'private', 'ownerId': 'self'},
+                   messages=messages + messages[-10:])
+        req = dict(identifier='PERSON_A', format='json', content=json.dumps(doc))
+        before = self.store.path.read_bytes()
+        code, out = self.cli('import', req, data=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['result']['messages'], 901)
+        self.assertEqual(before, self.store.path.read_bytes())
+        code, applied = self.cli('import', dict(req, apply=True, preview=out['result']['preview']), data=True)
+        self.assertEqual(code, 0, applied)
+        self.assertGreater(applied['result']['samples'], 0)
+        code, retried = self.cli('import', dict(req, apply=True, preview=out['result']['preview']), data=True)
+        self.assertEqual(code, 0, retried)
+        self.assertEqual(retried['result']['source_ids'], [])
+        dense = dict(doc, messages=[dict(row, timestamp=base + i) for i, row in enumerate(messages)])
+        code, limited = self.cli('import', dict(req, content=json.dumps(dense)), data=True)
+        self.assertEqual(code, 0, limited)
+        self.assertEqual(limited['result']['messages'], 1000)
+        code, rejected = self.cli('import', dict(req, format='xlsx'), data=True)
+        self.assertEqual(code, 1, rejected)
+        self.assertIn('CSV', rejected['message'])
+
     def test_a34_health_preserves_legacy_binary_slot(self):
         self.store.db.execute('INSERT INTO config VALUES(?,?)', (b'legacy', b'old'))
         for _ in range(2):

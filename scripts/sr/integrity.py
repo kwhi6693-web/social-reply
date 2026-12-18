@@ -22,7 +22,7 @@ STYLE_DESCRIPTION_LIMIT = 120
 STYLE_REASON = 'voice_pattern'
 CONFIG_KEYS = {'language', 'tone', 'max_chars', 'nickname', 'avoid', 'relationship_goal',
                'output_mode', 'extension_enabled', 'extension_generate', 'extension_auto_lowrisk',
-               *STYLE_DEFAULTS, 'style_tuning'}
+               *STYLE_DEFAULTS, 'style_tuning', 'style_tuning_explicit', 'persona'}
 REQUIRED = {
     'people':{'id','aliases'}, 'aliases':{'alias','person_id'}, 'tombstones':{'id','deleted_at'},
     'revisions':{'scope','value'}, 'sources':{'id','person_id','kind','content','digest','event_group','sent','created_at'},
@@ -261,7 +261,14 @@ def validate_configuration(data, *, scope=None):
         if key in STYLE_DEFAULTS:
             if scope != 'global' or type(value) is not bool:
                 raise Error('style learning switches require booleans in global configuration')
-        elif key == 'style_tuning':
+        elif key == 'persona':
+            if scope in (None, 'global'):
+                raise Error('persona belongs to SELF or a person')
+            if value is not None:
+                text(value, 40)
+                if len(value.splitlines()) != 1:
+                    raise Error('persona must be one line')
+        elif key in {'style_tuning', 'style_tuning_explicit'}:
             if scope in (None, 'global', 'SELF'):
                 raise Error('style_tuning is only allowed in an individual person configuration')
             if not isinstance(value, dict) or set(value) - STYLE_FIELDS.keys():
@@ -410,7 +417,8 @@ class Store:
         validate_configuration(data, scope=scope)
         revision_scope = 'config:' + scope
         with self.write(revision_scope, expected) as db:
-            if scope != 'global' and not db.execute('SELECT 1 FROM people WHERE id=?', (scope,)).fetchone():
+            if (scope != 'global' and not (scope == 'SELF' and set(data) == {'persona'})
+                    and not db.execute('SELECT 1 FROM people WHERE id=?', (scope,)).fetchone()):
                 raise Error('unknown configuration person')
             merged = self.patch_configuration(db, scope, data)
         return {'revision': self.revision(revision_scope), 'config': merged}
@@ -420,6 +428,11 @@ class Store:
         row = db.execute('SELECT data FROM config WHERE scope=?', (scope,)).fetchone()
         previous = json.loads(row[0]) if row else {}
         merged = dict(previous, **data)
+        if 'persona' in data:
+            if data['persona'] is None:
+                merged.pop('persona', None)
+            else:
+                merged['persona'] = text(data['persona'], 40)
         if 'style_tuning' in data:
             descriptions = {}
             for claim in db.execute(
