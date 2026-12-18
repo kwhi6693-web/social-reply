@@ -57,6 +57,28 @@ class Experience(unittest.TestCase):
         self.store.db.execute('UPDATE claims SET updated_at=? WHERE id=?', ('2026-11-02T08:00:00+00:00', result['claim_id']))
         return result['claim_id']
 
+    def test_import_preview_displays_confirmed_aliases_and_new_name(self):
+        self.memory.person('PERSON_C')
+        before = self.store.path.read_bytes()
+        for person, request, expected in (
+                ('PERSON_A', {}, '对象：甲（已有）'),
+                ('PERSON_C', {}, '对象：PERSON_C（已有）'),
+                ('PERSON_D', {'display_name': '虚构小林'}, '对象：虚构小林（新建）')):
+            with self.subTest(person=person):
+                req = dict(identifier=person, content='我：合成文本', self_speaker='我', **request)
+                code, result = self.cli('import', req, data=True)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result['result']['summary'][0], expected)
+                self.assertEqual(self.store.path.read_bytes(), before)
+                if request:
+                    preview = result['result']['preview']
+                    code, changed = self.cli('import', dict(req, apply=True, preview=preview,
+                                             display_name='另一个名字'), data=True)
+                    self.assertEqual(code, 1, changed)
+                    self.assertEqual(self.store.path.read_bytes(), before)
+                    code, applied = self.cli('import', dict(req, apply=True, preview=preview), data=True)
+                    self.assertEqual(code, 0, applied)
+
     def test_chatlab_legacy_json_keeps_identity_confirmation_and_refuses_legacy_jsonl(self):
         header = dict(chatlab={'version': '0.0.1', 'exportedAt': 1760000000},
                       meta={'name': '合成私聊', 'platform': 'qq', 'type': 'private'})

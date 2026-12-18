@@ -207,8 +207,13 @@ def _learn(memory, db, identifier, source, group, bubbles):
 
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
-                self_speaker=None, apply=False, preview=None, attachments=None, claims=None):
+                self_speaker=None, apply=False, preview=None, attachments=None, claims=None,
+                display_name=None):
     identifier = person_id(identifier)
+    if display_name is not None:
+        display_name = text(display_name, 80)
+        if len(display_name.splitlines()) != 1:
+            raise Error('display_name must be one line')
     if identifier == 'SELF' or type(apply) is not bool or (content is None) == (path is None):
         raise Error('choose a private contact and exactly one input')
     if path is not None:
@@ -253,22 +258,26 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
         raise Error('attachments map message numbers to paths and claims map days to operations')
     selection_digest = sha(canonical([str(store.root), identifier, format, number, owner, content, attachments, claims]))
+    preview_fingerprint = (selection_digest if display_name is None else
+                           sha(canonical([selection_digest, display_name])))
     files, skipped = _files(store.root, attachments, {str(i) for i, _, _, _ in selected})
     memory = Memory(store)
     if not apply:
         current = memory.style_switches()['style_learning']
         dates = [row[2].date().isoformat() for row in selected if row[2] is not None]
-        exists = store.db.execute('SELECT 1 FROM people WHERE id=?', (identifier,)).fetchone() is not None
-        summary = [f"对象：{identifier}（{'已有' if exists else '新建'}）", f"消息：{len(selected)} 条",
+        existing = store.db.execute('SELECT aliases FROM people WHERE id=?', (identifier,)).fetchone()
+        aliases = json.loads(existing['aliases']) if existing is not None else []
+        label = (aliases[0] if aliases else identifier) if existing is not None else (display_name or identifier)
+        summary = [f"对象：{label}（{'已有' if existing is not None else '新建'}）", f"消息：{len(selected)} 条",
                    f"时间：{min(dates)} 至 {max(dates)}" if dates else '时间：未标注',
                    *[op.get('content', '') for ops in claims.values() for op in ops][:3],
                    '风格：按代码判定筛选用户原话。',
                    '对的话回『确认』就存；不对直接说改哪；不存就回『取消』。']
         return dict(applied=False, messages=len(selected), summary=summary, warnings=sorted(warnings),
                     skipped_attachments=skipped, preview=dict(learning=current,
-                    token=sha(canonical([selection_digest, current]))))
+                    token=sha(canonical([preview_fingerprint, current]))))
     if (not isinstance(preview, dict) or type(preview.get('learning')) is not bool
-            or preview.get('token') != sha(canonical([selection_digest, preview['learning']]))):
+            or preview.get('token') != sha(canonical([preview_fingerprint, preview['learning']]))):
         raise Error('confirm the matching import preview first')
 
     groups = {}
