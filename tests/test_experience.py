@@ -57,6 +57,43 @@ class Experience(unittest.TestCase):
         self.store.db.execute('UPDATE claims SET updated_at=? WHERE id=?', ('2026-11-02T08:00:00+00:00', result['claim_id']))
         return result['claim_id']
 
+    def test_chatlab_legacy_json_keeps_identity_confirmation_and_refuses_legacy_jsonl(self):
+        header = dict(chatlab={'version': '0.0.1', 'exportedAt': 1760000000},
+                      meta={'name': '合成私聊', 'platform': 'qq', 'type': 'private'})
+        messages = [
+            dict(sender='A', accountName='我', timestamp=1760000000, type=0, content='对方的消息'),
+            dict(sender='B', accountName='对方', timestamp=1760000001, type=0, content='用户的消息'),
+        ]
+        req = dict(identifier='PERSON_A', format='json', content=json.dumps(dict(header, messages=messages)))
+        code, response = self.cli('import', req, data=True)
+        self.assertEqual(code, 0, response)
+        self.assertTrue(response['result']['needs_self_speaker'])
+        req['self_speaker'] = 'B'
+        code, response = self.cli('import', req, data=True)
+        self.assertEqual(code, 0, response)
+        code, imported = self.cli('import', dict(req, apply=True, preview=response['result']['preview']), data=True)
+        self.assertEqual(code, 0, imported)
+        self.assertEqual(imported['result']['samples'], 1)
+        row = self.store.query('SELECT content FROM sources WHERE id=?',
+                               (imported['result']['source_ids'][0],))[0]
+        self.assertEqual([item['speaker'] for item in json.loads(row['content'])['bubbles']], ['对方', '我'])
+        group = dict(header, meta=dict(header['meta'], type='group'), messages=messages)
+        code, skipped = self.cli('import', dict(req, content=json.dumps(group)), data=True)
+        self.assertEqual(code, 0, skipped)
+        self.assertEqual(skipped['result']['sessions'], [])
+
+    def test_chatlab_legacy_jsonl_requests_newer_reexport(self):
+        header = dict(_type='header', chatlab={'version': '0.0.1'},
+                      meta={'name': '合成私聊', 'type': 'private'})
+        message = dict(_type='message', sender='A', timestamp=1760000000, type=0, content='合成消息')
+        req = dict(identifier='PERSON_A', format='jsonl',
+                   content=chr(10).join(map(json.dumps, [header, message])))
+        before = self.store.path.read_bytes()
+        code, response = self.cli('import', req, data=True)
+        self.assertEqual(code, 1, response)
+        self.assertIn('用新版 ChatLab 重新导出', response['message'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+
     def test_import_chatlab_identity_preview_and_group_skip(self):
         stamp = 1760000000
         for format in ('json', 'jsonl'):

@@ -86,8 +86,11 @@ def _sessions(raw, format, warnings):
 
     private = []
     for i, session in enumerate(sessions, 1):
-        if session['chatlab']['version'] != CHATLAB_VERSION:
-            raise Error('unsupported ChatLab format version')
+        version = session['chatlab']['version']
+        if version == '0.0.1' and format == 'jsonl':
+            raise Error('请用新版 ChatLab 重新导出为 0.0.2 JSONL')
+        if version != CHATLAB_VERSION and not (format == 'json' and version == '0.0.1'):
+            raise Error('unsupported ChatLab format version; 用新版 ChatLab 重新导出')
         meta = session['meta']
         if meta['type'] != 'private':
             warnings.add('group or unknown conversation type skipped')
