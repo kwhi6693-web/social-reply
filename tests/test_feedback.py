@@ -165,6 +165,55 @@ class SuggestionFeedbackTests(unittest.TestCase):
             count += 1
         self.assertEqual(count, 12500)
 
+    def test_b3_punctuation_and_emoji_position_matrix(self):
+        from itertools import product
+        from sr.voice import classify_messages
+
+        # Each symbol uses the 12 combinations of position, bubble and origin.
+        # Keep removals inside the corresponding original, attached-symbol case.
+        layouts = (
+            ('start', 'attached', ('{mark}明天见',), '{mark}明天见'),
+            ('start', 'standalone', ('{mark}', '明天见'), '{mark}明天见'),
+            ('middle', 'attached', ('明天{mark}', '见'), '明天{mark}见'),
+            ('middle', 'standalone', ('明天', '{mark}', '见'), '明天{mark}见'),
+            ('end', 'attached', ('明天见{mark}',), '明天见{mark}'),
+            ('end', 'standalone', ('明天见', '{mark}'), '明天见{mark}'),
+        )
+        count = 0
+        for mark, (position, bubble, pieces, original), in_suggestion in product(
+                ('？', '！', '，', '😊'), layouts, (False, True)):
+            proposal = original.format(mark=mark) if in_suggestion else '明天见'
+            sent = [piece.format(mark=mark) for piece in pieces]
+            with self.subTest(mark=mark, position=position, bubble=bubble,
+                              in_suggestion=in_suggestion, proposal=proposal, sent=sent):
+                added_tail = (position, bubble, in_suggestion) == ('end', 'standalone', False)
+                expected = 'edited' if added_tail else 'verbatim'
+                expected_changes = (('add', mark, len(sent) - 1),) if added_tail else ()
+                delivery = {'replies': [proposal]}
+                match = best_match([delivery], sent)
+                self.assertEqual((match.result, match.judged_by, match.changes),
+                                 (expected, 'code', expected_changes))
+                self.assertEqual(match.fields()['user_parts'], [mark] if added_tail else [])
+
+                bubbles = [{'speaker': '我', 'text': piece} for piece in sent]
+                outcomes = [outcome for _, outcome in classify_messages(
+                    bubbles, range(len(bubbles)), [('suggestion', 1, delivery)], {})]
+                expected_parts = [[] for _ in sent]
+                if added_tail:
+                    expected_parts[-1] = [mark]
+                self.assertEqual([(o['learnable'], o['user_parts']) for o in outcomes],
+                                 [(bool(parts), parts) for parts in expected_parts])
+
+                if in_suggestion and bubble == 'attached':
+                    removed = best_match([delivery], ['明天见'])
+                    expected_removal = (('remove', mark, 0),) if position == 'middle' else ()
+                    self.assertEqual((removed.result, removed.judged_by, removed.changes),
+                                     ('edited' if expected_removal else 'verbatim',
+                                      'code', expected_removal))
+                    self.assertEqual(removed.fields()['user_parts'], [mark] if expected_removal else [])
+            count += 1
+        self.assertEqual(count, 48)
+
     def test_exhaustive_suffix(self):
         count = 0
         for proposal in ('那我们周六见', '收到啦明天见', '走，走，走', 'OK', '好的', '明天见', '好的呀'):
