@@ -132,6 +132,41 @@ class VoiceLearningTests(unittest.TestCase):
                                 suggestion_source_id=sid, cards=[]))['result']
         return feedback, self.command('style-update', request)['result']
 
+    def check_trailing_edit(self, sent, line, mark):
+        feedback, style = self.judge_run('明天见？', sent)
+        self.assertEqual(feedback['result'], 'edited')
+        self.assertEqual(feedback['user_parts'], [mark])
+        self.assertEqual([m['user_parts'] for m in style['messages']],
+                         [[mark] if i == line else [] for i in range(len(sent))])
+        self.assertEqual(style['samples'], dict(messages=0, chats=0))
+        saved = json.loads(self.samples()[0]['content'])['messages']
+        self.assertEqual([(m['line'], m['edits']) for m in saved],
+                         [(line, [dict(action='add', text=mark)])])
+
+    def test_b1_original_then_new(self):
+        self.check_trailing_edit(['明天见', '？', '！'], 2, '！')
+
+    def test_b1_repeat(self):
+        self.check_trailing_edit(['明天见', '？', '？'], 2, '？')
+
+    def test_b1_reversed(self):
+        self.check_trailing_edit(['明天见', '！', '？'], 1, '！')
+
+    def test_b1_combined(self):
+        self.check_trailing_edit(['明天见', '？！'], 1, '！')
+
+    def test_b2_repeated_boundary(self):
+        feedback, style = self.judge_run('走，走，走', ['走', '，', '走😊', '走'])
+        self.assertEqual(feedback['result'], 'verbatim')
+        self.assertTrue(all(m['adoption'] == 'verbatim' for m in style['messages']))
+        self.assertFalse(self.samples())
+
+    def test_b2_internal_emoji(self):
+        feedback, style = self.judge_run('明天见', ['明天', '😊', '见'])
+        self.assertEqual(feedback['result'], 'verbatim')
+        self.assertFalse(any(m['learnable'] for m in style['messages']))
+        self.assertFalse(self.samples())
+
     def test_r1_split_mark_with_suffix(self):
         feedback, style = self.judge_run('走，走，走', ['走', '，', '走，走！'])
         self.assertEqual(feedback['result'], 'verbatim')

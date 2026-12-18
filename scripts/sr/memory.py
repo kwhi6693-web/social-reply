@@ -156,13 +156,17 @@ class Memory:
     def __init__(self, store):
         self.s = store
 
+    @staticmethod
+    def _validated_aliases(aliases):
+        if not isinstance(aliases, list) or len(aliases) > 16:
+            raise Error('invalid aliases')
+        return list(dict.fromkeys(text(alias, 80) for alias in aliases))
+
     def person(self, identifier, aliases=None, allow_recreate=False):
         identifier = person_id(identifier)
         aliases = [] if aliases is None else aliases
         if type(allow_recreate) is not bool:raise Error('recreation requires an explicit boolean')
-        if not isinstance(aliases,list) or len(aliases)>16:
-            raise Error('invalid aliases')
-        aliases = list(dict.fromkeys(text(a,80) for a in aliases))
+        aliases = self._validated_aliases(aliases)
         with self.s.write('person:'+identifier) as db:
             if db.execute('SELECT 1 FROM tombstones WHERE id=?',(identifier,)).fetchone() and allow_recreate is not True:
                 raise Error('deleted person cannot be rebuilt without explicit recreation')
@@ -184,8 +188,7 @@ class Memory:
 
     def update_aliases(self,identifier,aliases,expected):
         person_id(identifier);expected_version(expected)
-        if not isinstance(aliases,list) or len(aliases)>16:raise Error('invalid aliases')
-        values=list(dict.fromkeys(text(a,80) for a in aliases))
+        values = self._validated_aliases(aliases)
         with self.s.write('person:'+identifier,expected) as db:
             if not db.execute('SELECT 1 FROM people WHERE id=?',(identifier,)).fetchone():raise Error('person unavailable')
             db.execute('UPDATE people SET aliases=? WHERE id=?',(canonical(values),identifier))
@@ -229,7 +232,8 @@ class Memory:
         return digest, self._find_source(db, owner, kind, digest)
 
     def _mark_learning_off(self, db, owner, source_id):
-        if self.style_switches()['style_learning'] or self._find_source(db, owner, 'style-off', sha(source_id)):
+        learning = self.s.get_config('global').get('style_learning', STYLE_DEFAULTS['style_learning'])
+        if learning or self._find_source(db, owner, 'style-off', sha(source_id)):
             return False
         self._insert_source(db, owner, 'style-off', '', sha(source_id), source_id, sent=False)
         return True
@@ -283,6 +287,7 @@ class Memory:
                     data = json.loads(existing['content'])
                     if data.get('chat_source_id') not in (None, chat_source_id) or data['round'] != round:
                         raise Error('suggestion deliveries for one event must use the same chat source and round')
+                    times = data.get('version_times', [])
                     # Pre-fix records had a single delivery and no chat binding.
                     versions = data.get('versions') or [{key: data[key] for key in ('replies', 'cards', 'topic')}]
                     if delivery in versions and data.get('chat_source_id'):
@@ -302,7 +307,6 @@ class Memory:
                         'round': round, 'versions': versions}
                 if existing and len(versions) > 1:
                     # Old records only have a source timestamp. A rewrite must not renew earlier versions.
-                    times = json.loads(existing['content']).get('version_times', [])
                     data['version_times'] = times or [existing['created_at']] * (len(versions) - 1)
                     data['version_times'].append(now())
                 if existing:
@@ -322,20 +326,6 @@ class Memory:
             (source_id, identifier),
         ).fetchone()
 
-    @classmethod
-    def _latest_suggestion(cls, db, identifier, before=None):
-        rows = db.execute(
-            "SELECT id,content,rowid FROM sources WHERE COALESCE(person_id,'')=? "
-            "AND kind='suggestion' AND sent=0 AND (? IS NULL OR rowid<?) ORDER BY rowid DESC",
-            (identifier, before, before),
-        )
-        for row in rows:
-            data = json.loads(row['content'])
-            origin = cls._owned_chat(db, identifier, data.get('chat_source_id'))
-            if origin and (before is None or origin['rowid'] < before):
-                return row, data
-        return None
-
     @staticmethod
     def _feedback_result(db, identifier, suggestion_source_id):
         return db.execute(
@@ -344,19 +334,25 @@ class Memory:
         ).fetchone()
 
     def last_suggestion(self, identifier):
-        suggestion = self._latest_suggestion(self.s.db, identifier)
-        if suggestion is None:
-            return None
-        row, data = suggestion
-        return dict(data, source_id=row['id'],
-                    feedback_recorded=self._feedback_result(self.s.db, identifier, row['id']) is not None)
+        db = self.s.db
+        rows = db.execute(
+            "SELECT id,content FROM sources WHERE COALESCE(person_id,'')=? "
+            "AND kind='suggestion' AND sent=0 ORDER BY rowid DESC", (identifier,))
+        for row in rows:
+            data = json.loads(row['content'])
+            if self._owned_chat(db, identifier, data.get('chat_source_id')):
+                return dict(data, source_id=row['id'],
+                            feedback_recorded=self._feedback_result(db, identifier, row['id']) is not None)
+        return None
 
     def style_switches(self, global_config=None):
         if global_config is None:
             global_config = self.s.get_config('global')
+        notices = dict(self.s.db.execute(
+            'SELECT scope,value FROM revisions WHERE scope IN (?,?)', (NOTICE_SCOPE, PENDING_NOTICE)))
         return dict({key: global_config.get(key, default) for key, default in STYLE_DEFAULTS.items()},
-                    notice_shown=bool(self.s.revision(NOTICE_SCOPE)),
-                    notice_pending=bool(self.s.revision(PENDING_NOTICE)))
+                    notice_shown=bool(notices.get(NOTICE_SCOPE)),
+                    notice_pending=bool(notices.get(PENDING_NOTICE)))
 
     @staticmethod
     def _style_samples(db):
@@ -413,8 +409,6 @@ class Memory:
         existing = {claim_label(row['content']): row for row in self._style_claims(db)}
         changed = False
         for label, (content, sources) in updates.items():
-            if set(sources) - samples.keys():
-                raise Error('style evidence must refer to saved SELF style samples')
             previous = existing.get(label)
             refs = {sample_id, *sources}
             if previous and previous['content'] == content:
@@ -437,6 +431,7 @@ class Memory:
 
     def _refresh_style_claims(self, db, samples):
         removed = []
+        global_ready = None
         for claim in self._style_claims(db):
             surviving = [samples[row[0]] for row in db.execute(
                 'SELECT source_id FROM claim_sources WHERE claim_id=?', (claim['id'],),
@@ -445,9 +440,12 @@ class Memory:
                 db.execute('DELETE FROM claims WHERE id=?', (claim['id'],))
                 removed.append(claim['id'])
                 continue
-            ready = style_ready(sample_stats(surviving))
             if any('user_parts' in m for sample in surviving for m in sample['messages']):
-                ready = style_ready(sample_stats(samples.values()))
+                if global_ready is None:
+                    global_ready = style_ready(sample_stats(samples.values()))
+                ready = global_ready
+            else:
+                ready = style_ready(sample_stats(surviving))
             confidence, status = ('medium', 'active') if ready else ('low', 'pending')
             if (confidence, status) != (claim['confidence'], claim['status']):
                 db.execute('UPDATE claims SET confidence=?,status=?,updated_at=? WHERE id=?',
@@ -764,7 +762,7 @@ class Memory:
                     else:
                         previous_chat = self._previous_unused_chat(db, identifier, row['rowid'], card)
                         content = f'[待核实] [{card}] 本人连续两次未采用，核对该卡的适用场景'
-                        if previous_chat and not self._claim_by_content(db, identifier, content):
+                        if previous_chat and not self._find_claim(db, identifier, content):
                             claims = self._feedback_claims(db, identifier)
                             if self._feedback_has_room(claims, '待核实'):
                                 self._write_claim(db, identifier, None, content, [previous_chat, chat_source_id],
@@ -896,13 +894,13 @@ class Memory:
         with self.s.write('person:'+identifier,expected) as db:
             legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
             self._validate_claim(db, identifier, source_refs, evidence_type, confidence, reason, status)
-            existing = self._claim_by_content(db, identifier, content)
+            existing = self._find_claim(db, identifier, content)
             if existing and preserve_existing:
                 return {'claim_id': existing['id'], 'preserved_existing': True, 'legacy_cleaned': legacy_cleaned}
             if existing and claim_id is None:
                 claim_id = existing['id']
             if claim_id:
-                previous = self._claim_by_id(db, identifier, claim_id)
+                previous = self._find_claim(db, identifier, claim_id, by_id=True)
                 require_unstructured_claim(previous['content'])
                 if previous['reason'] == STYLE_REASON:
                     raise Error('use style-update for learned style claims')
@@ -947,15 +945,11 @@ class Memory:
         return evidence
 
     @staticmethod
-    def _claim_by_content(db, identifier, content):
-        return db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.content=? AND {VALID_CLAIM_SQL}',
-                          (identifier, content)).fetchone()
-
-    @staticmethod
-    def _claim_by_id(db, identifier, claim_id):
-        row = db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND c.id=? AND {VALID_CLAIM_SQL}',
-                         (identifier, claim_id)).fetchone()
-        if row is None:
+    def _find_claim(db, identifier, value, *, by_id=False):
+        key = 'c.id' if by_id else 'c.content'
+        row = db.execute(f'SELECT c.* FROM claims c WHERE c.person_id=? AND {key}=? AND {VALID_CLAIM_SQL}',
+                         (identifier, value)).fetchone()
+        if by_id and row is None:
             raise Error('claim does not belong to person')
         return row
 
@@ -1091,8 +1085,8 @@ class Memory:
         dimension = claim_label(content)
         if dimension not in (*DIMENSIONS, *STYLE_DIMENSIONS) or not content.partition(']')[2].strip():
             raise Error('profile claim must start with a field label followed by its conclusion')
-        match = self._claim_by_content(db, identifier, content)
-        existing = self._claim_by_id(db, identifier, claim_id) if claim_id is not None else match
+        match = self._find_claim(db, identifier, content)
+        existing = self._find_claim(db, identifier, claim_id, by_id=True) if claim_id is not None else match
         existing_id = existing['id'] if existing else None
         if match and match['id'] != existing_id:
             raise Error('another claim already has this conclusion')
@@ -1102,7 +1096,7 @@ class Memory:
                 len(set(merge_from)) != len(merge_from) or existing_id in merge_from or
                 (merge_from and existing is None)):
             raise Error('merge_from must list distinct, other claims to combine into an existing claim')
-        merged = [self._claim_by_id(db, identifier, ref) for ref in merge_from]
+        merged = [self._find_claim(db, identifier, ref, by_id=True) for ref in merge_from]
         for claim in ([existing] if existing else []) + merged:
             require_unstructured_claim(claim['content'])
             if claim['reason'] == STYLE_REASON:
@@ -1379,7 +1373,7 @@ class Memory:
                 legacy_cleaned, _ = self._clean_legacy_claims(db, identifier)
             existing = None
             if retain_anonymized is not None and identifier is not None:
-                existing = self._claim_by_content(db, identifier, retain_anonymized)
+                existing = self._find_claim(db, identifier, retain_anonymized)
             affected = db.execute(
                 'SELECT c.id,c.person_id,c.content FROM claim_sources cs JOIN claims c ON c.id=cs.claim_id '
                 'WHERE cs.source_id=? AND c.reason<>?', (source_id, STYLE_REASON),

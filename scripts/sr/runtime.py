@@ -185,7 +185,11 @@ class Runtime:
         mode=mode or cfg.get('output_mode','reply')
         if cfg.get('extension_enabled') is True:
             rows=self.s.query("SELECT id,scope,version,data FROM extensions WHERE scope IN (?,?) AND state='active' ORDER BY id LIMIT 32",('global',identifier))
-            result['extensions']=[dict(id=r['id'],scope=r['scope'],version=r['version'],**json.loads(r['data'])) for r in rows if json.loads(r['data'])['state']=='active']
+            result['extensions'] = []
+            for row in rows:
+                data = json.loads(row['data'])
+                if data['state'] == 'active':
+                    result['extensions'].append(dict(id=row['id'], scope=row['scope'], version=row['version'], **data))
         result['config']=cfg
         if (custom or result['extensions']) and len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
             return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False}

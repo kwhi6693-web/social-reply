@@ -10,7 +10,6 @@ import stat
 import sys
 import tempfile
 import unicodedata
-import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath

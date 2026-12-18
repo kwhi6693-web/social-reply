@@ -5,7 +5,6 @@ import uuid
 from .integrity import Error, Conflict, PUBLIC_ROOT, canonical, now, text, expected_version as require_version
 
 TOPICS={'daily','invite','boundary','conflict','uncertainty','review','general'}
-STATES={'proposed','reviewed','active','rejected','revised','revoked'}
 
 class Knowledge:
     def __init__(self, store):
@@ -18,7 +17,7 @@ class Knowledge:
         with self.s.write('core') as db:
             db.execute('INSERT INTO core_versions VALUES(1,?,?)',('bundled foundation',now()))
             for rule in rules:
-                self.validate_rule(rule,bundled=True)
+                self.validate_rule(rule)
                 db.execute('INSERT INTO core_rules VALUES(?,?,?,?)',(1,rule['id'],rule['topic'],canonical(rule)))
             db.execute('INSERT INTO core_active VALUES(1,1)')
         return {'initialized':True,'core_version':1}
@@ -39,7 +38,7 @@ class Knowledge:
             if not row or row[0]!=owner or not row[1]:
                 raise Error('missing or cross-scope theory source')
 
-    def validate_rule(self, rule, bundled=False):
+    def validate_rule(self, rule):
         required={'id','topic','content','conditions','limits','source_refs'}
         if not isinstance(rule,dict) or set(rule)!=required or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,39}',str(rule.get('id',''))):
             raise Error('invalid core rule structure')
@@ -55,7 +54,7 @@ class Knowledge:
         replacements=replace_ids or []
         if not isinstance(replacements,list) or len(replacements)>64: raise Error('invalid replacements')
         proposal='T'+uuid.uuid4().hex
-        data={'rules':rules,'reason':text(reason,1000),'replace_ids':replacements,'base_version':self.version()}
+        data={'rules':rules,'reason':text(reason,1000),'replace_ids':replacements}
         with self.s.write('knowledge') as db:
             for rule in rules:self.validate_rule(rule)
             data['base_version']=self.version()
@@ -187,8 +186,7 @@ class Knowledge:
             if data['source_refs']: db.execute('UPDATE core_rules SET data=? WHERE version=? AND id=?',(canonical(data),row[0],row[1]))
             else: db.execute('DELETE FROM core_rules WHERE version=? AND id=?',(row[0],row[1]))
         if core_changed:
-            db.execute('DELETE FROM cache')
-            db.execute("INSERT INTO revisions VALUES('core',1) ON CONFLICT(scope) DO UPDATE SET value=value+1")
+            self.s.advance_revision('core')
         for row in db.execute('SELECT id,scope,data FROM extensions').fetchall():
             if source_id in json.loads(row[2])['source_refs']:
                 db.execute('DELETE FROM extension_history WHERE id=?',(row[0],));db.execute('DELETE FROM extensions WHERE id=?',(row[0],))
