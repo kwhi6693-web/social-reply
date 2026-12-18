@@ -27,7 +27,8 @@ TRANSCRIPT_LIMIT = 2 * 1024 * 1024
 PROFILE_HEADER = '[SOCIAL-REPLY PROFILE v2.3]'
 PROFILE_HEADERS = {'[SOCIAL-REPLY PROFILE v2.2]', PROFILE_HEADER}
 PROFILE_END = '[/SOCIAL-REPLY PROFILE]'
-OWNED_SOURCE_SQL = 's.person_id=c.person_id AND s.sent=1'
+OWNED_SOURCE_SQL = ("(s.person_id=c.person_id OR (s.kind='style-archive' "
+                    f"AND c.person_id='SELF' AND c.reason='{STYLE_REASON}')) AND s.sent=1")
 OWNED_EVIDENCE_SQL = f"""
     EXISTS (
         SELECT 1 FROM claim_sources cs JOIN sources s ON s.id=cs.source_id
@@ -369,7 +370,7 @@ class Memory:
     def _style_samples(db):
         return {row['id']: dict(json.loads(row['content']), event_group=row['event_group'])
                 for row in db.execute("SELECT id,content,event_group FROM sources "
-                                      "WHERE person_id='SELF' AND kind='style-sample' AND sent=1 ORDER BY rowid")}
+                                      "WHERE ((person_id='SELF' AND kind='style-sample') OR kind='style-archive') AND sent=1 ORDER BY rowid")}
 
     @staticmethod
     def _style_claims(db):
@@ -577,7 +578,7 @@ class Memory:
                 old = samples[existing[0]]['messages'] if existing else []
                 by_line = {m['line']: m for m in old}
                 seen = {normalized_words(m['text']) for sample in samples.values()
-                        if sample['person_id'] == owner for m in sample['messages'] if 'text' in m}
+                        if sample.get('person_id') == owner for m in sample['messages'] if 'text' in m}
                 accepted = has_own = False
                 deliveries = self._style_deliveries(db, owner, chat['event_group'])
                 off = self._off_words(db, owner)
@@ -659,7 +660,7 @@ class Memory:
         with self.s.write('person:SELF') as db:
             removed = db.executemany("DELETE FROM claims WHERE person_id='SELF' AND content LIKE ?",
                                      ((f'[{label}]%',) for label in STYLE_DIMENSIONS)).rowcount
-            samples = db.execute("DELETE FROM sources WHERE person_id='SELF' AND kind='style-sample'").rowcount
+            samples = db.execute("DELETE FROM sources WHERE (person_id='SELF' AND kind='style-sample') OR kind='style-archive'").rowcount
             configs = db.execute("SELECT scope,data FROM config WHERE typeof(scope)='text' "
                                  "AND scope NOT IN ('SELF','global')").fetchall()
             for row in configs:
@@ -1435,14 +1436,37 @@ class Memory:
                     removed.extend(claims)
         return general, rebuilt, removed
 
-    @staticmethod
-    def _delete_style_samples(db, chat_source_ids):
-        return db.executemany(
-            "DELETE FROM sources WHERE COALESCE(person_id,'')='SELF' AND kind='style-sample' AND digest=?",
-            ((sha(source_id),) for source_id in chat_source_ids),
-        ).rowcount
+    def _delete_style_samples(self, db, chat_source_ids, delete_samples):
+        anonymous_topics = {}
+        count = 0
+        for source_id in chat_source_ids:
+            row = db.execute("SELECT id,content,event_group FROM sources WHERE person_id='SELF' "
+                             "AND kind='style-sample' AND digest=?", (sha(source_id),)).fetchone()
+            if row is None:
+                continue
+            if not delete_samples:
+                sample = json.loads(row['content'])
+                messages = []
+                for original in sample['messages']:
+                    topic = original.get('chat_id', row['event_group'])
+                    key = (sample['person_id'], topic)
+                    if key not in anonymous_topics:
+                        anonymous_topics[key] = uuid.uuid4().hex
+                    message = {k: original[k] for k in ('text', 'kind', 'adoption', 'user_parts', 'edits')
+                               if k in original}
+                    message['chat_id'] = anonymous_topics[key]
+                    messages.append(message)
+                archive_id = self._insert_source(db, None, 'style-archive',
+                                                 canonical({'messages': messages}),
+                                                 uuid.uuid4().hex, uuid.uuid4().hex)
+                db.execute('UPDATE claim_sources SET source_id=? WHERE source_id=?', (archive_id, row['id']))
+            db.execute('DELETE FROM sources WHERE id=?', (row['id'],))
+            count += 1
+        return count
 
-    def delete_source(self, source_id, retain_anonymized=None):
+    def delete_source(self, source_id, retain_anonymized=None, delete_samples=False):
+        if type(delete_samples) is not bool:
+            raise Error('delete_samples must be a boolean')
         if retain_anonymized is not None:
             retain_anonymized=text(retain_anonymized,1000)
             require_unstructured_claim(retain_anonymized)
@@ -1468,11 +1492,11 @@ class Memory:
             if row['kind'] == 'chat':
                 db.execute("DELETE FROM sources WHERE person_id=? AND kind='style-off' "
                            "AND event_group=?", (identifier, source_id))
-            derived = self._delete_style_samples(db, [source_id]) if row['kind'] == 'chat' else 0
+            derived = self._delete_style_samples(db, [source_id], delete_samples) if row['kind'] == 'chat' else 0
             if not db.execute('DELETE FROM sources WHERE id=?', (source_id,)).rowcount:
                 raise Error('source not found; nothing deleted')
             styles_removed = []
-            if derived or row['kind'] == 'style-sample':
+            if derived or row['kind'] in {'style-sample', 'style-archive'}:
                 styles_removed = self._refresh_style_claims(db, self._style_samples(db))
                 if identifier != 'SELF':
                     self.s.advance_revision('person:SELF')
@@ -1502,7 +1526,9 @@ class Memory:
                 'legacy_cleaned':legacy_cleaned,
                 'boundary':'local managed records only; external originals and platform backups are outside this operation'}
 
-    def delete_person(self, identifier, expected):
+    def delete_person(self, identifier, expected, delete_samples=False):
+        if type(delete_samples) is not bool:
+            raise Error('delete_samples must be a boolean')
         person_id(identifier)
         expected_version(expected)
         with self.s.write('person:'+identifier,expected) as db:
@@ -1518,7 +1544,9 @@ class Memory:
             db.execute('DELETE FROM config WHERE scope=?',(identifier,))
             chat_ids = [row[0] for row in db.execute("SELECT id FROM sources WHERE person_id=? AND kind='chat'",
                                                     (identifier,))]
-            derived = self._delete_style_samples(db, chat_ids)
+            derived = self._delete_style_samples(db, chat_ids, delete_samples)
+            if identifier == 'SELF':
+                db.execute("DELETE FROM sources WHERE kind='style-archive'")
             db.execute('DELETE FROM people WHERE id=?',(identifier,))
             if derived and identifier != 'SELF':
                 self._refresh_style_claims(db, self._style_samples(db))

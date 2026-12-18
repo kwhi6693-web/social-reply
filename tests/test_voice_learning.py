@@ -517,13 +517,31 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
         self.assertEqual(self.runtime.context('PERSON_A')['user_profile']['claims'], [])
 
+    def test_archives_preserve_global_counts_without_person_or_source_links(self):
+        first, first_receipt = self.learn('PERSON_A', '甲事件', ['第一条原创', '第二条原创'])
+        second, second_receipt = self.learn('PERSON_B', '乙事件', ['第三条原创'])
+        self.memory.delete_source(first)
+        self.memory.delete_person('PERSON_B', self.store.revision('person:PERSON_B'))
+        rows = self.store.query("SELECT * FROM sources WHERE kind='style-archive'")
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['person_id'] is None for row in rows))
+        payload = repr(rows)
+        for value in ('PERSON_A', 'PERSON_B', first, second, '甲事件', '乙事件',
+                      first_receipt['sample_source_id'], second_receipt['sample_source_id']):
+            self.assertNotIn(value, payload)
+        self.assertEqual(self.voice()['samples'], {'chats': 2, 'messages': 3})
+        self.assertEqual(self.voice('PERSON_A')['tuning_samples'], {'chats': 0, 'messages': 0})
+        self.memory.style_reset()
+        self.assertEqual(self.voice()['samples'], {'chats': 0, 'messages': 0})
+        self.assertFalse(self.store.query("SELECT 1 FROM sources WHERE kind='style-archive'"))
+
     def test_source_and_person_deletion_rebuild_style_and_invalidate_other_caches(self):
         op = {'content': '[风格:标点] 句尾少加标点'}
         a, first = self.learn('PERSON_A', '甲一', ['甲回一', '甲回二', '甲回三'], ops=[op],
                               tuning={'punctuation': '对甲用问号'})
         self.learn('PERSON_B', '乙一', ['乙回一', '乙回二'], ops=[op])
         self.assertTrue(self.voice('PERSON_B')['ready'])
-        self.memory.delete_source(a)
+        self.memory.delete_source(a, delete_samples=True)
         result = self.runtime.context('PERSON_B')
         self.assertFalse(result['cache_hit'])
         self.assertEqual(result['voice_style']['samples'], {'chats': 1, 'messages': 2})
@@ -532,7 +550,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertNotIn(first['sample_source_id'], [sample['id'] for sample in self.samples()])
         _, remaining_a = self.learn('PERSON_A', '甲二', ['甲补一'], ops=[op])
         self.learn('PERSON_B', '乙二', ['乙回三', '乙回四', '乙回五'], ops=[op])
-        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'))
+        self.memory.delete_person('PERSON_A', self.store.revision('person:PERSON_A'), delete_samples=True)
         current = self.voice('PERSON_B')
         self.assertEqual(current['samples'], {'chats': 2, 'messages': 5})
         self.assertEqual(current['global'], {'punctuation': '句尾少加标点'})

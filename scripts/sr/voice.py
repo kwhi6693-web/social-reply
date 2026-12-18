@@ -130,12 +130,13 @@ def classify_messages(bubbles, requested, deliveries, groups):
 def sample_stats(samples):
     seen, groups = set(), set()
     for sample in samples:
-        for message in sample['messages']:
+        for index, message in enumerate(sample['messages']):
             # Older samples can contain standalone punctuation.
             words = _normalized_reply(message.get('text', ''))
             if not words:
                 continue
-            key = (sample['person_id'], words)
+            owner = sample.get('person_id')
+            key = (owner, words) if owner else (sample['event_group'], index)
             if key not in seen:
                 seen.add(key)
                 groups.add((sample.get('person_id'), message.get('chat_id', sample['event_group'])))
