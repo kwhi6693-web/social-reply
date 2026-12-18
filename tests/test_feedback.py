@@ -174,6 +174,33 @@ class SuggestionFeedbackTests(unittest.TestCase):
             count += 1
         self.assertEqual(count, 12500)
 
+    def test_wave_and_ellipsis_positions_and_aliases(self):
+        from itertools import product
+
+        positions = {
+            'start': ('{mark}明天见', ('{mark}', '明天见')),
+            'middle': ('明天{mark}见', ('明天', '{mark}', '见')),
+            'end': ('明天见{mark}', ('明天见', '{mark}')),
+        }
+        spellings = (('～', '～'), ('~', '～'), ('〜', '～'), ('…', '…'),
+                     ('……', '…'), ('...', '…'), ('。。。', '…'))
+        for (spelling, mark), (position, layouts), form, original in product(
+                spellings, positions.items(), range(2), (False, True)):
+            template = layouts[0]
+            pieces = (template,) if form == 0 else layouts[1]
+            proposal = template.format(mark=mark) if original else '明天见'
+            sent = [piece.format(mark=spelling) for piece in pieces]
+            with self.subTest(spelling=spelling, position=position, form=form, original=original):
+                result = best_match([{'replies': [proposal]}], sent)
+                added = position == 'end' and not original
+                self.assertEqual(result.result, 'edited' if added else 'verbatim')
+                self.assertEqual(result.fields()['user_parts'], [mark] if added else [])
+                if added:
+                    self.assertEqual(result.changes, (('add', mark, len(sent) - 1),))
+        for mark in ('～', '…'):
+            before = best_match([{'replies': [f'明天{mark}见']}], '明天见')
+            self.assertEqual((before.result, before.changes), ('verbatim', ()))
+
     def test_b3_punctuation_and_emoji_position_matrix(self):
         from itertools import product
         from sr.voice import classify_messages
