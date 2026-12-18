@@ -437,6 +437,20 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertFalse(self.voice()['ready'])
         self.assertEqual(self.voice()['global'], {})
 
+    def test_one_topic_across_rounds_and_explicit_tuning(self):
+        for number, words in enumerate((['一呀', '二呀'], ['三呀', '四呀', '五呀'])):
+            source = self.memory.profile_update('PERSON_A',
+                dict(kind='chat', event_group=f'轮{number}',
+                     bubbles=[dict(speaker='我', text=w, chat_id='同一话题') for w in words]),
+                [], self.store.revision('person:PERSON_A'))['source_id']
+            self.own_style(source, words)
+        context = self.runtime.context('PERSON_A')
+        self.assertEqual(context['chat_id'], '同一话题')
+        self.assertEqual(context['voice_style']['tuning_samples'], {'chats': 1, 'messages': 5})
+        self.assertFalse(context['voice_style']['tuning_ready'])
+        self.store.configure('PERSON_A', {'style_tuning_explicit': {'length': '对这人短一点'}}, 0)
+        self.assertEqual(self.voice('PERSON_A')['style_tuning'], {'length': '对这人短一点'})
+
     def test_tuning_is_isolated_and_does_not_duplicate_global_style(self):
         op = {'content': '[风格:句长] 多数是短句'}
         self.learn('PERSON_A', '甲', ['甲一', '甲二', '甲三'], ops=[op],
@@ -444,10 +458,14 @@ class VoiceLearningTests(unittest.TestCase):
         self.learn('PERSON_B', '乙', ['乙一', '乙二'], ops=[op], tuning={'humor': '阿哲专属语气'})
         self.assertEqual(self.store.get_config('PERSON_A')['style_tuning'], {'emoji': '小林专属表情'})
         self.assertNotIn('style_tuning', self.store.get_config('SELF'))
+        self.assertEqual(self.voice('PERSON_B')['style_tuning'], {})
+        self.assertFalse(self.voice('PERSON_B')['tuning_ready'])
+        self.learn('PERSON_B', '乙第二次', ['乙三', '乙四', '乙五'])
         self.assertEqual(self.voice('PERSON_B')['style_tuning'], {'humor': '阿哲专属语气'})
         for output in (canonical(self.runtime.context('PERSON_B')), self.memory.profile_card('PERSON_B'),
                        canonical(self.runtime.status('PERSON_B'))):
             self.assertNotIn('小林专属表情', output)
+        self.learn('PERSON_A', '甲第二次', ['甲四', '甲五'])
         self.assertIn('小林专属表情', self.memory.profile_card('PERSON_A'))
         self.assertEqual(self.runtime.context('PERSON_A')['profile']['claims'], [])
         self.assertEqual(self.runtime.context('PERSON_A')['user_profile']['claims'], [])

@@ -138,7 +138,7 @@ def sample_stats(samples):
             key = (sample['person_id'], words)
             if key not in seen:
                 seen.add(key)
-                groups.add(sample['event_group'])
+                groups.add((sample.get('person_id'), message.get('chat_id', sample['event_group'])))
     return {'chats': len(groups), 'messages': len(seen)}
 
 

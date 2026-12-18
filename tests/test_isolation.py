@@ -315,7 +315,8 @@ class IsolationTests(unittest.TestCase):
         config_a = dict(self.store.get_config('PERSON_A'), style_tuning={'句长': '小林专属微调'})
         with self.store.write('config:PERSON_A') as db:
             db.execute('UPDATE config SET data=? WHERE scope=?', (canonical(config_a), 'PERSON_A'))
-        self.assertEqual(self.runtime.context('PERSON_A')['config'], dict(config_a, language='zh'))
+        self.assertEqual(self.runtime.context('PERSON_A')['config'], dict(tone=config_a['tone'], language='zh'))
+        self.assertEqual(self.store.get_config('PERSON_A'), config_a)
         for _ in range(2):
             for result in (self.runtime.context('PERSON_B'), self.runtime.status('PERSON_B')):
                 self.assertEqual(result['config'], {'language': 'zh', 'tone': '阿哲专属配置'})

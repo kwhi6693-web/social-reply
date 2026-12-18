@@ -376,7 +376,10 @@ class Memory:
                           (STYLE_REASON,)).fetchall()
 
     def voice_style(self, identifier, *, global_config=None, person_config=None):
-        stats = sample_stats(self._style_samples(self.s.db).values())
+        samples = self._style_samples(self.s.db).values()
+        stats = sample_stats(samples)
+        tuning_samples = sample_stats(sample for sample in samples if sample.get('person_id') == identifier)
+        tuning_ready = style_ready(tuning_samples)
         ready = style_ready(stats)
         if person_config is None:
             person_config = self.s.get_config(identifier) if identifier not in (None, 'SELF') else {}
@@ -389,9 +392,12 @@ class Memory:
             if ready and claim['status'] == 'active':
                 active[key] = descriptions[key]
         tuning = tuning if isinstance(tuning, dict) else {}
-        deltas = {key: value for key, value in tuning.items()
+        deltas = {key: value for key, value in (tuning.items() if tuning_ready else ())
                   if key in STYLE_FIELDS and isinstance(value, str) and value != descriptions.get(key)}
+        if identifier not in (None, 'SELF'):
+            deltas.update(person_config.get('style_tuning_explicit', {}))
         return {**self.style_switches(global_config), 'samples': stats, 'ready': ready,
+                'tuning_samples': tuning_samples, 'tuning_ready': tuning_ready,
                 'global': active, 'style_tuning': deltas}
 
     @staticmethod
@@ -512,7 +518,7 @@ class Memory:
             return None, None
         return row, data
 
-    def style_update(self, chat_source_id, messages=None, ops=None, tuning=None, groups=None):
+    def style_update(self, chat_source_id, messages=None, ops=None, tuning=None, groups=None, chat_id=None):
         chat_source_id = text(chat_source_id, 80)
         try:
             with self.s.write('person:SELF') as db:
@@ -554,6 +560,17 @@ class Memory:
                     requested = sorted(i for run in decisions for i in run)
                 else:
                     requested = verified_messages(bubbles, messages, TRANSCRIPT_LIMIT)
+                if isinstance(chat_id, str):
+                    topic_ids = {i: text(chat_id, 120) for i in requested}
+                elif isinstance(chat_id, dict):
+                    valid_lines = {str(i + 1): i for i in requested}
+                    if set(chat_id) - valid_lines.keys():
+                        raise Error('chat_id keys must be 1-based selected bubble lines')
+                    topic_ids = {valid_lines[line]: text(value, 120) for line, value in chat_id.items()}
+                elif chat_id is None:
+                    topic_ids = {}
+                else:
+                    raise Error('chat_id must be a string or a per-line object')
                 digest = sha(chat_source_id)
                 existing = self._find_source(db, 'SELF', 'style-sample', digest)
                 old = samples[existing[0]]['messages'] if existing else []
@@ -568,6 +585,7 @@ class Memory:
                         receipt['messages'].append(outcome)
                         continue
                     words = bubbles[i]['text']
+                    topic = topic_ids.get(i, bubbles[i].get('chat_id', chat['event_group']))
                     key = normalized_words(words)
                     if key in off:
                         receipt['messages'].append(dict(line=i + 1, kind='learning_was_off', learnable=False))
@@ -577,7 +595,7 @@ class Memory:
                         continue
                     if outcome['user_parts']:
                         entry = dict(line=i, kind=outcome['kind'], adoption=outcome['adoption'],
-                                     user_parts=outcome['user_parts'])
+                                     user_parts=outcome['user_parts'], chat_id=topic)
                         if outcome.get('edits'):
                             entry['edits'] = outcome['edits']
                         by_line.setdefault(i, entry)
@@ -588,7 +606,7 @@ class Memory:
                         continue
                     seen.add(key)
                     accepted = True
-                    stored = by_line.setdefault(i, dict(line=i, text=words, kind=outcome['kind']))
+                    stored = by_line.setdefault(i, dict(line=i, text=words, kind=outcome['kind'], chat_id=topic))
                     has_own |= 'text' in stored
                 refs = {m['suggestion_source_id'] for m in receipt['messages'] if 'suggestion_source_id' in m}
                 if len(refs) == 1:
@@ -644,8 +662,8 @@ class Memory:
             configs = db.execute("SELECT scope,data FROM config WHERE typeof(scope)='text' "
                                  "AND scope NOT IN ('SELF','global')").fetchall()
             for row in configs:
-                if json.loads(row['data']).get('style_tuning'):
-                    self.s.patch_configuration(db, row['scope'], {'style_tuning': {}})
+                if any(json.loads(row['data']).get(key) for key in ('style_tuning', 'style_tuning_explicit')):
+                    self.s.patch_configuration(db, row['scope'], {'style_tuning': {}, 'style_tuning_explicit': {}})
                     self.s.advance_revision('config:' + row['scope'])
         return {'reset': True, 'claims_removed': removed, 'samples_removed': samples}
 
@@ -1091,12 +1109,14 @@ class Memory:
                 if 'type' in item:
                     sticker(bubble_value(item))
                     bubble = dict(item)
-                elif not set(item) - {'speaker', 'text', 'id'}:
+                elif not set(item) - {'speaker', 'text', 'id', 'chat_id'}:
                     bubble = dict(speaker=item['speaker'], text=text(item.get('text'), TRANSCRIPT_LIMIT))
                 else:
                     raise Error('invalid private chat bubble')
                 if 'id' in item:
                     bubble['id'] = text(item['id'], 120)
+                if 'chat_id' in item:
+                    bubble['chat_id'] = text(item['chat_id'], 120)
                 bubbles.append(bubble)
             transcript = text('\n'.join(f"{b['speaker']}：{b.get('text', '')}" for b in bubbles), TRANSCRIPT_LIMIT)
             statements = [b['text'] for b in bubbles if b['speaker'] == '对方' and 'text' in b]

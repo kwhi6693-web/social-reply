@@ -9,7 +9,7 @@ from .knowledge import Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 6
+CONTEXT_CACHE_FORMAT = 7
 
 class Runtime:
     def __init__(self, store):
@@ -96,7 +96,7 @@ class Runtime:
             global_config=self.s.get_config('global')
             for scope in dict.fromkeys(['global','SELF']+([identifier] if identifier else [])):
                 stored=global_config if scope=='global' else self.s.get_config(scope)
-                values={key:value for key,value in stored.items() if key not in STYLE_DEFAULTS and key!='style_tuning'}
+                values={key:value for key,value in stored.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit'}}
                 config.update(values)
                 origins.update({key:scope for key in values})
                 revisions[scope]=self.s.revision('config:'+scope)
@@ -154,15 +154,22 @@ class Runtime:
             for view in (profile, user_profile):
                 view['claims'] = [claim for claim in view['claims'] if claim['status'] in {'active','pending'}
                                   and claim_label(claim['content']) not in STYLE_DIMENSIONS]
-            global_config=self.s.get_config('global')
-            person_config=self.s.get_config(identifier) if identifier!='SELF' else {}
+            state = self.s.query(
+                "SELECT (SELECT data FROM config WHERE scope='global') AS configuration, "
+                "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "
+                "COALESCE(json_extract(content,'$.bubbles[#-1].chat_id'),event_group) "
+                "ELSE event_group END FROM sources WHERE person_id=? AND kind='chat' "
+                "AND sent=1 ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
+            global_config = json.loads(state['configuration']) if state['configuration'] else {}
+            person_config = self.s.get_config(identifier) if identifier != 'SELF' else {}
+            feedback['chat_id'] = state['chat_id']
             feedback['voice_style'] = memory.voice_style(identifier, global_config=global_config,
                                                          person_config=person_config)
             cfg={}
             for scoped_config in (global_config, self.s.get_config('SELF')):
                 cfg.update({key:value for key,value in scoped_config.items()
-                            if key not in STYLE_DEFAULTS and key!='style_tuning'})
-            cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS})
+                            if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit'}})
+            cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit'}})
             rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
                               (core_version,topic,'general',topic))
             if len(rows)>16:

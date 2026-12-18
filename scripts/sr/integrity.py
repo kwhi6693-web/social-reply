@@ -22,7 +22,7 @@ STYLE_DESCRIPTION_LIMIT = 120
 STYLE_REASON = 'voice_pattern'
 CONFIG_KEYS = {'language', 'tone', 'max_chars', 'nickname', 'avoid', 'relationship_goal',
                'output_mode', 'extension_enabled', 'extension_generate', 'extension_auto_lowrisk',
-               *STYLE_DEFAULTS, 'style_tuning'}
+               *STYLE_DEFAULTS, 'style_tuning', 'style_tuning_explicit'}
 REQUIRED = {
     'people':{'id','aliases'}, 'aliases':{'alias','person_id'}, 'tombstones':{'id','deleted_at'},
     'revisions':{'scope','value'}, 'sources':{'id','person_id','kind','content','digest','event_group','sent','created_at'},
@@ -261,7 +261,7 @@ def validate_configuration(data, *, scope=None):
         if key in STYLE_DEFAULTS:
             if scope != 'global' or type(value) is not bool:
                 raise Error('style learning switches require booleans in global configuration')
-        elif key == 'style_tuning':
+        elif key in {'style_tuning', 'style_tuning_explicit'}:
             if scope in (None, 'global', 'SELF'):
                 raise Error('style_tuning is only allowed in an individual person configuration')
             if not isinstance(value, dict) or set(value) - STYLE_FIELDS.keys():
