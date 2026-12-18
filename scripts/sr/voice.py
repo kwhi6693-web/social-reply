@@ -8,7 +8,7 @@ from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
 VOICE_END = '[/SOCIAL-REPLY VOICE]'
-VOICE_LIMIT = 200
+VOICE_LIMIT = 280
 MIN_CHATS = 2
 MIN_MESSAGES = 5
 NOTICE_SCOPE = 'notice:SELF'
@@ -160,7 +160,12 @@ def render_voice(identifier, style):
     stats = style['samples']
     active = '是' if style['ready'] else '否'
     status = f"状态: 学习{learning} | 提示: {notice} | 样本: {stats['chats']} 次聊天 / {stats['messages']} 条 | 生效: {active}"
-    rows = [(VOICE_HEADER, ''), (status, ''), ('[全局]', '')]
+    rows = [(VOICE_HEADER, ''), (status, '')]
+    if style.get('global_persona'):
+        rows.append(('- 全局形象: ' + style['global_persona'], ''))
+    if style.get('person_persona'):
+        rows.append((f'- 单人形象 [{identifier}]: ' + style['person_persona'], ''))
+    rows.append(('[全局]', ''))
     rows.extend((f'- {name}: ', style['global'][key]) for key, name in STYLE_FIELDS.items()
                 if key in style['global'])
     tuning = [(f'- {name}: ', style['style_tuning'][key]) for key, name in STYLE_FIELDS.items()
@@ -202,9 +207,19 @@ def select_voice(sections, targets):
     discarded = False
     section = None
     fields = {}
+    personas = {}
     for line in best[1:]:
         tuning = VOICE_TARGET.fullmatch(line)
-        if tuning:
+        global_persona = re.fullmatch(r'- 全局形象: (.{1,40})', line)
+        person_persona = re.fullmatch(r'- 单人形象 \[([^\]]+)\]: (.{1,40})', line)
+        if global_persona:
+            personas['global'] = line
+        elif person_persona:
+            if person_persona[1] in targets:
+                personas['person'] = line
+            else:
+                discarded = True
+        elif tuning:
             matches = tuning[1].strip() in targets
             discarded |= not matches
             section = f'[对当前对象微调: {tuning[1].strip()}]' if matches else None
@@ -215,6 +230,7 @@ def select_voice(sections, targets):
                 fields.setdefault(section, {})[field[1]] = field[2]
         else:
             section = None
+    kept.extend(personas.values())
     for heading, values in fields.items():
         kept.append(heading)
         kept.extend(f'- {name}: {value}' for name, value in values.items())

@@ -1360,6 +1360,11 @@ class Memory:
         for key in ('global', 'style_tuning'):
             style[key] = {field: ' '.join(LOCAL_PATH.sub('[路径已省略]', value).split())
                           for field, value in style[key].items()}
+        style['global_persona'] = self.s.get_config('SELF').get('persona')
+        style['person_persona'] = self.s.get_config(identifier).get('persona') if identifier != 'SELF' else None
+        for key in ('global_persona', 'person_persona'):
+            if style[key]:
+                style[key] = LOCAL_PATH.sub('[路径已省略]', style[key])[:40]
         lines.extend(('', render_voice(identifier, style)))
         return '\n'.join(lines)
 

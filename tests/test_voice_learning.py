@@ -451,6 +451,29 @@ class VoiceLearningTests(unittest.TestCase):
         self.store.configure('PERSON_A', {'style_tuning_explicit': {'length': '对这人短一点'}}, 0)
         self.assertEqual(self.voice('PERSON_A')['style_tuning'], {'length': '对这人短一点'})
 
+    def test_persona_round_trip_and_wrong_target_filter(self):
+        from sr.memory import check_card
+
+        self.store.configure('SELF', {'persona': '从容一点'}, 0)
+        self.store.configure('PERSON_A', {'persona': '简洁一点', 'tone': '自然'}, 0)
+        expected = {'global': {'text': '从容一点', 'source': 'SELF'},
+                    'person': {'text': '简洁一点', 'source': 'PERSON_A'}}
+        self.assertEqual(self.runtime.context('PERSON_A')['personas'], expected)
+        self.assertEqual(self.runtime.status('PERSON_A')['personas'], expected)
+        card = self.memory.profile_card('PERSON_A')
+        self.assertIn('简洁一点', check_card('PERSON_A', card)['voice'])
+        mixed = card.replace('单人形象 [PERSON_A]', '单人形象 [PERSON_B]')
+        checked = check_card('PERSON_A', mixed)
+        self.assertIn('从容一点', checked['voice'])
+        self.assertNotIn('简洁一点', checked['voice'])
+        self.memory.style_reset()
+        self.assertEqual(self.store.get_config('PERSON_A')['persona'], '简洁一点')
+        self.store.configure('PERSON_A', {'persona': None}, self.store.revision('config:PERSON_A'))
+        self.assertEqual(self.store.get_config('PERSON_A')['tone'], '自然')
+        self.assertNotIn('persona', self.store.get_config('PERSON_A'))
+        with self.assertRaises(Error):
+            self.store.configure('global', {'persona': '很轻松'}, 0)
+
     def test_other_style_requires_two_topics_and_downgrades_after_delete(self):
         def source(topic):
             return self.memory.profile_update('PERSON_A', dict(kind='chat', event_group=topic,
@@ -846,7 +869,7 @@ class VoiceLearningTests(unittest.TestCase):
         voice = VOICE_HEADER + voice
         self.assertTrue(profile.endswith('[/SOCIAL-REPLY PROFILE]'))
         self.assertTrue(voice.endswith(VOICE_END))
-        self.assertLessEqual(len(voice), 200)
+        self.assertLessEqual(len(voice), 280)
         self.assertIn('学习开启 | 提示: 已显示 | 样本: 2 次聊天 / 5 条 | 生效: 是', voice)
         regular, tuning = voice.split('[对当前对象微调: PERSON_A]\n')
         self.assertEqual(regular.count('\n- '), 5)
@@ -860,7 +883,7 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertNotIn('微调', checked['voice'])
         self.assertNotIn('微微', checked['voice'])
         large_style = dict(self.voice(), samples={'chats': 987654321, 'messages': 987654321})
-        self.assertLessEqual(len(render_voice('A' * 32, large_style)), 200)
+        self.assertLessEqual(len(render_voice('A' * 32, large_style)), 280)
 
 
 if __name__ == '__main__':
