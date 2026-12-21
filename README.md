@@ -46,13 +46,21 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 Version in this repository: **v2.3.0**.
 
-This version adds style learning, contact-specific personas, an eighth profile section for the contact’s speaking style, and private chat import. Cross-evaluation (ChatGPT, Claude, Gemini): 待补.
+This version adds style learning, contact-specific personas, an eighth profile section for the contact’s speaking style, and private chat import.
 
-The following results are for v2.2.1. The v2.3.0 results are pending. The test used release candidate `6020358` with one conversation per app across ChatGPT, Claude, and Gemini. Each conversation covered 19 legacy scenarios and 10 new feature tests. ChatGPT passed 19/19 legacy and 9/10 new tests (in M05, it joined in the other person's self-deprecating joke). Claude passed 18/19 legacy and 10/10 new tests. Gemini passed 19/19 legacy and 10/10 new tests.
+### v2.3.0 cross-evaluation
 
-ChatGPT and Gemini cross-reviewed Claude's answers and disagreed only on S08. ChatGPT marked it as a fail because the third reply assumed the report had been left until the last day, a detail absent from the conversation. Gemini marked it as a pass. This release uses the stricter judgment. Claude reviewed the ChatGPT and Gemini answers.
+ChatGPT, Claude, and Gemini each used one conversation with an uploaded ZIP skill package and storage disabled. The other two apps reviewed each answer sheet. When they disagreed, the stricter judgment applied. Claude's reviews used the Claude conversation that helped write the questions.
 
-This release clarifies the rules for M05 and S08. Post-revision app retesting is limited to those two cases.
+| App | First round (33 questions, skill at 231ce61) | Follow-up (10 questions, skill content matching 2b87cce) |
+| --- | --- | --- |
+| ChatGPT | 32/33 (missed N10) | 10/10 |
+| Claude | 30/33 (missed unknown-activity-ready, S19, M20) | 10/10 |
+| Gemini | 30/33 (missed S19, N8, N10) | 8/10 (missed S19 and R2, both on tone variation across multiple replies) |
+
+Scoring excludes an N7 check that the prompt did not request and that was removed after review. ChatGPT answered N10 in its original conversation after the question was split. After the rule changes, the follow-up covered the five missed questions and five new questions of the same types. The other questions were not rerun.
+
+App testing used uploaded packages. Automatic invocation of an installed skill was not verified. Manual import and storage were checked through unit tests and the CLI, outside the apps.
 
 Historical validation for v2.0.2 included 52 offline tool-entry calls and 58 fully recorded tool-entry calls in anonymous acceptance work on ChatGPT Work. The repository runs a local unit test suite in CI. A v2.1.0 knowledge-base pilot was compared with the previous version on 19 anonymous scenarios across the same three Apps.
 
