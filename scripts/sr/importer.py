@@ -1,4 +1,5 @@
 """Preview and import explicitly selected local private conversations."""
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 import csv
 from datetime import datetime, timedelta, timezone
 import io
@@ -20,20 +21,23 @@ MAX_DIRECTORY = 4 * 1024**3
 MAX_TEXT = 32 * 1024**2
 # https://github.com/ChatLab/ChatLab/blob/main/docs/cn/standard/chatlab-format.md
 CHATLAB_VERSION = '0.0.2'
+TEXT_FORMATS = {'text', 'txt', 'md', 'screenshot'}
 
 
 DATE_TIME = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?'
 TIME_LABEL = rf'(?:\[(?P<bracket>{DATE_TIME})\]|(?P<stamp>{DATE_TIME}))'
-TEXT_HEADERS = (
-    (re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)[：:][ \t]*(?P<body>.*)'), True),
-    (re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)\s*'), True),
-    (re.compile(rf'\s*(?P<speaker>.+?)\s+{TIME_LABEL}\s*'), True),
-    (re.compile(r'\s*(?P<speaker>[^：:]+)[：:][ \t]*(?P<body>.+)'), False),
+TIMED_HEADERS = (
+    re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)[：:][ \t]*(?P<body>.*)'),
+    re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)\s*'),
+    re.compile(rf'\s*(?P<speaker>[^：:]+?)\s+{TIME_LABEL}\s*'),
 )
-PREAMBLE = re.compile(r'(?:[=\-—─]{3,}|(?:QQ|微信)?(?:聊天|消息)记录(?:导出)?|'
+UNTIMED_HEADER = re.compile(r'\s*(?P<speaker>[^：:]+)(?:：|:(?!//))[ \t]*(?P<body>.*)')
+PREAMBLE = re.compile(r'(?:[=\-—─]{3,}|(?:QQ|微信)?(?:聊天|消息)记录(?:导出)?'
+                      r'(?:\s*(?:（[^）]*）|\([^)]*\)))?|'
                       r'(?:消息分组|消息对象|聊天对象|会话名称|导出时间)[：:].+)')
 DATE_LIKE = re.compile(r'\d{4}[-/]\d')
-QQ_NAME = re.compile(r'(.+?)\s*[(（]([0-9]+)[)）]')
+QQ_NUMBER = re.compile(r'(.+?)\s*[(（]([0-9]+)[)）]')
+QQ_EMAIL = re.compile(r'(.+?)\s*<([^<>\s@]+@[^<>\s@]+)>')
 
 
 def _timestamp(value):
@@ -53,47 +57,64 @@ def _file_error(line, advice):
     return Error(f'第 {line} 行无法读取，请{advice}。')
 
 
+def _text_speaker(value, timed):
+    name = value.strip()
+    if timed:
+        number = QQ_NUMBER.fullmatch(name)
+        if number:
+            return text(number[1], 120), f'qq:{number[2]}'
+        email = QQ_EMAIL.fullmatch(name)
+        if email:
+            return text(email[1], 120), f'qq:email:{email[2].casefold()}'
+    name = text(name, 120)
+    return name, name
+
+
 def _text_rows(raw, warnings):
     blocks = []
-    labels = {}
+    header = None
     skipped = 0
-    for line_no, line in enumerate(raw.splitlines(), 1):
-        if not blocks and (not line.strip() or PREAMBLE.fullmatch(line.strip())):
-            skipped += 1
-            continue
-        for pattern, timed in TEXT_HEADERS:
-            match = pattern.fullmatch(line)
-            if not match:
+    original = raw.splitlines()
+    for line_no, line in enumerate(original, 1):
+        if header is None:
+            if not line.strip() or PREAMBLE.fullmatch(line.strip()):
+                skipped += 1
                 continue
-            if not timed and DATE_LIKE.search(match['speaker']):
-                raise _file_error(line_no, '修正时间、说话人和正文格式')
-            values = match.groupdict()
-            qq = QQ_NAME.fullmatch(match['speaker'].strip()) if timed else None
-            name = text(qq[1] if qq else match['speaker'].strip(), 120)
-            speaker = f'qq:{qq[2]}' if qq else name
-            try:
-                stamp = _timestamp(values.get('bracket') or values.get('stamp'))
-            except Error:
-                raise _file_error(line_no, '用 YYYY-MM-DD HH:MM[:SS] 修正时间') from None
-            labels.setdefault(speaker, set()).add(name)
-            body = values.get('body')
-            blocks.append((line_no, speaker, stamp, [body] if body else []))
-            break
-        else:
-            if not blocks or DATE_LIKE.match(line.lstrip(' [\t')):
+            header = next((pattern for pattern in (*TIMED_HEADERS, UNTIMED_HEADER)
+                           if pattern.fullmatch(line)), None)
+            if header is None:
                 raise _file_error(line_no, '按「名字：内容」或「时间 名字」后换行写正文')
-            blocks[-1][3].append(line)
+        elif header is UNTIMED_HEADER and any(pattern.fullmatch(line) for pattern in TIMED_HEADERS):
+            raise _file_error(line_no, '整份记录使用同一种消息头，不要在无时间消息中混用带时间消息头')
+        match = header.fullmatch(line)
+        if match is None:
+            blocks[-1][4].append(line)
+            continue
+        if header is UNTIMED_HEADER and not blocks and DATE_LIKE.search(match['speaker']):
+            raise _file_error(line_no, '修正时间、说话人和正文格式')
+        values = match.groupdict()
+        try:
+            name, speaker = _text_speaker(match['speaker'], header is not UNTIMED_HEADER)
+            stamp = _timestamp(values.get('bracket') or values.get('stamp'))
+        except Error:
+            raise _file_error(line_no, '检查说话人和时间（YYYY-MM-DD HH:MM[:SS]）') from None
+        body = values.get('body')
+        blocks.append((line_no, speaker, stamp, name, [body] if body else []))
     if skipped:
         warnings.add(f'开头已略过 {skipped} 行非聊天内容')
-    rows, literals = [], {}
-    original = raw.splitlines()
-    for i, (line_no, speaker, stamp, lines) in enumerate(blocks, 1):
+    rows, labels, literals, empty = [], {}, {}, []
+    for i, (line_no, speaker, stamp, name, lines) in enumerate(blocks, 1):
         body = '\n'.join(lines)
         if not body.strip():
-            raise _file_error(line_no, '在说话人后补上消息正文')
+            empty.append(line_no)
+            continue
         rows.append((i, speaker, stamp, body))
+        labels.setdefault(speaker, set()).add(name)
         end = blocks[i][0] - 1 if i < len(blocks) else len(original)
         literals[i] = '\n'.join(original[line_no - 1:end])
+    if empty:
+        locations = '、'.join(f'第 {n} 行' for n in empty)
+        warnings.add(f'已略过 {len(empty)} 条没有正文的消息（{locations}）')
     return rows, labels, literals
 
 
@@ -125,13 +146,21 @@ def _json_path(obj, path):
     return obj
 
 
+def _json_timestamp(value):
+    if isinstance(value, str) and re.fullmatch(r'[+-]?\d+(?:\.\d+)?', value.strip()):
+        value = float(value)
+    if type(value) in (int, float) and abs(value) >= 100_000_000_000:
+        value /= 1000
+    return _timestamp(value)
+
+
 def _custom_rows(data, fields):
     keys = {'messages', 'time', 'speaker', 'content'}
     if (not isinstance(fields, dict) or set(fields) != keys or
             any(not isinstance(value, str) or not all(value.split('.')) for value in fields.values())):
         raise Error('请用 fields 指定 messages、time、speaker、content 四个字段路径')
     try:
-        records = _json_path(data, fields['messages'])
+        records = data if fields['messages'] == '$' else _json_path(data, fields['messages'])
     except (KeyError, TypeError):
         raise Error('找不到消息列表字段，请检查 fields.messages') from None
     if not isinstance(records, list):
@@ -139,12 +168,21 @@ def _custom_rows(data, fields):
     rows = []
     for i, record in enumerate(records, 1):
         try:
-            stamp, sender, words = (_json_path(record, fields[key]) for key in ('time', 'speaker', 'content'))
-            if not isinstance(words, str):
-                raise TypeError
-            rows.append((i, text(sender, 120), _timestamp(stamp), words))
+            stamp = _json_timestamp(_json_path(record, fields['time']))
+            speaker = text(_json_path(record, fields['speaker']), 120)
+            if stamp is None:
+                raise Error('missing JSON timestamp')
         except (Error, KeyError, TypeError):
-            raise Error(f'第 {i} 条 JSON 消息无法读取，请核对时间、说话人和内容字段') from None
+            raise Error(f'第 {i} 条 JSON 消息无法读取，请核对时间和说话人字段') from None
+        try:
+            words = _json_path(record, fields['content'])
+        except (KeyError, TypeError):
+            words = None
+        rows.append((i, speaker, stamp, words if isinstance(words, str) and words.strip() else None))
+    if not any(row[3] is not None for row in rows):
+        if rows:
+            raise Error('第 1 条至末条 JSON 消息均未取得文字，请检查 fields.content 对应的字段')
+        raise Error('JSON 消息列表为空，请检查 fields.messages 和 fields.content')
     return rows
 
 
@@ -176,7 +214,7 @@ def _sessions(raw, format, warnings, fields):
         labels, literals = {}, {}
         if format == 'csv':
             rows = _csv_rows(raw)
-        elif format in {'text', 'txt', 'md', 'screenshot'}:
+        elif format in TEXT_FORMATS:
             rows, labels, literals = _text_rows(raw, warnings)
         else:
             raise Error('unsupported format; save xlsx as three-column CSV')
@@ -351,6 +389,19 @@ def _nickname_review(db, candidates):
     return changes, sorted(set(conflicts))
 
 
+def _nickname_question(db, identifier, display_name, candidates, changes, conflicts):
+    asks = []
+    mine = changes.get('SELF') or [name for name in candidates['SELF'] if name in conflicts]
+    if mine:
+        names = '、'.join(mine)
+        asks.append(f'「{names}」是你的新昵称吗？')
+    if changes.get(identifier) or set(candidates[identifier]).intersection(conflicts):
+        old = _aliases(db, identifier)
+        name = old[0] if old else (display_name or identifier)
+        asks.append(f'这还是 {name} 吗？')
+    return ''.join(asks)
+
+
 def _append_nicknames(store, db, candidates):
     for person, names in candidates.items():
         if not names or db.execute('SELECT 1 FROM tombstones WHERE id=?', (person,)).fetchone():
@@ -474,7 +525,8 @@ def _import_plans(selected, local_times, files, selection_digest):
         key = sha(canonical(['dated-v2', role, _source_stamp(stamp), words]
                             if stamp else [selection_digest, i, role, words]))
         if isinstance(words, str) and words.strip():
-            bubble = dict(speaker=role, text=text(words, 2000000), chat_id=group)
+            text(words, 2000000)
+            bubble = dict(speaker=role, text=words, chat_id=group)
         elif str(i) in files:
             bubble = dict(speaker=role, type='sticker', chat_id=group)
         else:
@@ -526,18 +578,36 @@ def _import_style_policy(memory, db, updates, samples):
     return writable, preserve, sufficient
 
 
+def _text_count(sample):
+    return sum('text' in message for message in sample['messages'])
+
+
 def _preview_style(memory, db, identifier, available, updates):
-    if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
-        return {}, set()
     seen = _sample_words(memory, db, identifier)
-    samples = [dict(person_id=identifier, event_group=group,
-                    messages=_learnable_messages(memory, db, identifier, group, bubbles, seen))
-               for group, bubbles in available]
-    if not any(sample['messages'] for sample in samples):
-        active = {claim_label(row['content']) for row in memory._style_claims(db) if row['status'] == 'active'}
-        return {}, set(updates) & active
+    samples = []
+    if not db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
+        for group, bubbles in available:
+            messages = _learnable_messages(memory, db, identifier, group, bubbles, seen)
+            if messages:
+                samples.append(dict(person_id=identifier, event_group=group, messages=messages))
     writable, preserve, _ = _import_style_policy(memory, db, updates, samples)
-    return writable, preserve
+    refs = sorted(samples, key=_text_count, reverse=True)[:MAX_SOURCE_REFS]
+    previous = {claim_label(row['content']): row for row in memory._style_claims(db)}
+    historical = memory._style_samples(db) if refs else {}
+    descriptions = []
+    for label, (content, _) in updates.items():
+        if label in preserve:
+            continue
+        supporting = list(refs) if label in writable else []
+        prior = previous.get(label)
+        if supporting and prior and prior['content'] == content:
+            old_refs = db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (prior['id'],))
+            supporting.extend(historical[row[0]] for row in old_refs if row[0] in historical)
+        description = content.partition(']')[2].strip()
+        if not style_ready(sample_stats(supporting)):
+            description += '（样本还不够，暂不生效）'
+        descriptions.append(description)
+    return descriptions, preserve
 
 
 def _apply_style(memory, db, updates, samples, imported):
@@ -547,7 +617,7 @@ def _apply_style(memory, db, updates, samples, imported):
     if not writable:
         return
     # Prefer sources with original text so the evidence cap still covers the threshold.
-    refs = sorted(imported, key=lambda i: sum('text' in m for m in samples[i]['messages']), reverse=True)
+    refs = sorted(imported, key=lambda i: _text_count(samples[i]), reverse=True)
     refs = refs[:MAX_SOURCE_REFS]
     updates = {label: (content, refs[1:]) for label, (content, _) in writable.items()}
     if memory._write_style_ops(db, updates, refs[0], samples):
@@ -560,6 +630,39 @@ def _apply_style(memory, db, updates, samples, imported):
                 supported = [samples[ref[0]] for ref in refs if ref[0] in samples]
                 if not style_ready(sample_stats(supported)):
                     db.execute("UPDATE claims SET confidence='low',status='pending' WHERE id=?", (row['id'],))
+
+
+def _read_import_file(path, format):
+    legacy_text = format in {'txt', 'md', 'csv'}
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise Error('无法读取所选文件，请检查文件是否仍在原位置') from None
+    if len(raw) > MAX_TEXT:
+        raise Error('choose a readable local file within the import size limit')
+    try:
+        if legacy_text and raw.startswith((BOM_UTF16_LE, BOM_UTF16_BE)):
+            return raw.decode('utf-16')
+        try:
+            return raw.decode('utf-8-sig')
+        except UnicodeError:
+            if legacy_text:
+                return raw.decode('gbk')
+            raise
+    except UnicodeError:
+        encodings = 'UTF-8、GBK 或带 BOM 的 UTF-16' if legacy_text else 'UTF-8'
+        raise Error(f'无法读取文件，请另存为 {encodings}') from None
+
+
+def _time_summary(local_times):
+    dates = [stamp.date().isoformat() for stamp in local_times]
+    offsets = sorted({stamp.utcoffset() for stamp in local_times})
+    zones = []
+    for offset in offsets:
+        minutes = int(offset.total_seconds() / 60)
+        hours, remainder = divmod(abs(minutes), 60)
+        zones.append(f"UTC{'-' if minutes < 0 else '+'}{hours:02d}:{remainder:02d}")
+    return f"时间：{min(dates)} 至 {max(dates)}（{' / '.join(zones)}）"
 
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
@@ -590,18 +693,11 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             raise Error('save xlsx as three-column CSV')
         if not path.is_file() or path.stat().st_size > MAX_TEXT:
             raise Error('choose a readable local file within the import size limit')
-        try:
-            content = path.read_text(encoding='utf-8-sig')
-        except UnicodeError:
-            if format not in {'txt', 'md', 'csv'}:
-                raise Error('无法读取文件，请另存为 UTF-8') from None
-            try:
-                content = path.read_text(encoding='gbk')
-            except (UnicodeError, OSError):
-                raise Error('无法读取文件，请另存为 UTF-8 或 GBK') from None
-        except OSError:
-            raise Error('无法读取所选文件，请检查文件是否仍在原位置') from None
-    content = text(content, MAX_TEXT)
+        content = _read_import_file(path, format)
+    normalized_content = text(content, MAX_TEXT)
+    is_text = (format or 'text') in TEXT_FORMATS
+    if not is_text:
+        content = normalized_content
     warnings = set()
     try:
         options = _sessions(content, format or 'text', warnings, fields)
@@ -614,8 +710,22 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
     if picked is None:
         raise Error('choose a listed private session')
     number, _, owner, rows, labels, literals, stable = picked
+    attachments = {} if attachments is None else attachments
+    claims = {} if claims is None else claims
+    if (not isinstance(attachments, dict) or any(not k.isdecimal() or not isinstance(v, str)
+            for k, v in attachments.items()) or not isinstance(claims, dict)
+            or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
+        raise Error('attachments map message numbers to paths and claims map days to operations')
+    custom_json = format == 'json' and not stable
+    omitted = 0
+    if custom_json:
+        retained = [row for row in rows if row[3] is not None or str(row[0]) in attachments]
+        omitted = len(rows) - len(retained)
+        rows = retained
     participants = _speakers(rows, labels, stable)
     if not participants:
+        if is_text and not apply:
+            return dict(applied=False, messages=0, warnings=sorted(warnings))
         raise Error('没有可导入的消息，请检查选中的会话')
     timed = format in {'csv', 'json', 'jsonl'} or any(row[2] is not None for row in rows)
     roles, pending = _speaker_roles(store.db, identifier, participants, owner=owner,
@@ -628,9 +738,8 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
     candidates = _nickname_candidates(identifier, participants, roles)
     changes, conflicts = _nickname_review(store.db, candidates)
     if (changes or conflicts) and not nickname_confirmed:
-        old = _aliases(store.db, identifier)
-        label = old[0] if old else (display_name or identifier)
-        pending = _identity_prompt(participants, 'needs_nickname_confirmation', f'这还是 {label} 吗？')
+        question = _nickname_question(store.db, identifier, display_name, candidates, changes, conflicts)
+        pending = _identity_prompt(participants, 'needs_nickname_confirmation', question)
         return dict(pending, new_nicknames=changes, conflicts=conflicts, warnings=sorted(warnings))
     rows, body_labels = _role_rows(rows, roles, literals, participants)
     if body_labels:
@@ -640,45 +749,42 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
     selected = _bounded(rows, local_times)
     if not selected:
         raise Error('no importable messages')
-    attachments = {} if attachments is None else attachments
-    claims = {} if claims is None else claims
-    if (not isinstance(attachments, dict) or any(not k.isdecimal() or not isinstance(v, str)
-            for k, v in attachments.items()) or not isinstance(claims, dict)
-            or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
-        raise Error('attachments map message numbers to paths and claims map days to operations')
     updates = Memory._style_ops(style_ops)
     if any(refs for _, refs in updates.values()):
         raise Error('导入风格描述须由本批实际学到的样本支持，请省略 source_refs')
-    selection_digest = sha(canonical([str(store.root), identifier, format, number, content, fields, roles]))
+    selection_digest = sha(canonical([str(store.root), identifier, format, number, normalized_content, fields, roles]))
     preview_fingerprint = sha(canonical([
-        selection_digest, display_name, utc_offset, attachments, claims, nickname_confirmed, style_ops,
+        selection_digest, sha(content), display_name, utc_offset, attachments, claims, nickname_confirmed, style_ops,
         [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
     ]))
     files, skipped = _files(store.root, attachments, {str(i) for i, _, _, _ in selected})
     memory = Memory(store)
     plans = _import_plans(selected, local_times, files, selection_digest)
+    if custom_json:
+        omitted += sum(words is None and str(i) not in files for i, _, _, words in selected)
+        if omitted:
+            warnings.add(f'已略过 {omitted} 条无文字且无可用附件的 JSON 消息')
     selected_days = {_import_day(local_times.get(i)) for i, _, _, _ in selected}
     if set(claims) - selected_days:
         raise Error('import claims require a selected day')
     if not apply:
         current = memory.style_switches()['style_learning']
-        dates = [local_times[i].date().isoformat() for i, _, _, _ in selected if i in local_times]
+        summary_times = [local_times[i] for i, _, _, _ in selected if i in local_times]
         existing = store.db.execute('SELECT aliases FROM people WHERE id=?', (identifier,)).fetchone()
         aliases = json.loads(existing['aliases']) if existing is not None else []
         label = (aliases[0] if aliases else identifier) if existing is not None else (display_name or identifier)
         prior = _prior_imports(store.db, identifier)
         available = {day: (group, [(bubble, i) for key, bubble, i in entries if key not in prior])
                      for day, (group, entries) in plans.items()}
-        writable, preserve = {}, set()
+        descriptions, preserve = [], set()
         if current and updates:
-            writable, preserve = _preview_style(memory, store.db, identifier,
+            descriptions, preserve = _preview_style(memory, store.db, identifier,
                 [(group, [bubble for bubble, _ in entries]) for group, entries in available.values()], updates)
-        descriptions = '；'.join(content.partition(']')[2].strip() for content, _ in writable.values())
         claim_limit = 2 if preserve else 3
         summary = [f"对象：{label}（{'已有' if existing is not None else '新建'}）", f"消息：{len(selected)} 条",
-                   f"时间：{min(dates)} 至 {max(dates)}" if dates else '时间：未标注',
+                   *([_time_summary(summary_times)] if summary_times else []),
                    *[op.get('content', '') for ops in claims.values() for op in ops][:claim_limit],
-                   '风格：' + (descriptions or '暂无')]
+                   '风格：' + ('；'.join(descriptions) or '暂无')]
         if preserve:
             summary.append('样本不够，风格描述这次不更新')
         summary.append('对的话回『确认』就存；不对直接说改哪；不存就回『取消』。')

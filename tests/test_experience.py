@@ -2,7 +2,7 @@
 
 All data is synthetic; subprocess checks exercise the installed CLI and real SQLite.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 import subprocess
@@ -354,7 +354,7 @@ class Experience(unittest.TestCase):
                     request = dict(identifier=f'DATE_{n}', format='json', content=json.dumps(document),
                                    utc_offset='+08:00')
                     preview, applied = self.import_with_preview(request)
-                    self.assertIn(f'时间：{summary}', preview['summary'])
+                    self.assertIn(f'时间：{summary}（UTC+08:00）', preview['summary'])
                     groups = [self.store.db.execute('SELECT event_group FROM sources WHERE id=?', (source,)).fetchone()[0]
                               for source in applied['source_ids']]
                     self.assertEqual(groups, [f'import:{day}' for day in days])
@@ -578,6 +578,169 @@ class Experience(unittest.TestCase):
         self.assertEqual(style['global'], {})
         self.assertFalse(style['notice_pending'])
         self.assertIn('先做合成测试', self.memory._off_words(self.store.db, 'PERSON_A'))
+
+    def test_import_fixed_timed_text_format_preserves_body_matrix(self):
+        def transcript(fmt, body):
+            stamps = ('[2026/12/12 19:00]', '2026-12-12 19:05')
+            if fmt == 'a':
+                return f'我 {stamps[0]}\n{body}\n对方 {stamps[1]}\n收到'
+            if fmt == 'b':
+                return f'{stamps[0]} 我\n{body}\n{stamps[1]} 对方\n收到'
+            return f'{stamps[0]} 我：{body}\n{stamps[1]} 对方：收到'
+
+        examples = {
+            'all': '地点：人民广场\n时间：八点\nhttps://example.invalid/path',
+            'colon': '提醒：明天带伞',
+            'link': 'https://example.invalid/path',
+            'date': '2026-12-12 下午',
+            'empty_line': '开头\n\n  保留缩进',
+            'multiline': '开头\n  第二行\n第三行  ',
+        }
+        for fmt in 'abc':
+            clock_line = '见面 2026/12/12 19:00' if fmt == 'c' else '见面 2026/12/12 19:00 再确认'
+            for name, body in dict(examples, clock_in_body=f'开头\n{clock_line}').items():
+                with self.subTest(format=fmt, body=name):
+                    req = dict(identifier=f'BODY_{fmt.upper()}_{name.upper()}', self_speaker='我',
+                               content=transcript(fmt, body), utc_offset='+08:00', include_messages=True)
+                    preview, applied = self.import_with_preview(req)
+                    self.assertEqual(preview['body_labels'], [])
+                    expected = [('我', body), ('对方', '收到')]
+                    self.assertEqual([(m['speaker'], m['text']) for m in preview['preview_messages']], expected)
+                    self.assertEqual(len(applied['source_ids']), 1)
+                    row = self.store.db.execute('SELECT content FROM sources WHERE id=?',
+                                                (applied['source_ids'][0],)).fetchone()
+                    self.assertEqual([(m['speaker'], m['text']) for m in json.loads(row[0])['bubbles']], expected)
+
+    def test_import_text_real_group_with_colon_body_is_read_only(self):
+        content = ('2026/12/12 19:00 我\n地点：人民广场\n'
+                   '[2026-12-12 19:01] 小林\n时间：八点\n'
+                   '2026-12-12 19:02 林林\n链接：https://example.invalid/')
+        req = dict(identifier='PERSON_A', content=content, self_speaker='我')
+        before = self.store.path.read_bytes()
+        pending = self.checked_cli('import', req)
+        self.assertTrue(pending['needs_speaker_confirmation'])
+        self.assertEqual({p['name']: p['count'] for p in pending['participants']}, {'我': 1, '小林': 1, '林林': 1})
+        for bad in (dict(req, group_chat=True),
+                    dict(req, content=content+'\n2026-12-12 19:03 第四人\n备注：另一条')):
+            code, result = self.cli('import', bad, data=True)
+            self.assertEqual(code, 1, result)
+            self.assertIn('群聊', result['message'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_import_text_empty_headers_and_untimed_format_boundaries(self):
+        req = dict(identifier='PERSON_A', self_speaker='我', utc_offset='+08:00', include_messages=True,
+                   content='我 2026-12-12 19:00\n虚构第一句\n空头 2026-12-12 19:01\n\n对方 2026-12-12 19:02\n收到')
+        preview, applied = self.import_with_preview(req)
+        self.assertTrue(any('1 条' in w and '第 3 行' in w for w in preview['warnings']), preview)
+        self.assertEqual([m['index'] for m in preview['preview_messages']], [1, 3])
+        self.assertEqual(len(applied['source_ids']), 1)
+        req['content'] = '我：虚构第一句\n2026-12-12 下午\n对方：收到'
+        preview, _ = self.import_with_preview(req)
+        self.assertEqual(preview['preview_messages'][0]['text'], '虚构第一句\n2026-12-12 下午')
+        self.assertFalse(any(line.startswith('时间：') for line in preview['summary']))
+        empty = self.checked_cli('import', dict(req, content='我 2026-12-12 19:00\n对方 2026-12-12 19:01'))
+        self.assertEqual(empty['messages'], 0)
+        self.assertTrue(any('2 条' in w and '第 1 行' in w and '第 2 行' in w for w in empty['warnings']))
+        req['content'] = '我：约在 2026-12-12 19:00\n对方：收到，正文保留空格  '
+        before = self.store.path.read_bytes()
+        preview = self.checked_cli('import', req)
+        code, rejected = self.cli('import', dict(req, content=req['content'].rstrip(), apply=True,
+                                               preview=preview['preview']), data=True)
+        self.assertEqual(code, 1, rejected)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(preview['preview_messages'][0]['text'], '约在 2026-12-12 19:00')
+        for transcript in (
+            '我：虚构第一句\n2026-12-12 19:00 对方：收到',
+            '我 2026-12-12 19:00\n虚构第一句\n对方 2026-12-40 9:05\n收到',
+        ):
+            code, result = self.cli('import', dict(req, content=transcript), data=True)
+            self.assertEqual(code, 1, result)
+            self.assertIn('第 3 行' if '12-40' in transcript else '第 2 行', result['message'])
+
+    def test_import_other_json_root_and_unix_time_and_optional_content(self):
+        attachment = self.root / 'synthetic.attachment'
+        attachment.write_text('虚构附件内容', encoding='utf-8')
+        fields = dict(messages='$', time='when', speaker='who', content='body')
+        rows = [
+            dict(when=1797073200, who='我', body='合成原话'),
+            dict(when=1797073201000, who='对方', body=None),
+            dict(when='1797073202', who='忽略标签', body=''),
+            dict(when='1797073203000', who='也略过', body={'type': 'image'}),
+            dict(when='1797073204', who='我', body='另一条原话'),
+        ]
+        req = dict(identifier='PERSON_A', self_speaker='我', format='json', utc_offset='+00:00',
+                   fields=fields, include_messages=True, attachments={'2': str(attachment)},
+                   content=json.dumps(rows))
+        before = self.store.path.read_bytes()
+        preview = self.checked_cli('import', req)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertTrue(any('2 条' in w and '无文字' in w for w in preview['warnings']), preview)
+        self.assertEqual([(m['index'], m['type'] if 'type' in m else 'text') for m in preview['preview_messages']],
+                         [(1, 'text'), (2, 'sticker'), (5, 'text')])
+        applied = self.checked_cli('import', dict(req, apply=True, preview=preview['preview']))
+        source = self.store.db.execute('SELECT content FROM sources WHERE id=?', (applied['source_ids'][0],)).fetchone()
+        bubbles = json.loads(source[0])['bubbles']
+        self.assertTrue(bubbles[1]['attachment'])
+        self.assertEqual(bubbles[1]['timestamp'], datetime.fromtimestamp(1797073201, tz=timezone.utc).isoformat())
+        self.assertEqual(bubbles[2]['timestamp'], datetime.fromtimestamp(1797073204, tz=timezone.utc).isoformat())
+        changed = [dict(row, when=str(int(row['when']) * 1000) if int(row['when']) < 10**11 else
+                        int(row['when']) // 1000) for row in rows]
+        _, repeated = self.import_with_preview(dict(req, content=json.dumps(changed)))
+        self.assertEqual(repeated['source_ids'], [])
+        code, bad = self.cli('import', dict(req, content=json.dumps([dict(rows[0], body=None)])), data=True)
+        self.assertEqual(code, 1, bad)
+        self.assertIn('fields.content', bad['message'])
+        for field in ('when', 'who'):
+            missing = dict(rows[1])
+            del missing[field]
+            code, bad = self.cli('import', dict(req, content=json.dumps([rows[0], missing])), data=True)
+            self.assertEqual(code, 1, bad)
+            self.assertIn('第 2 条', bad['message'])
+
+    def test_import_insufficient_new_style_is_labelled_and_inactive(self):
+        req = dict(identifier='PERSON_A', content='我：虚构的第一条原话', self_speaker='我',
+                   style_ops=[{'content': '[风格:标点] 不用句号'}])
+        preview, applied = self.import_with_preview(req)
+        self.assertIn('风格：不用句号（样本还不够，暂不生效）', preview['summary'])
+        self.assertEqual(applied['samples'], 1)
+        self.assertFalse(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['global'])
+
+    def test_import_utf16_qq_header_and_account_identification(self):
+        email = '@'.join(('synthetic', 'example.invalid'))
+        content = ('消息记录（虚构导出说明）\n====\n消息分组:朋友\n消息对象:示例\n'
+                   '2026-12-12 19:00 小夏(10001)\n虚构本人原话\n'
+                   f'2026-12-12 19:01 小林<{email}>\n最初昵称\n'
+                   f'2026-12-12 19:02 林林<{email}>\n更新昵称')
+        req = dict(identifier='QQ_BOM', self_speaker='小夏', utc_offset='+08:00', include_messages=True)
+        for extension in ('txt', 'md'):
+            with self.subTest(extension=extension):
+                path = self.root / f'qq.{extension}'
+                path.write_bytes(content.replace('虚构本人原话', f'虚构本人原话 {extension}').encode('utf-16'))
+                preview, applied = self.import_with_preview(dict(req, path=str(path)))
+                self.assertTrue(any('4 行' in w for w in preview['warnings']), preview)
+                self.assertGreater(len(applied['source_ids']), 0)
+                if extension == 'txt':
+                    self.assertEqual([m['speaker'] for m in preview['preview_messages']], ['我', '对方', '对方'])
+        self.assertEqual(set(self.memory.profile('QQ_BOM')['aliases']), {'小林', '林林'})
+        path = self.root / 'synthetic-utf16.csv'
+        path.write_bytes('时间,说话人,内容\n2026-12-12 19:04,我,虚构 CSV 内容'.encode('utf-16'))
+        _, applied = self.import_with_preview(dict(req, path=str(path), self_speaker='我'))
+        self.assertEqual(applied['samples'], 1)
+
+    def test_import_nickname_questions_cover_each_side(self):
+        self.memory.person('SELF', ['小夏'])
+        self.memory.person('NICK_OTHER', ['小林'])
+        before = self.store.path.read_bytes()
+        for mine, other, question in (
+                ('夏夏', '小林', '「夏夏」是你的新昵称吗？'),
+                ('小夏', '林林', '这还是 小林 吗？'),
+                ('夏夏', '林林', '「夏夏」是你的新昵称吗？这还是 小林 吗？')):
+            with self.subTest(mine=mine, other=other):
+                req = dict(identifier='NICK_OTHER', self_speaker=mine, content=f'{mine}：虚构原话\n{other}：收到')
+                result = self.checked_cli('import', req)
+                self.assertTrue(result['needs_nickname_confirmation'])
+                self.assertEqual(result['question'], question)
+                self.assertEqual(self.store.path.read_bytes(), before)
 
     def test_import_chatlab_bounds_dedup_and_xlsx(self):
         base = 1760000000
