@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from sr.knowledge import TOPICS  # noqa: E402
+from sr.voice import VOICE_HEADER, VOICE_LIMIT, render_voice  # noqa: E402
 from validate_skill import ALLOWED  # noqa: E402
 
 COMMAND_INVOCATION = (
@@ -220,6 +221,28 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertIsNotNone(match, 'SKILL.md must state the allowed context topics')
         documented = set(re.split('[、或]', match.group(1)))
         self.assertEqual(documented, TOPICS)
+
+    def test_voice_documentation_matches_rendered_limit_and_personas(self):
+        engine = (ROOT / 'references/profile-engine.md').read_text(encoding='utf-8')
+        memory = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
+        for document in (engine, memory):
+            limit = re.search(r'VOICE (?:整节)?至多 (\d+) 字', document)
+            self.assertIsNotNone(limit, 'Expected the documented VOICE character limit')
+            self.assertEqual(int(limit[1]), VOICE_LIMIT)
+
+        rendered = render_voice('小林', {
+            'style_learning': True,
+            'style_learning_notice': True,
+            'notice_shown': True,
+            'samples': {'chats': 3, 'messages': 11},
+            'ready': True,
+            'global_persona': '平时稳重一点',
+            'person_persona': '在小林面前幽默一点',
+            'global': {'length': '合成描述' * VOICE_LIMIT},
+            'style_tuning': {},
+        })
+        self.assertEqual(len(rendered), VOICE_LIMIT)
+        self.assertEqual(engine.split(VOICE_HEADER, 1)[1].splitlines()[1:5], rendered.splitlines()[1:5])
 
     def test_a38_voice_guidance_and_ack(self):
         import hashlib

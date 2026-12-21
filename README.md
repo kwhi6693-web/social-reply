@@ -48,7 +48,7 @@ Version in this repository: **v2.3.0**.
 
 This version adds style learning, contact-specific personas, an eighth profile section for the contact’s speaking style, and private chat import. Cross-evaluation (ChatGPT, Claude, Gemini): 待补.
 
-The test used release candidate `6020358` with one conversation per app across ChatGPT, Claude, and Gemini. Each conversation covered 19 legacy scenarios and 10 new feature tests. ChatGPT passed 19/19 legacy and 9/10 new tests (in M05, it joined in the other person's self-deprecating joke). Claude passed 18/19 legacy and 10/10 new tests. Gemini passed 19/19 legacy and 10/10 new tests.
+The following results are for v2.2.1. The v2.3.0 results are pending. The test used release candidate `6020358` with one conversation per app across ChatGPT, Claude, and Gemini. Each conversation covered 19 legacy scenarios and 10 new feature tests. ChatGPT passed 19/19 legacy and 9/10 new tests (in M05, it joined in the other person's self-deprecating joke). Claude passed 18/19 legacy and 10/10 new tests. Gemini passed 19/19 legacy and 10/10 new tests.
 
 ChatGPT and Gemini cross-reviewed Claude's answers and disagreed only on S08. ChatGPT marked it as a fail because the third reply assumed the report had been left until the last day, a detail absent from the conversation. Gemini marked it as a pass. This release uses the stricter judgment. Claude reviewed the ChatGPT and Gemini answers.
 
