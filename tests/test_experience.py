@@ -383,7 +383,7 @@ class Experience(unittest.TestCase):
         for n, (body, format, timed) in enumerate(cases):
             with self.subTest(format=format, timed=timed):
                 sender = 'qq:10001' if n == 1 else '小林'
-                request = dict(identifier=f'FORMAT_{n}', format=format, self_speaker=sender, utc_offset='+00:00')
+                request = dict(identifier=f'FORMAT_{n}', format=format, self_speaker=sender, utc_offset='+00:00', nickname_confirmed=True)
                 content = f'聊天记录\n====\n{body}'
                 if n in (0, 1):
                     path = self.root / f'synthetic.{format}'
@@ -421,6 +421,109 @@ class Experience(unittest.TestCase):
                                               utc_offset='+00:00'))
         row = self.store.db.execute('SELECT content FROM sources WHERE id=?', (out['source_ids'][0],)).fetchone()
         self.assertEqual(json.loads(row[0])['bubbles'][0]['timestamp'], '2026-12-01T09:05:00+00:00')
+
+    def test_import_untimed_third_label_preserves_body_or_asks(self):
+        request = dict(identifier='PERSON_A', self_speaker='我',
+                       content='我：确认地点\n地点: 人民广场\n对方：好的')
+        preview, applied = self.import_with_preview(request)
+        self.assertEqual(preview['body_labels'], ['地点'])
+        row = self.store.db.execute('SELECT content FROM sources WHERE id=?', (applied['source_ids'][0],)).fetchone()
+        self.assertEqual(json.loads(row[0])['bubbles'][0]['text'], '确认地点\n地点: 人民广场')
+        request['content'] = '我：确认地点\n地点：公园\n地点：广场\n地点：车站\n对方：好的'
+        before = self.store.path.read_bytes()
+        prompt = self.checked_cli('import', request)
+        self.assertTrue(prompt['needs_speaker_confirmation'])
+        self.assertEqual({s['name']: s['count'] for s in prompt['participants']}, {'我': 1, '地点': 3, '对方': 1})
+        self.assertEqual(self.store.path.read_bytes(), before)
+        _, applied = self.import_with_preview(dict(request, speaker_roles={'地点': '正文'}))
+        self.assertEqual(len(applied['source_ids']), 1)
+
+    def test_import_timed_group_confirmation_is_read_only(self):
+        request = dict(identifier='PERSON_A', format='csv', self_speaker='我',
+                       content='\n'.join(f'2026-12-10 09:0{i},{name},合成记录{i}'
+                                         for i, name in enumerate(('我', '甲', '第三'))))
+        before = self.store.path.read_bytes()
+        prompt = self.checked_cli('import', request)
+        self.assertTrue(prompt['needs_speaker_confirmation'])
+        self.assertTrue(all(s['example'] for s in prompt['participants']))
+        for invalid in (dict(request, group_chat=True),
+                        dict(request, content=request['content']+'\n2026-12-10 09:09,第四,多一个人')):
+            code, result = self.cli('import', invalid, data=True)
+            self.assertEqual(code, 1, result)
+            self.assertIn('群聊', result['message'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_import_same_person_rename_and_collision_confirmation(self):
+        self.memory.person('CONTACT_1', ['小林'])
+        self.memory.person('CONTACT_2', ['别名已用'])
+        request = dict(identifier='CONTACT_1', self_speaker='我', content='我：先出发\n林林：现在见')
+        before = self.store.path.read_bytes()
+        prompt = self.checked_cli('import', request)
+        self.assertTrue(prompt['needs_nickname_confirmation'])
+        self.assertIn('还是', prompt['question'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+        _, result = self.import_with_preview(dict(request, nickname_confirmed=True))
+        self.assertEqual(len(result['source_ids']), 1)
+        self.assertEqual(self.memory.profile('CONTACT_1')['aliases'], ['小林', '林林'])
+
+        timed = dict(request, format='csv', content='2026-12-10 09:00,我,合成第一句\n'
+                    '2026-12-10 09:01,小林,较早的昵称\n2026-12-10 09:02,林林,现在的昵称')
+        before = self.store.path.read_bytes()
+        self.assertTrue(self.checked_cli('import', timed)['needs_speaker_confirmation'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+        _, result = self.import_with_preview(dict(timed, nickname_confirmed=True, speaker_roles={'林林': '对方'}))
+        row = self.store.db.execute('SELECT content FROM sources WHERE id=?', (result['source_ids'][0],)).fetchone()
+        self.assertEqual([m['speaker'] for m in json.loads(row[0])['bubbles']], ['我', '对方', '对方'])
+
+        collision = dict(request, content='我：先出发\n别名已用：还在等')
+        before = self.store.path.read_bytes()
+        prompt = self.checked_cli('import', collision)
+        self.assertTrue(prompt['needs_nickname_confirmation'])
+        self.assertEqual(prompt['conflicts'], ['别名已用'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_import_generic_and_shared_nicknames_keep_contacts_separate(self):
+        for identifier in ('PERSON_A', 'PERSON_B'):
+            preview, _ = self.import_with_preview(dict(identifier=identifier, self_speaker='我',
+                                                       content=f'我：合成消息{identifier}\n对方：虚构回复'))
+            self.assertFalse(preview.get('needs_nickname_confirmation', False))
+        self.assertEqual(self.memory.resolve('我')['matches'], [])
+        self.assertEqual(self.memory.resolve('对方')['matches'], [])
+        for identifier in ('CONTACT_1', 'CONTACT_2'):
+            request = dict(identifier=identifier, self_speaker='我',
+                           content=f'我：分别发的消息{identifier}\n小林：回复给{identifier}')
+            if identifier == 'CONTACT_2':
+                before = self.store.path.read_bytes()
+                self.assertTrue(self.checked_cli('import', request)['needs_nickname_confirmation'])
+                self.assertEqual(self.store.path.read_bytes(), before)
+            _, result = self.import_with_preview(dict(request, nickname_confirmed=True))
+            row = self.store.db.execute('SELECT person_id,content FROM sources WHERE id=?',
+                                        (result['source_ids'][0],)).fetchone()
+            self.assertEqual(row['person_id'], identifier)
+            self.assertIn(f'回复给{identifier}', row['content'])
+        self.assertEqual(self.memory.resolve('小林')['matches'], ['CONTACT_1', 'CONTACT_2'])
+
+    def test_import_qq_account_rename_and_chatlab_nickname_picker(self):
+        request = dict(identifier='CONTACT_1', self_speaker='小夏', content=(
+            '2026-12-1 9:05 小夏(10001)\n本人一条\n2026-12-1 9:06 小林(10002)\n对方先发\n'
+            '2026-12-1 9:07 林林(10002)\n对方改名再发'))
+        _, result = self.import_with_preview(request)
+        self.assertEqual(len(result['source_ids']), 1)
+        self.assertEqual(set(self.memory.profile('CONTACT_1')['aliases']), {'小林', '林林'})
+        self.assertEqual(self.memory.profile('SELF')['aliases'], ['小夏'])
+
+        messages = [dict(sender=sender, accountName=name, timestamp=1797000000 + n, type=0,
+                         content=f'虚构测试内容{n}')
+                    for n, (sender, name) in enumerate((('internal-self', '小夏'), ('internal-peer', '小周')))]
+        doc = dict(chatlab={'version': '0.0.2'}, messages=messages, meta={'name': '合成', 'type': 'private'})
+        pending = self.checked_cli('import', dict(identifier='CONTACT_2', content=json.dumps(doc), format='json'))
+        # SELF's confirmed nickname resolves which side is the user; another account with no match must ask.
+        self.assertIn('preview', pending)
+        doc['messages'][0]['accountName'] = '另一个名字'
+        pending = self.checked_cli('import', dict(identifier='CONTACT_2', content=json.dumps(doc), format='json'))
+        self.assertTrue(pending['needs_self_speaker'])
+        self.assertNotIn('internal-', json.dumps(pending))
+        self.assertEqual(set(pending['speakers']), {'另一个名字', '小周'})
 
     def test_import_chatlab_bounds_dedup_and_xlsx(self):
         base = 1760000000

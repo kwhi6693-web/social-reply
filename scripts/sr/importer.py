@@ -85,13 +85,16 @@ def _text_rows(raw, warnings):
             blocks[-1][3].append(line)
     if skipped:
         warnings.add(f'开头已略过 {skipped} 行非聊天内容')
-    rows = []
+    rows, literals = [], {}
+    original = raw.splitlines()
     for i, (line_no, speaker, stamp, lines) in enumerate(blocks, 1):
         body = '\n'.join(lines)
         if not body.strip():
             raise _file_error(line_no, '在说话人后补上消息正文')
         rows.append((i, speaker, stamp, body))
-    return rows, labels
+        end = blocks[i][0] - 1 if i < len(blocks) else len(original)
+        literals[i] = '\n'.join(original[line_no - 1:end])
+    return rows, labels, literals
 
 
 def _csv_rows(raw):
@@ -150,7 +153,7 @@ def _sessions(raw, format, warnings, fields):
         data = json.loads(raw)
         sessions = data if isinstance(data, list) else [data]
         if not (sessions and all(isinstance(item, dict) and 'chatlab' in item for item in sessions)):
-            return [(1, '私聊', None, _custom_rows(data, fields), {})]
+            return [(1, '私聊', None, _custom_rows(data, fields), {}, {}, False)]
     elif format == 'jsonl':
         sessions = []
         for line_no, line in enumerate(raw.splitlines(), 1):
@@ -170,17 +173,14 @@ def _sessions(raw, format, warnings, fields):
             else:
                 warnings.add('unknown ChatLab row type skipped')
     else:
-        labels = {}
+        labels, literals = {}, {}
         if format == 'csv':
             rows = _csv_rows(raw)
         elif format in {'text', 'txt', 'md', 'screenshot'}:
-            rows, labels = _text_rows(raw, warnings)
+            rows, labels, literals = _text_rows(raw, warnings)
         else:
             raise Error('unsupported format; save xlsx as three-column CSV')
-        if len({row[1] for row in rows}) > 2:
-            warnings.add('group conversations skipped')
-            return []
-        return [(1, '私聊', None, rows, labels)]
+        return [(1, '私聊', None, rows, labels, literals, False)]
 
     private = []
     for i, session in enumerate(sessions, 1):
@@ -210,8 +210,160 @@ def _sessions(raw, format, warnings, fields):
                 labels.setdefault(speaker, set()).add(name.strip())
             rows.append((number, speaker, _timestamp(message['timestamp']),
                          value if isinstance(value, str) else None))
-        private.append((i, text(meta['name'], 120), meta.get('ownerId'), rows, labels))
+        private.append((i, text(meta['name'], 120), meta.get('ownerId'), rows, labels, {}, True))
     return private
+
+
+GENERIC_SELF = {'我', '本人', '自己', 'self', 'me'}
+GENERIC_OTHER = {'对方', '他', '她', '它', 'other'}
+
+
+def _aliases(db, person):
+    row = db.execute('SELECT aliases FROM people WHERE id=?', (person,)).fetchone()
+    return json.loads(row[0]) if row is not None else []
+
+
+def _speakers(rows, labels, stable):
+    participants = {}
+    for _, speaker, _, words in rows:
+        if speaker not in participants:
+            number = len(participants) + 1
+            names = sorted(labels.get(speaker, ())) if stable or speaker.startswith('qq:') else [speaker]
+            participants[speaker] = dict(name=' / '.join(names) or f'发言方 {number}',
+                                         names=names, choice=number, count=0, example='')
+        entry = participants[speaker]
+        entry['count'] += 1
+        if not entry['example'] and words:
+            entry['example'] = words.splitlines()[0][:100]
+    return participants
+
+
+def _speaker_key(value, participants):
+    if value in participants:
+        return value
+    matches = [key for key, entry in participants.items()
+               if value in entry['names'] or value == str(entry['choice'])]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _identity_prompt(participants, field, question):
+    return dict(applied=False, **{field: True}, question=question,
+                participants=list(participants.values()), speakers=[p['name'] for p in participants.values()])
+
+
+def _speaker_roles(db, identifier, participants, *, owner, selection, assignments, stable, timed):
+    if (stable or timed) and len(participants) > (2 if stable else 3):
+        raise Error('群聊这个没法处理，这里只支持一对一私聊')
+    if timed and len(participants) == 3 and not assignments:
+        return None, _identity_prompt(participants, 'needs_speaker_confirmation',
+                                      '本人或对方改过昵称，还是这是群聊？')
+    roles = {}
+    for value, role in assignments.items():
+        key = _speaker_key(value, participants)
+        if key is None or key in roles:
+            raise Error('请用预览中可明确区分的发言方对应昵称或正文')
+        roles[key] = role
+    self_key = _speaker_key(selection, participants) if selection is not None else (
+        owner if isinstance(owner, str) and owner in participants else None)
+    if selection is not None and self_key is None:
+        return None, _identity_prompt(participants, 'needs_self_speaker', '哪一方是你？')
+    if self_key:
+        if roles.get(self_key, '我') != '我':
+            raise Error('所选本人和说话人归属不一致')
+        roles[self_key] = '我'
+
+    my_aliases, other_aliases = set(_aliases(db, 'SELF')), set(_aliases(db, identifier))
+    known = {'我': [], '对方': []}
+    for key, entry in participants.items():
+        if key in roles:
+            continue
+        names = set(entry['names'])
+        mine, other = names & my_aliases, names & other_aliases
+        if not stable:
+            generic = {n.casefold() for n in names}
+            mine = mine or generic & GENERIC_SELF
+            other = other or generic & GENERIC_OTHER
+        if bool(mine) != bool(other):
+            known['我' if mine else '对方'].append(key)
+    for role, keys in known.items():
+        if len(keys) == 1 and (role not in roles.values() or assignments):
+            roles[keys[0]] = role
+
+    remaining = [key for key in participants if key not in roles]
+    sides = {'我', '对方'}.intersection(roles.values())
+    if len(remaining) == 1 and len(sides) == 1 and len(participants) <= 2:
+        roles[remaining.pop()] = next(iter({'我', '对方'} - sides))
+    if not timed and not stable and sides == {'我', '对方'} and not assignments:
+        for key in remaining[:]:
+            if participants[key]['count'] <= 2:
+                roles[key] = '正文'
+                remaining.remove(key)
+    if remaining and (len(participants) > 2 or assignments):
+        return None, _identity_prompt(participants, 'needs_speaker_confirmation',
+                                      '请确认哪些名字属于本人或对方，哪些是正文，还是这是群聊。')
+    if remaining or '我' not in roles.values():
+        return None, _identity_prompt(participants, 'needs_self_speaker', '哪一方是你？')
+    return roles, None
+
+
+def _role_rows(rows, roles, literals, participants):
+    selected, body_names = [], set()
+    for index, speaker, stamp, words in rows:
+        role = roles[speaker]
+        if role != '正文':
+            selected.append((index, role, stamp, words))
+            continue
+        if not selected or selected[-1][3] is None:
+            raise Error('正文标签前没有可以接续的文字消息，请确认标签归属或补上前一条消息')
+        prev_index, prev_role, prev_stamp, previous = selected[-1]
+        literal = literals.get(index, f"{participants[speaker]['name']}：{words or ''}")
+        selected[-1] = (prev_index, prev_role, prev_stamp, previous + '\n' + literal)
+        body_names.update(participants[speaker]['names'])
+    return selected, sorted(body_names)
+
+
+def _nickname_candidates(identifier, participants, roles):
+    candidates = {'SELF': [], identifier: []}
+    for key, entry in participants.items():
+        if roles[key] == '正文':
+            continue
+        person = 'SELF' if roles[key] == '我' else identifier
+        for name in entry['names']:
+            if (len(name) <= 80 and len(name.splitlines()) == 1
+                    and name.casefold() not in GENERIC_SELF | GENERIC_OTHER and name not in candidates[person]):
+                candidates[person].append(name)
+    return candidates
+
+
+def _nickname_review(db, candidates):
+    changes, conflicts = {}, []
+    for person, names in candidates.items():
+        current = _aliases(db, person)
+        fresh = [name for name in names if name not in current]
+        if not fresh:
+            continue
+        for name in fresh:
+            if (any(name in candidates[other] for other in candidates if other != person)
+                    or db.execute('SELECT 1 FROM aliases WHERE alias=? AND person_id<>?', (name, person)).fetchone()):
+                conflicts.append(name)
+        if current:
+            changes[person] = fresh
+    return changes, sorted(set(conflicts))
+
+
+def _append_nicknames(store, db, candidates):
+    for person, names in candidates.items():
+        if not names or db.execute('SELECT 1 FROM tombstones WHERE id=?', (person,)).fetchone():
+            continue
+        old = _aliases(db, person)
+        combined = list(dict.fromkeys([*old, *names]))[:16]
+        if combined == old:
+            continue
+        db.execute("INSERT OR IGNORE INTO people VALUES(?, '[]')", (person,))
+        db.execute('UPDATE people SET aliases=? WHERE id=?', (canonical(combined), person))
+        db.executemany('INSERT INTO aliases VALUES(?,?)', [(name, person) for name in combined[len(old):]])
+        if person == 'SELF':
+            store.advance_revision('person:SELF')
 
 
 def _offset(value):
@@ -336,7 +488,8 @@ def _learn(memory, db, identifier, source, group, bubbles):
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
                 self_speaker=None, apply=False, preview=None, attachments=None, claims=None,
-                display_name=None, utc_offset=None, fields=None):
+                display_name=None, utc_offset=None, fields=None, speaker_roles=None,
+                group_chat=False, nickname_confirmed=False):
     identifier = person_id(identifier)
     if display_name is not None:
         display_name = text(display_name, 80)
@@ -344,6 +497,14 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             raise Error('display_name must be one line')
     if identifier == 'SELF' or type(apply) is not bool or (content is None) == (path is None):
         raise Error('choose a private contact and exactly one input')
+    if (type(group_chat) is not bool or type(nickname_confirmed) is not bool
+            or (self_speaker is not None and not isinstance(self_speaker, str))
+            or (speaker_roles is not None and (not isinstance(speaker_roles, dict)
+                or any(not isinstance(role, str) or role not in {'我', '对方', '正文'}
+                       for role in speaker_roles.values())))):
+        raise Error('请用 speaker_roles 明确标记「我」「对方」或「正文」，并提供布尔确认值')
+    if group_chat:
+        raise Error('群聊这个没法处理，这里只支持一对一私聊')
     if path is not None:
         path = private_path(path)
         format = format or path.suffix.lstrip('.').lower()
@@ -369,20 +530,33 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
     except (ValueError, KeyError, TypeError, AttributeError, csv.Error):
         raise Error('无法识别导入格式，请检查文件或对应字段') from None
     if not options or (session is None and len(options) > 1):
-        return dict(applied=False, sessions=[{'number': n, 'name': label} for n, label, _, _, _ in options],
+        return dict(applied=False, sessions=[{'number': n, 'name': label} for n, label, *_ in options],
                     warnings=sorted(warnings))
     picked = next((s for s in options if session in (None, s[0])), None)
     if picked is None:
         raise Error('choose a listed private session')
-    number, _, owner, rows, _ = picked
-    speakers = sorted({row[1] for row in rows})
-    if len(speakers) > 2:
-        raise Error('private conversation requires at most two speakers')
-    owner = self_speaker if self_speaker is not None else owner
-    if not isinstance(owner, str) or owner not in speakers:
+    number, _, owner, rows, labels, literals, stable = picked
+    participants = _speakers(rows, labels, stable)
+    if not participants:
+        raise Error('没有可导入的消息，请检查选中的会话')
+    timed = format in {'csv', 'json', 'jsonl'} or any(row[2] is not None for row in rows)
+    roles, pending = _speaker_roles(store.db, identifier, participants, owner=owner,
+                                    selection=self_speaker, assignments=speaker_roles or {},
+                                    stable=stable, timed=timed)
+    if pending:
         if apply:
-            raise Error('confirm which speaker is you before importing')
-        return dict(applied=False, needs_self_speaker=True, speakers=speakers, warnings=sorted(warnings))
+            raise Error(pending['question'])
+        return dict(pending, warnings=sorted(warnings))
+    candidates = _nickname_candidates(identifier, participants, roles)
+    changes, conflicts = _nickname_review(store.db, candidates)
+    if (changes or conflicts) and not nickname_confirmed:
+        old = _aliases(store.db, identifier)
+        label = old[0] if old else (display_name or identifier)
+        pending = _identity_prompt(participants, 'needs_nickname_confirmation', f'这还是 {label} 吗？')
+        return dict(pending, new_nicknames=changes, conflicts=conflicts, warnings=sorted(warnings))
+    rows, body_labels = _role_rows(rows, roles, literals, participants)
+    if body_labels:
+        warnings.add('以下标签保留为正文：' + '、'.join(body_labels))
     zone = _offset(utc_offset)
     local_times = {i: _local_stamp(stamp, zone) for i, _, stamp, _ in rows if stamp is not None}
     selected = _bounded(rows, local_times)
@@ -394,9 +568,9 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             for k, v in attachments.items()) or not isinstance(claims, dict)
             or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
         raise Error('attachments map message numbers to paths and claims map days to operations')
-    selection_digest = sha(canonical([str(store.root), identifier, format, number, owner, content, attachments, claims, fields]))
+    selection_digest = sha(canonical([str(store.root), identifier, format, number, content, fields, roles]))
     preview_fingerprint = sha(canonical([
-        selection_digest, display_name, utc_offset,
+        selection_digest, display_name, utc_offset, attachments, claims, nickname_confirmed,
         [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
     ]))
     files, skipped = _files(store.root, attachments, {str(i) for i, _, _, _ in selected})
@@ -413,6 +587,7 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                    '风格：按代码判定筛选用户原话。',
                    '对的话回『确认』就存；不对直接说改哪；不存就回『取消』。']
         return dict(applied=False, messages=len(selected), summary=summary, warnings=sorted(warnings),
+                    body_labels=body_labels,
                     skipped_attachments=skipped, preview=dict(learning=current,
                     token=sha(canonical([preview_fingerprint, current]))))
     if (not isinstance(preview, dict) or type(preview.get('learning')) is not bool
@@ -432,7 +607,10 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
         with store.write('person:' + identifier) as db:
             if db.execute('SELECT 1 FROM tombstones WHERE id=?', (identifier,)).fetchone():
                 raise Error('explicitly recreate a deleted contact before import')
+            if not nickname_confirmed and any(_nickname_review(db, candidates)):
+                raise Error('预览后昵称发生变化，请重新核对人物')
             db.execute("INSERT OR IGNORE INTO people VALUES(?, '[]')", (identifier,))
+            _append_nicknames(store, db, candidates)
             learning = preview['learning'] and memory.style_switches()['style_learning']
             prior = {}
             for row in db.execute("SELECT id,content FROM sources WHERE person_id=? "
@@ -442,8 +620,7 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             for day, messages in groups.items():
                 group = f'import:undated:{selection_digest}' if day == 'undated' else 'import:' + day
                 keys, bubbles, indexes = [], [], []
-                for i, speaker, stamp, words in messages:
-                    role = '我' if speaker == owner else '对方'
+                for i, role, stamp, words in messages:
                     date = local_times[i].astimezone(timezone.utc).isoformat() if stamp else None
                     key = sha(canonical(['dated-v2', role, _source_stamp(stamp), words]
                                         if stamp else [selection_digest, i, role, words]))
