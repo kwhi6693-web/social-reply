@@ -525,6 +525,60 @@ class Experience(unittest.TestCase):
         self.assertNotIn('internal-', json.dumps(pending))
         self.assertEqual(set(pending['speakers']), {'另一个名字', '小周'})
 
+    def test_import_immediately_uses_style_and_acks_first_notice(self):
+        old_words = '2026-07-01 10:00,我,九十天外的合成文字'
+        rows = [old_words] + [f'2026-12-{day} 09:0{i},我,本人虚构的消息 {day}-{i}'
+                              for day in range(9, 12) for i in range(3)]
+        request = dict(identifier='PERSON_A', format='csv', self_speaker='我', utc_offset='+08:00',
+                       content='\n'.join(rows), include_messages=True,
+                       style_ops=[{'content': '[风格:句长] 常用短句描述安排'}])
+        before = self.store.path.read_bytes()
+        preview = self.checked_cli('import', request)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(len(preview['preview_messages']), 9)
+        self.assertNotIn(old_words, json.dumps(preview['preview_messages'], ensure_ascii=False))
+        self.assertIn('风格：常用短句描述安排', preview['summary'])
+        self.assertEqual([p['day'] for p in preview['preview_messages']], ['2026-12-09'] * 3 +
+                         ['2026-12-10'] * 3 + ['2026-12-11'] * 3)
+        applied = self.checked_cli('import', dict(request, apply=True, preview=preview['preview']))
+        self.assertEqual(applied['samples'], 9)
+        self.assertTrue(applied['show_notice'])
+        style = self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']
+        self.assertEqual(style['samples'], {'chats': 3, 'messages': 9})
+        self.assertEqual(style['global']['length'], '常用短句描述安排')
+        self.assertTrue(self.checked_cli('style-notice-ack', {})['notice_shown'])
+        repeated, retried = self.import_with_preview(request)
+        self.assertEqual(repeated['preview_messages'], [])
+        self.assertEqual(retried['samples'], 0)
+        self.assertFalse(retried['show_notice'])
+        self.assertEqual(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['samples'],
+                         {'chats': 3, 'messages': 9})
+
+        small = dict(request, content='2026-12-12 09:05,我,只添一条本人原话', style_ops=[
+            {'content': '[风格:句长] 全部改用长句'}])
+        preview, applied = self.import_with_preview(small)
+        self.assertIn('样本不够，风格描述这次不更新', preview['summary'])
+        self.assertEqual(applied['samples'], 1)
+        self.assertFalse(applied['show_notice'])
+        self.assertEqual(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['global']['length'],
+                         '常用短句描述安排')
+
+    def test_import_learning_off_keeps_profile_without_style_or_notice(self):
+        self.store.configure('global', {'style_learning': False}, self.store.revision('config:global'))
+        claim = dict(content='[偏好] 合成记录中对方提到散步', evidence_type='fact', confidence='medium',
+                     reason='preference')
+        request = dict(identifier='PERSON_A', self_speaker='我', content='我：先做合成测试\n对方：我喜欢散步',
+                       style_ops=[{'content': '[风格:句长] 合成的短句'}], claims={'undated': [claim]})
+        preview, applied = self.import_with_preview(request)
+        self.assertIn('风格：暂无', preview['summary'])
+        self.assertEqual(applied['samples'], 0)
+        self.assertFalse(applied['show_notice'])
+        self.assertEqual(self.memory.profile('PERSON_A')['claims'][0]['content'], claim['content'])
+        style = self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']
+        self.assertEqual(style['global'], {})
+        self.assertFalse(style['notice_pending'])
+        self.assertIn('先做合成测试', self.memory._off_words(self.store.db, 'PERSON_A'))
+
     def test_import_chatlab_bounds_dedup_and_xlsx(self):
         base = 1760000000
         messages = [{'sender': 'self' if n % 2 else 'other', 'timestamp': base + n * 8640,

@@ -11,8 +11,8 @@ import uuid
 
 from .feedback import Match
 from .integrity import Error, canonical, person_id, private_path, sha, text
-from .memory import Memory
-from .voice import classify_messages, normalized_words, user_runs
+from .memory import MAX_SOURCE_REFS, Memory, claim_label
+from .voice import PENDING_NOTICE, classify_messages, normalized_words, sample_stats, style_ready, user_runs
 
 
 MAX_FILE = 256 * 1024**2
@@ -293,7 +293,7 @@ def _speaker_roles(db, identifier, participants, *, owner, selection, assignment
     sides = {'我', '对方'}.intersection(roles.values())
     if len(remaining) == 1 and len(sides) == 1 and len(participants) <= 2:
         roles[remaining.pop()] = next(iter({'我', '对方'} - sides))
-    if not timed and not stable and sides == {'我', '对方'} and not assignments:
+    if not timed and not stable and sides == {'我', '对方'}:
         for key in remaining[:]:
             if participants[key]['count'] <= 2:
                 roles[key] = '正文'
@@ -452,12 +452,48 @@ def _copy(root, source, path, size, written):
     return destination.name
 
 
-def _learn(memory, db, identifier, source, group, bubbles):
+def _prior_imports(db, identifier):
+    prior = {}
+    for row in db.execute("SELECT id,content FROM sources WHERE person_id=? "
+                          "AND kind='chat' AND digest LIKE 'bubbles:import:%'", (identifier,)):
+        prior.update(dict.fromkeys(json.loads(row['content']).get('import_keys', []), row['id']))
+    return prior
+
+
+def _import_day(local):
+    return (local.replace(tzinfo=None) - timedelta(hours=4)).date().isoformat() if local else 'undated'
+
+
+def _import_plans(selected, local_times, files, selection_digest):
+    plans = {}
+    for i, role, stamp, words in selected:
+        local = local_times.get(i)
+        day = _import_day(local)
+        group = f'import:undated:{selection_digest}' if day == 'undated' else 'import:' + day
+        date = local.astimezone(timezone.utc).isoformat() if local else None
+        key = sha(canonical(['dated-v2', role, _source_stamp(stamp), words]
+                            if stamp else [selection_digest, i, role, words]))
+        if isinstance(words, str) and words.strip():
+            bubble = dict(speaker=role, text=text(words, 2000000), chat_id=group)
+        elif str(i) in files:
+            bubble = dict(speaker=role, type='sticker', chat_id=group)
+        else:
+            continue
+        if date:
+            bubble['timestamp'] = date
+        plans.setdefault(day, (group, []))[1].append((key, bubble, i))
+    return plans
+
+
+def _sample_words(memory, db, identifier):
+    return {normalized_words(m['text']) for sample in memory._style_samples(db).values()
+            if sample.get('person_id') == identifier for m in sample['messages'] if 'text' in m}
+
+
+def _learnable_messages(memory, db, identifier, group, bubbles, seen):
     deliveries = memory._style_deliveries(db, identifier, group)
     decisions = {run: (Match('own', judged_by='code'), None) for run in user_runs(bubbles)}
     blocked = memory._off_words(db, identifier)
-    seen = {normalized_words(m['text']) for sample in memory._style_samples(db).values()
-            if sample.get('person_id') == identifier for m in sample['messages'] if 'text' in m}
     messages = []
     for i, result in classify_messages(bubbles, range(len(bubbles)), deliveries, decisions):
         bubble = bubbles[i]
@@ -477,19 +513,59 @@ def _learn(memory, db, identifier, source, group, bubbles):
         else:
             continue
         messages.append(item)
-    if messages and not db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
-        db.execute("INSERT OR IGNORE INTO people VALUES('SELF','[]')")
-        sample = dict(chat_source_id=source, person_id=identifier, messages=messages)
-        memory._insert_source(db, 'SELF', 'style-sample', canonical(sample), sha(source), group)
-        memory.s.advance_revision('person:SELF')
-        return len(messages)
-    return 0
+    return messages
+
+
+def _import_style_policy(memory, db, updates, samples):
+    grounded = [sample for sample in samples if any('text' in msg for msg in sample['messages'])]
+    sufficient = style_ready(sample_stats(grounded))
+    active = {claim_label(row['content']) for row in memory._style_claims(db) if row['status'] == 'active'}
+    preserve = set(updates) & active if not sufficient else set()
+    writable = {label: op for label, op in updates.items() if label not in preserve
+                and (label != '风格:句长' or grounded)}
+    return writable, preserve, sufficient
+
+
+def _preview_style(memory, db, identifier, available, updates):
+    if db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone():
+        return {}, set()
+    seen = _sample_words(memory, db, identifier)
+    samples = [dict(person_id=identifier, event_group=group,
+                    messages=_learnable_messages(memory, db, identifier, group, bubbles, seen))
+               for group, bubbles in available]
+    if not any(sample['messages'] for sample in samples):
+        active = {claim_label(row['content']) for row in memory._style_claims(db) if row['status'] == 'active'}
+        return {}, set(updates) & active
+    writable, preserve, _ = _import_style_policy(memory, db, updates, samples)
+    return writable, preserve
+
+
+def _apply_style(memory, db, updates, samples, imported):
+    if not imported or not updates:
+        return
+    writable, _, sufficient = _import_style_policy(memory, db, updates, [samples[i] for i in imported])
+    if not writable:
+        return
+    # Prefer sources with original text so the evidence cap still covers the threshold.
+    refs = sorted(imported, key=lambda i: sum('text' in m for m in samples[i]['messages']), reverse=True)
+    refs = refs[:MAX_SOURCE_REFS]
+    updates = {label: (content, refs[1:]) for label, (content, _) in writable.items()}
+    if memory._write_style_ops(db, updates, refs[0], samples):
+        memory._refresh_style_claims(db, samples)
+        if not sufficient:
+            for row in memory._style_claims(db):
+                if claim_label(row['content']) not in updates or row['status'] != 'active':
+                    continue
+                refs = db.execute('SELECT source_id FROM claim_sources WHERE claim_id=?', (row['id'],))
+                supported = [samples[ref[0]] for ref in refs if ref[0] in samples]
+                if not style_ready(sample_stats(supported)):
+                    db.execute("UPDATE claims SET confidence='low',status='pending' WHERE id=?", (row['id'],))
 
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
                 self_speaker=None, apply=False, preview=None, attachments=None, claims=None,
                 display_name=None, utc_offset=None, fields=None, speaker_roles=None,
-                group_chat=False, nickname_confirmed=False):
+                group_chat=False, nickname_confirmed=False, include_messages=False, style_ops=None):
     identifier = person_id(identifier)
     if display_name is not None:
         display_name = text(display_name, 80)
@@ -503,6 +579,8 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                 or any(not isinstance(role, str) or role not in {'我', '对方', '正文'}
                        for role in speaker_roles.values())))):
         raise Error('请用 speaker_roles 明确标记「我」「对方」或「正文」，并提供布尔确认值')
+    if type(include_messages) is not bool:
+        raise Error('include_messages 必须是布尔值')
     if group_chat:
         raise Error('群聊这个没法处理，这里只支持一对一私聊')
     if path is not None:
@@ -568,41 +646,56 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             for k, v in attachments.items()) or not isinstance(claims, dict)
             or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
         raise Error('attachments map message numbers to paths and claims map days to operations')
+    updates = Memory._style_ops(style_ops)
+    if any(refs for _, refs in updates.values()):
+        raise Error('导入风格描述须由本批实际学到的样本支持，请省略 source_refs')
     selection_digest = sha(canonical([str(store.root), identifier, format, number, content, fields, roles]))
     preview_fingerprint = sha(canonical([
-        selection_digest, display_name, utc_offset, attachments, claims, nickname_confirmed,
+        selection_digest, display_name, utc_offset, attachments, claims, nickname_confirmed, style_ops,
         [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
     ]))
     files, skipped = _files(store.root, attachments, {str(i) for i, _, _, _ in selected})
     memory = Memory(store)
+    plans = _import_plans(selected, local_times, files, selection_digest)
+    selected_days = {_import_day(local_times.get(i)) for i, _, _, _ in selected}
+    if set(claims) - selected_days:
+        raise Error('import claims require a selected day')
     if not apply:
         current = memory.style_switches()['style_learning']
         dates = [local_times[i].date().isoformat() for i, _, _, _ in selected if i in local_times]
         existing = store.db.execute('SELECT aliases FROM people WHERE id=?', (identifier,)).fetchone()
         aliases = json.loads(existing['aliases']) if existing is not None else []
         label = (aliases[0] if aliases else identifier) if existing is not None else (display_name or identifier)
+        prior = _prior_imports(store.db, identifier)
+        available = {day: (group, [(bubble, i) for key, bubble, i in entries if key not in prior])
+                     for day, (group, entries) in plans.items()}
+        writable, preserve = {}, set()
+        if current and updates:
+            writable, preserve = _preview_style(memory, store.db, identifier,
+                [(group, [bubble for bubble, _ in entries]) for group, entries in available.values()], updates)
+        descriptions = '；'.join(content.partition(']')[2].strip() for content, _ in writable.values())
+        claim_limit = 2 if preserve else 3
         summary = [f"对象：{label}（{'已有' if existing is not None else '新建'}）", f"消息：{len(selected)} 条",
                    f"时间：{min(dates)} 至 {max(dates)}" if dates else '时间：未标注',
-                   *[op.get('content', '') for ops in claims.values() for op in ops][:3],
-                   '风格：按代码判定筛选用户原话。',
-                   '对的话回『确认』就存；不对直接说改哪；不存就回『取消』。']
-        return dict(applied=False, messages=len(selected), summary=summary, warnings=sorted(warnings),
-                    body_labels=body_labels,
-                    skipped_attachments=skipped, preview=dict(learning=current,
-                    token=sha(canonical([preview_fingerprint, current]))))
+                   *[op.get('content', '') for ops in claims.values() for op in ops][:claim_limit],
+                   '风格：' + (descriptions or '暂无')]
+        if preserve:
+            summary.append('样本不够，风格描述这次不更新')
+        summary.append('对的话回『确认』就存；不对直接说改哪；不存就回『取消』。')
+        result = dict(applied=False, messages=len(selected), summary=summary, warnings=sorted(warnings),
+                      body_labels=body_labels, skipped_attachments=skipped,
+                      preview=dict(learning=current, token=sha(canonical([preview_fingerprint, current]))))
+        if include_messages:
+            result['preview_messages'] = [dict(bubble, index=i, day=day)
+                                          for day, (_, entries) in available.items() for bubble, i in entries]
+        return result
     if (not isinstance(preview, dict) or type(preview.get('learning')) is not bool
             or preview.get('token') != sha(canonical([preview_fingerprint, preview['learning']]))):
         raise Error('confirm the matching import preview first')
 
-    groups = {}
-    for row in selected:
-        local = local_times.get(row[0])
-        day = (local.replace(tzinfo=None) - timedelta(hours=4)).date().isoformat() if local else 'undated'
-        groups.setdefault(day, []).append(row)
-    if set(claims) - groups.keys():
-        raise Error('import claims require a selected day')
     written, source_ids = [], []
     count = 0
+    show_notice = False
     try:
         with store.write('person:' + identifier) as db:
             if db.execute('SELECT 1 FROM tombstones WHERE id=?', (identifier,)).fetchone():
@@ -611,33 +704,21 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                 raise Error('预览后昵称发生变化，请重新核对人物')
             db.execute("INSERT OR IGNORE INTO people VALUES(?, '[]')", (identifier,))
             _append_nicknames(store, db, candidates)
-            learning = preview['learning'] and memory.style_switches()['style_learning']
-            prior = {}
-            for row in db.execute("SELECT id,content FROM sources WHERE person_id=? "
-                                  "AND kind='chat' AND digest LIKE 'bubbles:import:%'", (identifier,)):
-                prior.update(dict.fromkeys(json.loads(row['content']).get('import_keys', []), row['id']))
-            sources_by_day = {}
-            for day, messages in groups.items():
-                group = f'import:undated:{selection_digest}' if day == 'undated' else 'import:' + day
+            switches = memory.style_switches()
+            learning = preview['learning'] and switches['style_learning']
+            prior = _prior_imports(db, identifier)
+            seen = _sample_words(memory, db, identifier) if learning else set()
+            can_learn = learning and not db.execute("SELECT 1 FROM tombstones WHERE id='SELF'").fetchone()
+            sources_by_day, imported = {}, []
+            for day, (group, entries) in plans.items():
                 keys, bubbles, indexes = [], [], []
-                for i, role, stamp, words in messages:
-                    date = local_times[i].astimezone(timezone.utc).isoformat() if stamp else None
-                    key = sha(canonical(['dated-v2', role, _source_stamp(stamp), words]
-                                        if stamp else [selection_digest, i, role, words]))
+                for key, bubble, i in entries:
                     if key in prior:
                         if not learning:
                             memory._mark_learning_off(db, identifier, prior[key], force=True)
                         continue
-                    if isinstance(words, str) and words.strip():
-                        item = dict(speaker=role, text=text(words, 2000000), chat_id=group)
-                    elif str(i) in files:
-                        item = dict(speaker=role, type='sticker', chat_id=group)
-                    else:
-                        continue
-                    if date:
-                        item['timestamp'] = date
                     keys.append(key)
-                    bubbles.append(item)
+                    bubbles.append(bubble)
                     indexes.append(i)
                 if not keys:
                     continue
@@ -652,9 +733,15 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                         bubble['attachment'] = _copy(store.root, source, *files[str(i)], written)
                 db.execute('UPDATE sources SET content=? WHERE id=?', (canonical(payload), source))
                 sources_by_day[day] = (source, statements)
-                if learning:
-                    count += _learn(memory, db, identifier, source, group, bubbles)
-                else:
+                if can_learn:
+                    messages = _learnable_messages(memory, db, identifier, group, bubbles, seen)
+                    if messages:
+                        db.execute("INSERT OR IGNORE INTO people VALUES('SELF','[]')")
+                        sample = dict(chat_source_id=source, person_id=identifier, messages=messages)
+                        imported.append(memory._insert_source(db, 'SELF', 'style-sample',
+                                                              canonical(sample), sha(source), group))
+                        count += len(messages)
+                if not learning:
                     memory._mark_learning_off(db, identifier, source, force=True)
                 prior.update(dict.fromkeys(keys, source))
             for day, ops in claims.items():
@@ -672,6 +759,13 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                             raise Error('source_refs must be a list')
                         values['source_refs'] = [*refs, *(sources_by_day[d][0] for d in days)]
                     memory._profile_op(db, identifier, source, statements, **values)
+            if imported:
+                if updates:
+                    _apply_style(memory, db, updates, memory._style_samples(db), imported)
+                store.advance_revision('person:SELF')
+                show_notice = switches['style_learning_notice'] and not switches['notice_shown']
+                if show_notice and not switches['notice_pending']:
+                    store.advance_revision(PENDING_NOTICE)
             memory._check_profile_capacity(db, identifier)
     except (OSError, Error, TypeError, ValueError, sqlite3.Error) as exc:
         for file in reversed(written):
@@ -681,6 +775,6 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
         if isinstance(exc, Error):
             raise
         raise Error('could not apply the local import') from None
-    return dict(applied=True, source_ids=source_ids, samples=count,
+    return dict(applied=True, source_ids=source_ids, samples=count, show_notice=show_notice,
                 skipped_attachments=skipped, warnings=sorted(warnings))
 
