@@ -1,5 +1,6 @@
 """Preview and import explicitly selected local private conversations."""
 from codecs import BOM_UTF16_BE, BOM_UTF16_LE
+from collections import Counter
 import csv
 from datetime import datetime, timedelta, timezone
 import io
@@ -26,11 +27,15 @@ TEXT_FORMATS = {'text', 'txt', 'md', 'screenshot'}
 
 DATE_TIME = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?'
 TIME_LABEL = rf'(?:\[(?P<bracket>{DATE_TIME})\]|(?P<stamp>{DATE_TIME}))'
-TIMED_HEADERS = (
-    re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)[：:][ \t]*(?P<body>.*)'),
-    re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)\s*'),
-    re.compile(rf'\s*(?P<speaker>[^：:]+?)\s+{TIME_LABEL}\s*'),
-)
+INLINE_TIMED_HEADER = re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)[：:][ \t]*(?P<body>.*)')
+TIME_THEN_NAME = re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)\s*')
+NAME_THEN_TIME = re.compile(rf'\s*(?P<speaker>[^：:]+?)\s+{TIME_LABEL}\s*')
+TIMED_HEADERS = (INLINE_TIMED_HEADER, TIME_THEN_NAME, NAME_THEN_TIME)
+COLON_NAME = r'(?P<speaker>[^：:\s][^：:]*?[：:]\s*\S.*?)'
+COLON_HEADERS = {
+    TIME_THEN_NAME: re.compile(rf'\s*{TIME_LABEL}\s+{COLON_NAME}\s*'),
+    NAME_THEN_TIME: re.compile(rf'\s*{COLON_NAME}\s+{TIME_LABEL}\s*'),
+}
 UNTIMED_HEADER = re.compile(r'\s*(?P<speaker>[^：:]+)(?:：|:(?!//))[ \t]*(?P<body>.*)')
 PREAMBLE = re.compile(r'(?:[=\-—─]{3,}|(?:QQ|微信)?(?:聊天|消息)记录(?:导出)?'
                       r'(?:\s*(?:（[^）]*）|\([^)]*\)))?|'
@@ -70,23 +75,76 @@ def _text_speaker(value, timed):
     return name, name
 
 
-def _text_rows(raw, warnings):
+def _colon_nickname(match):
+    value = match['speaker'].strip()
+    account = QQ_NUMBER.fullmatch(value) or QQ_EMAIL.fullmatch(value)
+    return account[1].strip() if account else value
+
+
+def _opening_header(lines, index, known_nicknames, self_speaker):
+    line = lines[index]
+    header = next((pattern for pattern in (*TIMED_HEADERS, UNTIMED_HEADER)
+                   if pattern.fullmatch(line)), None)
+    if header is None:
+        raise _file_error(index + 1, '按「名字：内容」或「时间 名字」后换行写正文')
+
+    # A colon can also be the delimiter of an ordinary first message in layouts c and d.
+    alternative = {INLINE_TIMED_HEADER: TIME_THEN_NAME, UNTIMED_HEADER: NAME_THEN_TIME}.get(header)
+    candidate = COLON_HEADERS[alternative].fullmatch(line) if alternative else None
+    if candidate:
+        def known(value):
+            name = value.strip()
+            return (name == self_speaker or name in known_nicknames
+                    or name.casefold() in GENERIC_SELF | GENERIC_OTHER)
+
+        short_name = header.fullmatch(line)['speaker']
+        long_name = _colon_nickname(candidate)
+        if long_name in known_nicknames or not known(short_name):
+            following = lines[index + 1:]
+            matching = [match for later in following if (match := header.fullmatch(later)) and (
+                header is INLINE_TIMED_HEADER or not any(pattern.fullmatch(later) for pattern in TIMED_HEADERS)
+            )]
+            competing = any(alternative.fullmatch(later) for later in following)
+            if not matching or (competing and not any(known(match['speaker']) for match in matching)):
+                raise _file_error(index + 1, '明确首条消息头的格式，当前无法确定冒号是否属于昵称')
+    return header
+
+
+def _trim_blank_lines(body):
+    lines = body.split('\n')
+    first = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
+    end = len(lines) - next((i for i, line in enumerate(reversed(lines)) if line.strip()), len(lines))
+    return '\n'.join(lines[first:end])
+
+
+def _text_rows(raw, warnings, known_nicknames, self_speaker):
     blocks = []
     header = None
     skipped = 0
+    suspects = {}
+    counts = Counter()
     original = raw.splitlines()
     for line_no, line in enumerate(original, 1):
         if header is None:
             if not line.strip() or PREAMBLE.fullmatch(line.strip()):
                 skipped += 1
                 continue
-            header = next((pattern for pattern in (*TIMED_HEADERS, UNTIMED_HEADER)
-                           if pattern.fullmatch(line)), None)
-            if header is None:
-                raise _file_error(line_no, '按「名字：内容」或「时间 名字」后换行写正文')
+            header = _opening_header(original, line_no - 1, known_nicknames, self_speaker)
+            if header in COLON_HEADERS:
+                colon_header = COLON_HEADERS[header]
+                suspects = {n: match for n, later in enumerate(original[line_no:], line_no + 1)
+                            if (match := colon_header.fullmatch(later))}
+                counts.update(_colon_nickname(match) for match in suspects.values())
         elif header is UNTIMED_HEADER and any(pattern.fullmatch(line) for pattern in TIMED_HEADERS):
             raise _file_error(line_no, '整份记录使用同一种消息头，不要在无时间消息中混用带时间消息头')
         match = header.fullmatch(line)
+        if match is None and line_no in suspects:
+            suspect = suspects[line_no]
+            name = _colon_nickname(suspect)
+            if name in known_nicknames or counts[name] >= 2:
+                match = suspect
+            else:
+                warnings.add(f'第 {line_no} 行像消息头，已当正文，请核对')
         if match is None:
             blocks[-1][4].append(line)
             continue
@@ -186,7 +244,7 @@ def _custom_rows(data, fields):
     return rows
 
 
-def _sessions(raw, format, warnings, fields):
+def _sessions(raw, format, warnings, fields, known_nicknames, self_speaker):
     if format == 'json':
         data = json.loads(raw)
         sessions = data if isinstance(data, list) else [data]
@@ -215,7 +273,7 @@ def _sessions(raw, format, warnings, fields):
         if format == 'csv':
             rows = _csv_rows(raw)
         elif format in TEXT_FORMATS:
-            rows, labels, literals = _text_rows(raw, warnings)
+            rows, labels, literals = _text_rows(raw, warnings, known_nicknames, self_speaker)
         else:
             raise Error('unsupported format; save xlsx as three-column CSV')
         return [(1, '私聊', None, rows, labels, literals, False)]
@@ -700,7 +758,8 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
         content = normalized_content
     warnings = set()
     try:
-        options = _sessions(content, format or 'text', warnings, fields)
+        known_nicknames = set(_aliases(store.db, 'SELF') + _aliases(store.db, identifier)) if is_text else set()
+        options = _sessions(content, format or 'text', warnings, fields, known_nicknames, self_speaker)
     except (ValueError, KeyError, TypeError, AttributeError, csv.Error):
         raise Error('无法识别导入格式，请检查文件或对应字段') from None
     if not options or (session is None and len(options) > 1):
@@ -742,6 +801,11 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
         pending = _identity_prompt(participants, 'needs_nickname_confirmation', question)
         return dict(pending, new_nicknames=changes, conflicts=conflicts, warnings=sorted(warnings))
     rows, body_labels = _role_rows(rows, roles, literals, participants)
+    batch_input = normalized_content
+    if is_text:
+        rows = [(i, role, stamp, _trim_blank_lines(words)) for i, role, stamp, words in rows]
+        if not timed:
+            batch_input = rows
     if body_labels:
         warnings.add('以下标签保留为正文：' + '、'.join(body_labels))
     zone = _offset(utc_offset)
@@ -752,7 +816,7 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
     updates = Memory._style_ops(style_ops)
     if any(refs for _, refs in updates.values()):
         raise Error('导入风格描述须由本批实际学到的样本支持，请省略 source_refs')
-    selection_digest = sha(canonical([str(store.root), identifier, format, number, normalized_content, fields, roles]))
+    selection_digest = sha(canonical([str(store.root), identifier, format, number, batch_input, fields, roles]))
     preview_fingerprint = sha(canonical([
         selection_digest, sha(content), display_name, utc_offset, attachments, claims, nickname_confirmed, style_ops,
         [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
