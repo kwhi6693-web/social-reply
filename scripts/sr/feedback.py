@@ -19,6 +19,9 @@ REACTION_CLAIM = re.compile(rf'\[反应\] \[({CARD_ID.pattern})\] ({"|".join(REA
 SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_source_id'}
 PARTICLES = frozenset('呀啊啦吧呢哦嘛哈')
 SEPARATORS = ',。!?、 '
+TAIL_ONLY_MARKS = '～…'
+TAIL_ONLY_RUNS = re.compile(r'[~〜]|(?:\.{3,}|。{3,})+')
+WITHOUT_TAIL_ONLY_MARKS = str.maketrans('', '', TAIL_ONLY_MARKS)
 OUTCOMES = {'verbatim': 'verbatim', 'restyled': 'edited', 'added': 'edited',
             'partial': 'edited', 'own': 'unused'}
 KEYCAP = re.compile(r'[#*0-9]\ufe0f?\u20e3')
@@ -31,11 +34,13 @@ EDGE_PATTERN = f'(?:{KEYCAP.pattern}|{EMOJI.pattern}|[{re.escape(SEPARATORS)}])+
 
 
 def _fold(value):
-    return unicodedata.normalize('NFKC', value).casefold()
+    value = unicodedata.normalize('NFKC', value).casefold()
+    return TAIL_ONLY_RUNS.sub(lambda match: '～' if match[0] in ('~', '〜') else '…', value)
 
 
 def _decoration(char):
-    return char.isspace() or unicodedata.category(char).startswith('P') or bool(EMOJI.fullmatch(char))
+    return (char in TAIL_ONLY_MARKS or char.isspace()
+            or unicodedata.category(char).startswith('P') or bool(EMOJI.fullmatch(char)))
 
 
 def _normalized_reply(reply, *, folded=False):
@@ -134,6 +139,8 @@ def _trailing_edits(original, pieces, messages, last):
         for pos, char in enumerate(piece[start:], start):
             if remaining[char]:
                 remaining[char] -= 1
+            elif char in TAIL_ONLY_MARKS:
+                added.append(char)
             elif index > last:
                 added.append(messages[index][pos] if len(piece) == len(messages[index])
                              else _original_part(char, messages[index]))
@@ -217,7 +224,9 @@ def best_match(versions, sent_reply):
     if last < 0:
         return Match(judged_by='code', nontext=True)
     trailing = last < len(pieces) - 1
-    body = pieces[:last + 1]
+    last_suffix = pieces[last][len(_without_suffix(pieces[last])):]
+    tail_only = any(char in TAIL_ONLY_MARKS for char in last_suffix)
+    body = [piece.translate(WITHOUT_TAIL_ONLY_MARKS) for piece in pieces[:last + 1]]
     if trailing:
         body[-1] = _without_suffix(body[-1])
     # The same cut coordinates apply to every alternative. Keep empty entries
@@ -236,11 +245,12 @@ def best_match(versions, sent_reply):
         for reply_index, reply in enumerate(versions[version - 1]['replies']):
             original = _fold(reply)
             base = _without_suffix(original) if trailing else original
+            base = base.translate(WITHOUT_TAIL_ONLY_MARKS)
             candidate = _at_boundaries(base, cuts)
             normalized = _normalized_reply(candidate, folded=True)
             if not normalized:
                 continue
-            tail = tuple(_trailing_edits(original, pieces, messages, last)) if trailing else ()
+            tail = tuple(_trailing_edits(original, pieces, messages, last)) if trailing or tail_only else ()
             if normalized == sent:
                 if not tail:
                     return Match('verbatim', version, 'code', reply_index=reply_index)

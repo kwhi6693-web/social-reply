@@ -184,6 +184,38 @@ class StorageBinding:
                 Path(temporary).unlink()
             lock.unlink()
 
+ATTACHMENT_DIRECTORY = 'import-attachments'
+RECOVERY_MANIFEST_LIMIT = 32 * 1024**2
+
+
+def snapshot_attachments(db):
+    """Find managed files referenced by the snapshot's chat messages."""
+    paths = set()
+    for source_id, content in db.execute(
+            "SELECT id,content FROM sources WHERE kind='chat' AND digest LIKE 'bubbles:import:%'"):
+        for bubble in json.loads(content)['bubbles']:
+            if 'attachment' not in bubble:
+                continue
+            name = bubble['attachment']
+            if (not re.fullmatch(r'S[0-9a-f]{32}', source_id)
+                    or not isinstance(name, str) or not re.fullmatch(r'[0-9a-f]{32}', name)):
+                raise Error('invalid managed attachment reference')
+            paths.add(f'{ATTACHMENT_DIRECTORY}/{source_id}/{name}')
+    return paths
+
+
+def copy_managed_attachment(source_root, destination_root, relative):
+    source = private_path(source_root / relative)
+    destination = private_path(destination_root / relative)
+    if not source.is_file():
+        raise Error('managed attachment unavailable')
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with source.open('rb') as reader, os.fdopen(
+            os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as writer:
+        shutil.copyfileobj(reader, writer)
+    return {'path': relative, 'sha256': file_sha(destination), 'bytes': destination.stat().st_size}
+
+
 def backup_bundle(store, destination):
     """An unencrypted, self-checking snapshot in a new directory, never the public tree."""
     root = private_path(destination)
@@ -191,19 +223,29 @@ def backup_bundle(store, destination):
     root.mkdir(mode=0o700)  # Exclusive: existing user files are never replaced.
     try:
         snapshot = root / 'snapshot.sqlite3'
-        store.export(snapshot)
-        with contextlib.closing(sqlite3.connect(snapshot.as_uri()+'?mode=ro', uri=True)) as db:
-            validate_schema(db, full=True)
-        manifest = {'format': 1, 'schema': SCHEMA, 'snapshot': snapshot.name, 'created_at': now(),
+        # Reserve writes on a separate connection while exporting and copying.
+        with contextlib.closing(sqlite3.connect(store.path, timeout=2, isolation_level=None)) as lock:
+            lock.execute('BEGIN IMMEDIATE')
+            store.export(snapshot)
+            with contextlib.closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as db:
+                validate_schema(db, full=True)
+                paths = snapshot_attachments(db)
+            attachments = [copy_managed_attachment(store.root, root, path) for path in sorted(paths)]
+        manifest = {'format': 2, 'schema': SCHEMA, 'snapshot': snapshot.name, 'created_at': now(),
+                    'attachments': attachments,
                     'sha256': file_sha(snapshot), 'bytes': snapshot.stat().st_size, 'encrypted': False}
         manifest_path = root / 'recovery.json'
+        encoded = canonical(manifest)
+        if len(encoded.encode('utf-8')) > RECOVERY_MANIFEST_LIMIT:
+            raise Error('recovery manifest exceeds the supported size')
         with manifest_path.open('x', encoding='utf-8') as stream:
-            stream.write(canonical(manifest))
+            stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(manifest_path, 0o600)
         return {'exported': True, 'verified': True, 'sha256': manifest['sha256'], 'bytes': manifest['bytes'],
-                'encrypted': False, 'durability': 'local snapshot only; external persistence requires a verified host receipt'}
+                'encrypted': False, 'attachments': len(attachments),
+                'durability': 'local snapshot only; external persistence requires a verified host receipt'}
     except Exception:
         # Only this newly-created directory is removed; never a pre-existing user directory.
         shutil.rmtree(root)
