@@ -5,7 +5,7 @@
 > 想表達的是真實的你，發出去的話也應該如此。
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.2.1-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.3.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,7 +44,9 @@
 
 ## 🧪 驗收與相容性
 
-目前公開版本為 **v2.2.1**。
+此儲存庫版本為 **v2.3.0**。
+
+本版新增風格學習、全域與單人形象、記錄對方說話習慣的畫像第八欄及私聊匯入。ChatGPT、Claude、Gemini 互評結果均待補。
 
 實測使用候選提交 `6020358`，在 ChatGPT、Claude、Gemini 三個 App 各開一個對話，跑了舊 19 個情境和 10 道新功能題。ChatGPT 舊題 19/19、新題 9/10（M05 順著對方自嘲調侃），Claude 舊題 18/19、新題 10/10，Gemini 舊題 19/19、新題 10/10。
 
@@ -74,7 +76,7 @@ Claude 的答卷由 ChatGPT 與 Gemini 交叉評審，兩者只在 S08 上有分
 
 ## 📦 安裝與資料包區別
 
-從[正式版發佈頁](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.1)下載安裝 ZIP 和匹配的 SHA-256 校驗檔案，核對後使用宿主支援的安裝流程。不要把 GitHub 自動生成的原始碼 ZIP 當作已核驗安裝包。
+從[正式版發佈頁](https://github.com/kwhi6693-web/social-reply/releases/latest)下載安裝 ZIP 和匹配的 SHA-256 校驗檔案，核對後使用宿主支援的安裝流程。不要把 GitHub 自動生成的原始碼 ZIP 當作已核驗安裝包。
 
 面向支援 Agent Skills 開放標準的 agent 設計（標準與支援清單見 [agentskills.io](https://agentskills.io)；清單中的 agent 並非都已逐一實測，已測範圍見上方「驗收與相容性」）。普通回覆只需宿主載入技能；本地資料工具還要求宿主允許執行 Python 3.10+ 並存取你授權的目錄。安裝方式：用 agent 的「安裝 / 上傳技能」功能匯入 ZIP，或把發行包中的 social-reply 資料夾放進它的技能目錄，然後重新載入。宿主AI負責理解與生成；普通文本回覆不要求Python，截圖需要視覺能力。本地持久化工具需要Python 3.10+，僅使用標準庫，以及授權檔案權限。
 
