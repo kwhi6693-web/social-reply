@@ -373,6 +373,55 @@ class Experience(unittest.TestCase):
         self.assertEqual(second['source_ids'], [])
         self.assertEqual(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['samples'], before)
 
+    def test_import_text_layouts_and_header_reporting(self):
+        cases = (
+            ('小林 2026/12/1 9:05\n第一行\n保留后续\n小夏 2026/12/1 9:06\n回复', 'txt', True),
+            ('2026-12-1 9:05 小林(10001)\n第一行\n保留后续\n2026-12-1 9:06 小夏(10002)\n回复', 'md', True),
+            ('[2026-12-1 9:05] 小林：第一行\n保留后续\n2026-12-1 9:06 小夏：回复', 'text', True),
+            ('小林：第一行\n保留后续\n小夏：回复', 'text', False),
+        )
+        for n, (body, format, timed) in enumerate(cases):
+            with self.subTest(format=format, timed=timed):
+                sender = 'qq:10001' if n == 1 else '小林'
+                request = dict(identifier=f'FORMAT_{n}', format=format, self_speaker=sender, utc_offset='+00:00')
+                content = f'聊天记录\n====\n{body}'
+                if n in (0, 1):
+                    path = self.root / f'synthetic.{format}'
+                    path.write_bytes(content.encode('gbk'))
+                    request['path'] = str(path)
+                else:
+                    request['content'] = content
+                preview, result = self.import_with_preview(request)
+                self.assertTrue(any('2 行' in warning for warning in preview['warnings']))
+                row = self.store.db.execute('SELECT content FROM sources WHERE id=?', (result['source_ids'][0],)).fetchone()
+                messages = json.loads(row[0])['bubbles']
+                self.assertEqual([(m['speaker'], m['text']) for m in messages],
+                                 [('我', '第一行\n保留后续'), ('对方', '回复')])
+                self.assertEqual(messages[0].get('timestamp'), '2026-12-01T09:05:00+00:00' if timed else None)
+        request = dict(identifier='PERSON_A', content='聊天记录\n2026-12-40 9:05 小林：正文', self_speaker='小林')
+        code, result = self.cli('import', request, data=True)
+        self.assertEqual(code, 1, result)
+        self.assertIn('第 2 行', result['message'])
+        self.assertIn('请', result['message'])
+
+    def test_import_custom_json_fields_and_gbk_csv(self):
+        fields = dict(messages='payload.rows', time='when', speaker='who', content='body')
+        document = {'payload': {'rows': [{'when': '2026/12/1 9:05', 'who': '我', 'body': '合成记录'}]}}
+        request = dict(identifier='PERSON_A', content=json.dumps(document), format='json',
+                       self_speaker='我', utc_offset='+00:00', fields=fields)
+        _, out = self.import_with_preview(request)
+        self.assertEqual(out['samples'], 1)
+        code, bad = self.cli('import', dict(request, fields=dict(fields, content='不存在')), data=True)
+        self.assertEqual(code, 1, bad)
+        self.assertIn('第 1 条', bad['message'])
+        self.assertIn('字段', bad['message'])
+        path = self.root / 'synthetic.csv'
+        path.write_bytes('时间,说话人,内容\n2026/12/1 9:05,我,另一条合成记录'.encode('gbk'))
+        _, out = self.import_with_preview(dict(identifier='PERSON_B', path=str(path), self_speaker='我',
+                                              utc_offset='+00:00'))
+        row = self.store.db.execute('SELECT content FROM sources WHERE id=?', (out['source_ids'][0],)).fetchone()
+        self.assertEqual(json.loads(row[0])['bubbles'][0]['timestamp'], '2026-12-01T09:05:00+00:00')
+
     def test_import_chatlab_bounds_dedup_and_xlsx(self):
         base = 1760000000
         messages = [{'sender': 'self' if n % 2 else 'other', 'timestamp': base + n * 8640,

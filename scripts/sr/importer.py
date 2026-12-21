@@ -22,28 +22,145 @@ MAX_TEXT = 32 * 1024**2
 CHATLAB_VERSION = '0.0.2'
 
 
+DATE_TIME = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?'
+TIME_LABEL = rf'(?:\[(?P<bracket>{DATE_TIME})\]|(?P<stamp>{DATE_TIME}))'
+TEXT_HEADERS = (
+    (re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)[：:][ \t]*(?P<body>.*)'), True),
+    (re.compile(rf'\s*{TIME_LABEL}\s+(?P<speaker>[^：:]+?)\s*'), True),
+    (re.compile(rf'\s*(?P<speaker>.+?)\s+{TIME_LABEL}\s*'), True),
+    (re.compile(r'\s*(?P<speaker>[^：:]+)[：:][ \t]*(?P<body>.+)'), False),
+)
+PREAMBLE = re.compile(r'(?:[=\-—─]{3,}|(?:QQ|微信)?(?:聊天|消息)记录(?:导出)?|'
+                      r'(?:消息分组|消息对象|聊天对象|会话名称|导出时间)[：:].+)')
+DATE_LIKE = re.compile(r'\d{4}[-/]\d')
+QQ_NAME = re.compile(r'(.+?)\s*[(（]([0-9]+)[)）]')
+
+
 def _timestamp(value):
     if value in (None, ''):
         return None
     try:
         if type(value) in (int, float):
             return datetime.fromtimestamp(value, timezone.utc)
+        if isinstance(value, str) and re.fullmatch(DATE_TIME, value):
+            return datetime(*map(int, re.findall(r'\d+', value)))
         return datetime.fromisoformat(value)
     except (ValueError, TypeError, OverflowError, OSError):
-        raise Error('invalid import timestamp') from None
+        raise Error('时间无效，请使用 YYYY-MM-DD HH:MM[:SS] 或 ISO 时间') from None
 
 
-def _sessions(raw, format, warnings):
+def _file_error(line, advice):
+    return Error(f'第 {line} 行无法读取，请{advice}。')
+
+
+def _text_rows(raw, warnings):
+    blocks = []
+    labels = {}
+    skipped = 0
+    for line_no, line in enumerate(raw.splitlines(), 1):
+        if not blocks and (not line.strip() or PREAMBLE.fullmatch(line.strip())):
+            skipped += 1
+            continue
+        for pattern, timed in TEXT_HEADERS:
+            match = pattern.fullmatch(line)
+            if not match:
+                continue
+            if not timed and DATE_LIKE.search(match['speaker']):
+                raise _file_error(line_no, '修正时间、说话人和正文格式')
+            values = match.groupdict()
+            qq = QQ_NAME.fullmatch(match['speaker'].strip()) if timed else None
+            name = text(qq[1] if qq else match['speaker'].strip(), 120)
+            speaker = f'qq:{qq[2]}' if qq else name
+            try:
+                stamp = _timestamp(values.get('bracket') or values.get('stamp'))
+            except Error:
+                raise _file_error(line_no, '用 YYYY-MM-DD HH:MM[:SS] 修正时间') from None
+            labels.setdefault(speaker, set()).add(name)
+            body = values.get('body')
+            blocks.append((line_no, speaker, stamp, [body] if body else []))
+            break
+        else:
+            if not blocks or DATE_LIKE.match(line.lstrip(' [\t')):
+                raise _file_error(line_no, '按「名字：内容」或「时间 名字」后换行写正文')
+            blocks[-1][3].append(line)
+    if skipped:
+        warnings.add(f'开头已略过 {skipped} 行非聊天内容')
+    rows = []
+    for i, (line_no, speaker, stamp, lines) in enumerate(blocks, 1):
+        body = '\n'.join(lines)
+        if not body.strip():
+            raise _file_error(line_no, '在说话人后补上消息正文')
+        rows.append((i, speaker, stamp, body))
+    return rows, labels
+
+
+def _csv_rows(raw):
+    reader = csv.reader(io.StringIO(raw), strict=True)
+    rows = []
+    line_no = 1
+    try:
+        for entry in reader:
+            if line_no == 1 and entry in (['时间', '说话人', '内容'], ['time', 'speaker', 'content']):
+                line_no = reader.line_num + 1
+                continue
+            if len(entry) != 3:
+                raise _file_error(line_no, '将 CSV 整理成三列「时间、说话人、内容」')
+            stamp, sender, words = entry
+            try:
+                rows.append((len(rows) + 1, text(sender.strip(), 120), _timestamp(stamp.strip()), words))
+            except Error:
+                raise _file_error(line_no, '检查说话人和时间（YYYY-MM-DD HH:MM[:SS]）') from None
+            line_no = reader.line_num + 1
+    except csv.Error:
+        raise _file_error(line_no, '检查 CSV 引号和三列分隔') from None
+    return rows
+
+
+def _json_path(obj, path):
+    for part in path.split('.'):
+        obj = obj[part]
+    return obj
+
+
+def _custom_rows(data, fields):
+    keys = {'messages', 'time', 'speaker', 'content'}
+    if (not isinstance(fields, dict) or set(fields) != keys or
+            any(not isinstance(value, str) or not all(value.split('.')) for value in fields.values())):
+        raise Error('请用 fields 指定 messages、time、speaker、content 四个字段路径')
+    try:
+        records = _json_path(data, fields['messages'])
+    except (KeyError, TypeError):
+        raise Error('找不到消息列表字段，请检查 fields.messages') from None
+    if not isinstance(records, list):
+        raise Error('消息列表字段必须指向数组，请检查 fields.messages')
+    rows = []
+    for i, record in enumerate(records, 1):
+        try:
+            stamp, sender, words = (_json_path(record, fields[key]) for key in ('time', 'speaker', 'content'))
+            if not isinstance(words, str):
+                raise TypeError
+            rows.append((i, text(sender, 120), _timestamp(stamp), words))
+        except (Error, KeyError, TypeError):
+            raise Error(f'第 {i} 条 JSON 消息无法读取，请核对时间、说话人和内容字段') from None
+    return rows
+
+
+def _sessions(raw, format, warnings, fields):
     if format == 'json':
         data = json.loads(raw)
         sessions = data if isinstance(data, list) else [data]
+        if not (sessions and all(isinstance(item, dict) and 'chatlab' in item for item in sessions)):
+            return [(1, '私聊', None, _custom_rows(data, fields), {})]
     elif format == 'jsonl':
         sessions = []
-        for line in raw.splitlines():
+        for line_no, line in enumerate(raw.splitlines(), 1):
             if not line.strip() or line.lstrip().startswith('#'):
                 continue
-            row = json.loads(line)
-            kind = row.pop('_type', None)
+            try:
+                row = json.loads(line)
+                kind = row.pop('_type', None)
+            except (ValueError, AttributeError, TypeError):
+                raise _file_error(line_no, '检查这一行是否是合法的 ChatLab JSON 对象') from None
             if kind == 'header':
                 sessions.append(dict(row, messages=[], members=[]))
             elif sessions and kind in {'member', 'message'}:
@@ -53,35 +170,17 @@ def _sessions(raw, format, warnings):
             else:
                 warnings.add('unknown ChatLab row type skipped')
     else:
-        rows = []
+        labels = {}
         if format == 'csv':
-            entries = list(csv.reader(io.StringIO(raw), strict=True))
-            if entries and entries[0] in (['时间', '说话人', '内容'], ['time', 'speaker', 'content']):
-                entries.pop(0)
-            if any(len(entry) != 3 for entry in entries):
-                raise Error('CSV requires three columns: time, speaker, content')
-            for i, (stamp, sender, words) in enumerate(entries, 1):
-                if re.fullmatch(r'\d{4}/\d{2}/\d{2} \d{2}:\d{2}(?::\d{2})?', stamp):
-                    stamp = stamp.replace('/', '-', 2)
-                rows.append((i, text(sender, 120), _timestamp(stamp), words))
+            rows = _csv_rows(raw)
         elif format in {'text', 'txt', 'md', 'screenshot'}:
-            blocks = []
-            for line in raw.splitlines():
-                match = re.fullmatch(r'\s*([^：:]+)[：:]\s*(.+)', line)
-                if match:
-                    blocks.append((text(match[1], 120), [match[2]]))
-                elif blocks:
-                    blocks[-1][1].append(line)
-                else:
-                    raise Error('label the first transcript line with its speaker')
-            rows = [(i, speaker, None, '\n'.join(lines))
-                    for i, (speaker, lines) in enumerate(blocks, 1)]
+            rows, labels = _text_rows(raw, warnings)
         else:
             raise Error('unsupported format; save xlsx as three-column CSV')
         if len({row[1] for row in rows}) > 2:
             warnings.add('group conversations skipped')
             return []
-        return [(1, '私聊', None, rows)]
+        return [(1, '私聊', None, rows, labels)]
 
     private = []
     for i, session in enumerate(sessions, 1):
@@ -97,6 +196,7 @@ def _sessions(raw, format, warnings):
         if set(session) - {'chatlab', 'meta', 'members', 'messages'}:
             warnings.add('unknown ChatLab fields skipped')
         rows = []
+        labels = {}
         for number, message in enumerate(session['messages'], 1):
             if set(message) - {'sender','accountName','groupNickname','timestamp','type','content',
                                'platformMessageId','replyToMessageId'}:
@@ -104,9 +204,13 @@ def _sessions(raw, format, warnings):
             if message['type'] in (80, 81, 99):
                 continue
             value = message.get('content') if message['type'] == 0 else None
-            rows.append((number, text(message['sender'], 120), _timestamp(message['timestamp']),
+            speaker = text(message['sender'], 120)
+            name = message.get('accountName')
+            if isinstance(name, str) and name.strip():
+                labels.setdefault(speaker, set()).add(name.strip())
+            rows.append((number, speaker, _timestamp(message['timestamp']),
                          value if isinstance(value, str) else None))
-        private.append((i, text(meta['name'], 120), meta.get('ownerId'), rows))
+        private.append((i, text(meta['name'], 120), meta.get('ownerId'), rows, labels))
     return private
 
 
@@ -232,7 +336,7 @@ def _learn(memory, db, identifier, source, group, bubbles):
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
                 self_speaker=None, apply=False, preview=None, attachments=None, claims=None,
-                display_name=None, utc_offset=None):
+                display_name=None, utc_offset=None, fields=None):
     identifier = person_id(identifier)
     if display_name is not None:
         display_name = text(display_name, 80)
@@ -249,21 +353,28 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             raise Error('choose a readable local file within the import size limit')
         try:
             content = path.read_text(encoding='utf-8-sig')
-        except (UnicodeError, OSError):
-            raise Error('could not read local UTF-8 input') from None
+        except UnicodeError:
+            if format not in {'txt', 'md', 'csv'}:
+                raise Error('无法读取文件，请另存为 UTF-8') from None
+            try:
+                content = path.read_text(encoding='gbk')
+            except (UnicodeError, OSError):
+                raise Error('无法读取文件，请另存为 UTF-8 或 GBK') from None
+        except OSError:
+            raise Error('无法读取所选文件，请检查文件是否仍在原位置') from None
     content = text(content, MAX_TEXT)
     warnings = set()
     try:
-        options = _sessions(content, format or 'text', warnings)
+        options = _sessions(content, format or 'text', warnings, fields)
     except (ValueError, KeyError, TypeError, AttributeError, csv.Error):
-        raise Error('invalid local import format') from None
+        raise Error('无法识别导入格式，请检查文件或对应字段') from None
     if not options or (session is None and len(options) > 1):
-        return dict(applied=False, sessions=[{'number': n, 'name': label} for n, label, _, _ in options],
+        return dict(applied=False, sessions=[{'number': n, 'name': label} for n, label, _, _, _ in options],
                     warnings=sorted(warnings))
     picked = next((s for s in options if session in (None, s[0])), None)
     if picked is None:
         raise Error('choose a listed private session')
-    number, _, owner, rows = picked
+    number, _, owner, rows, _ = picked
     speakers = sorted({row[1] for row in rows})
     if len(speakers) > 2:
         raise Error('private conversation requires at most two speakers')
@@ -283,7 +394,7 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             for k, v in attachments.items()) or not isinstance(claims, dict)
             or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
         raise Error('attachments map message numbers to paths and claims map days to operations')
-    selection_digest = sha(canonical([str(store.root), identifier, format, number, owner, content, attachments, claims]))
+    selection_digest = sha(canonical([str(store.root), identifier, format, number, owner, content, attachments, claims, fields]))
     preview_fingerprint = sha(canonical([
         selection_digest, display_name, utc_offset,
         [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
