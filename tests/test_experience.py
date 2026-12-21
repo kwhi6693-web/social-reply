@@ -2,6 +2,7 @@
 
 All data is synthetic; subprocess checks exercise the installed CLI and real SQLite.
 """
+from datetime import datetime
 import json
 import os
 import subprocess
@@ -316,7 +317,7 @@ class Experience(unittest.TestCase):
                 ('2026-03-04T09:05:06+08:00', '2026-03-04T01:05:06+00:00'))):
             with self.subTest(value=value):
                 req = dict(identifier=f'CSV_{index}', format='csv', self_speaker='我',
-                           content=f'时间,说话人,内容\n{value},我,虚构记录')
+                           content=f'时间,说话人,内容\n{value},我,虚构记录', utc_offset='+00:00')
                 code, preview = self.cli('import', req, data=True)
                 self.assertEqual(code, 0, preview)
                 code, result = self.cli('import', dict(req, apply=True, preview=preview['result']['preview']), data=True)
@@ -324,6 +325,53 @@ class Experience(unittest.TestCase):
                 source = result['result']['source_ids'][0]
                 row = self.store.query('SELECT content FROM sources WHERE id=?', (source,))[0]
                 self.assertEqual(json.loads(row['content'])['bubbles'][0]['timestamp'], expected)
+
+    def checked_cli(self, command, request):
+        code, result = self.cli(command, request, data=True)
+        self.assertEqual(code, 0, result)
+        return result['result']
+
+    def import_with_preview(self, request):
+        result = self.checked_cli('import', request)
+        applied = self.checked_cli('import', dict(request, apply=True, preview=result['preview']))
+        return result, applied
+
+    def test_import_local_04_boundary_and_summary(self):
+        cases = (
+            ('07:50', '08:10', ('2026-12-10',), '2026-12-10 至 2026-12-10'),
+            ('23:50', '11 00:20', ('2026-12-10',), '2026-12-10 至 2026-12-11'),
+            ('03:59', '04:00', ('2026-12-09', '2026-12-10'), '2026-12-10 至 2026-12-10'),
+            ('20:00', '11 07:00', ('2026-12-10', '2026-12-11'), '2026-12-10 至 2026-12-11'),
+        )
+        with patch.dict(os.environ, {'TZ': 'UTC'}):
+            for n, (start, end, days, summary) in enumerate(cases):
+                with self.subTest(start=start, end=end):
+                    times = [f'10 {start}', end if ' ' in end else f'10 {end}']
+                    rows = [dict(sender='self', timestamp=datetime.fromisoformat(f'2026-12-{stamp}+08:00').timestamp(),
+                                 type=0, content=f'原创合成消息{n}-{i}') for i, stamp in enumerate(times)]
+                    document = dict(chatlab={'version': '0.0.2'}, messages=rows,
+                                    meta={'name': '合成', 'type': 'private', 'ownerId': 'self'})
+                    request = dict(identifier=f'DATE_{n}', format='json', content=json.dumps(document),
+                                   utc_offset='+08:00')
+                    preview, applied = self.import_with_preview(request)
+                    self.assertIn(f'时间：{summary}', preview['summary'])
+                    groups = [self.store.db.execute('SELECT event_group FROM sources WHERE id=?', (source,)).fetchone()[0]
+                              for source in applied['source_ids']]
+                    self.assertEqual(groups, [f'import:{day}' for day in days])
+                    code, bad = self.cli('import', dict(request, utc_offset='+00:00', apply=True,
+                                                        preview=preview['preview']), data=True)
+                    self.assertNotEqual(code, 0, bad)
+
+    def test_import_changed_offset_keeps_original_message_and_chat_count(self):
+        request = dict(identifier='PERSON_A', format='csv', self_speaker='我', utc_offset='+08:00',
+                       content='2026-12-10 03:59,我,先整理合成记录\n2026-12-10 04:00,我,再填一条虚构记录')
+        _, first = self.import_with_preview(request)
+        self.assertEqual(len(first['source_ids']), 2)
+        before = self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['samples']
+        request['utc_offset'] = '+00:00'
+        _, second = self.import_with_preview(request)
+        self.assertEqual(second['source_ids'], [])
+        self.assertEqual(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['samples'], before)
 
     def test_import_chatlab_bounds_dedup_and_xlsx(self):
         base = 1760000000

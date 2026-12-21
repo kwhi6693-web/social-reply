@@ -28,8 +28,7 @@ def _timestamp(value):
     try:
         if type(value) in (int, float):
             return datetime.fromtimestamp(value, timezone.utc)
-        stamp = datetime.fromisoformat(value)
-        return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        return datetime.fromisoformat(value)
     except (ValueError, TypeError, OverflowError, OSError):
         raise Error('invalid import timestamp') from None
 
@@ -111,17 +110,42 @@ def _sessions(raw, format, warnings):
     return private
 
 
-def _bounded(rows):
-    dated = [row[2] for row in rows if row[2] is not None]
+def _offset(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r'[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
+        raise Error('utc_offset 应为 +08:00 这样的时区偏移')
+    minutes = int(value[1:3]) * 60 + int(value[4:])
+    return timezone(timedelta(minutes=minutes if value[0] == '+' else -minutes))
+
+
+def _local_stamp(stamp, zone):
+    if stamp.tzinfo is None and zone is not None:
+        return stamp.replace(tzinfo=zone)
+    return stamp.astimezone(zone)
+
+
+def _source_stamp(stamp):
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(timezone.utc)
+    return stamp.isoformat()
+
+
+def _bounded(rows, local_times):
+    dated = [stamp.astimezone(timezone.utc) for stamp in local_times.values()]
     oldest = max(dated) - timedelta(days=90) if dated else None
-    ordered = sorted(rows, key=lambda row: (row[2] is not None, row[2], row[0]))
+    def instant(row):
+        stamp = local_times.get(row[0])
+        return stamp.astimezone(timezone.utc) if stamp is not None else None
+
+    ordered = sorted(rows, key=lambda row: (row[2] is not None, instant(row), row[0]))
     selected = []
     seen = set()
     for key, group in groupby(ordered, key=lambda row: row[1:]):
         batch = list(group)
         stamp = key[1]
         if stamp is not None:
-            if stamp >= oldest and key not in seen:
+            if instant(batch[0]) >= oldest and key not in seen:
                 selected.append(batch[0])
                 seen.add(key)
         else:
@@ -208,7 +232,7 @@ def _learn(memory, db, identifier, source, group, bubbles):
 
 def import_chat(store, identifier, *, content=None, path=None, format=None, session=None,
                 self_speaker=None, apply=False, preview=None, attachments=None, claims=None,
-                display_name=None):
+                display_name=None, utc_offset=None):
     identifier = person_id(identifier)
     if display_name is not None:
         display_name = text(display_name, 80)
@@ -248,7 +272,9 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
         if apply:
             raise Error('confirm which speaker is you before importing')
         return dict(applied=False, needs_self_speaker=True, speakers=speakers, warnings=sorted(warnings))
-    selected = _bounded(rows)
+    zone = _offset(utc_offset)
+    local_times = {i: _local_stamp(stamp, zone) for i, _, stamp, _ in rows if stamp is not None}
+    selected = _bounded(rows, local_times)
     if not selected:
         raise Error('no importable messages')
     attachments = {} if attachments is None else attachments
@@ -258,13 +284,15 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
             or any(not isinstance(v, list) or any(not isinstance(o, dict) for o in v) for v in claims.values())):
         raise Error('attachments map message numbers to paths and claims map days to operations')
     selection_digest = sha(canonical([str(store.root), identifier, format, number, owner, content, attachments, claims]))
-    preview_fingerprint = (selection_digest if display_name is None else
-                           sha(canonical([selection_digest, display_name])))
+    preview_fingerprint = sha(canonical([
+        selection_digest, display_name, utc_offset,
+        [local_times[i].isoformat() for i, _, _, _ in selected if i in local_times],
+    ]))
     files, skipped = _files(store.root, attachments, {str(i) for i, _, _, _ in selected})
     memory = Memory(store)
     if not apply:
         current = memory.style_switches()['style_learning']
-        dates = [row[2].date().isoformat() for row in selected if row[2] is not None]
+        dates = [local_times[i].date().isoformat() for i, _, _, _ in selected if i in local_times]
         existing = store.db.execute('SELECT aliases FROM people WHERE id=?', (identifier,)).fetchone()
         aliases = json.loads(existing['aliases']) if existing is not None else []
         label = (aliases[0] if aliases else identifier) if existing is not None else (display_name or identifier)
@@ -282,7 +310,8 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
 
     groups = {}
     for row in selected:
-        day = row[2].date().isoformat() if row[2] is not None else 'undated'
+        local = local_times.get(row[0])
+        day = (local.replace(tzinfo=None) - timedelta(hours=4)).date().isoformat() if local else 'undated'
         groups.setdefault(day, []).append(row)
     if set(claims) - groups.keys():
         raise Error('import claims require a selected day')
@@ -304,8 +333,9 @@ def import_chat(store, identifier, *, content=None, path=None, format=None, sess
                 keys, bubbles, indexes = [], [], []
                 for i, speaker, stamp, words in messages:
                     role = '我' if speaker == owner else '对方'
-                    date = stamp.isoformat() if stamp else None
-                    key = sha(canonical([role, date, words] if date else [selection_digest, i, role, words]))
+                    date = local_times[i].astimezone(timezone.utc).isoformat() if stamp else None
+                    key = sha(canonical(['dated-v2', role, _source_stamp(stamp), words]
+                                        if stamp else [selection_digest, i, role, words]))
                     if key in prior:
                         if not learning:
                             memory._mark_learning_off(db, identifier, prior[key], force=True)
