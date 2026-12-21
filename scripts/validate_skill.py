@@ -9,6 +9,9 @@ from urllib.parse import unquote
 
 # Only these reviewed synthetic PNGs bypass the text scan.
 SYNTHETIC_SCREENSHOTS = {
+    "tests/fixtures/release-v23/N6-A.png": "0ef0692e30895052484bc513e2a4afb75da475500130373f3f034107a40d2746",
+    "tests/fixtures/release-v23/N6-B.png": "31fc59151893de1aea74b23feb9c3fecaef8be89817b6e4afa484e7bf391dee2",
+    "tests/fixtures/release-v23/N7.png": "2a04daa6b94e2ba28fa0f234a894b42f1222eb3805f291fb7b7cc7621c75420c",
     "tests/fixtures/profile-chat/M02.png": "a675d59ed90c9793e9d7398d74e5388e2b5a14ab68aaf01fa5041fe6f778fd05",
     "tests/fixtures/profile-chat/M05.png": "a83f3d376ec712ff96b04892bd03ff96d18deb63fafeeecc3fe18d9f138f2827",
     "tests/fixtures/profile-chat/M07.png": "3b27e8e1273c5c1015df4928a77e2ce9d5f0d5fbd761dd141667fd4a3a3e5e85",
