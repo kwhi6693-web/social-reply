@@ -236,8 +236,8 @@ class DocCodeSyncTests(unittest.TestCase):
             'notice_shown': True,
             'samples': {'chats': 3, 'messages': 11},
             'ready': True,
-            'global_persona': '平时稳重一点',
-            'person_persona': '在小林面前幽默一点',
+            'global_persona': '说话干脆一点',
+            'person_persona': '和小林说话温和一点',
             'global': {'length': '合成描述' * VOICE_LIMIT},
             'style_tuning': {},
         })
