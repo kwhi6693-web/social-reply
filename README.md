@@ -5,7 +5,7 @@
 > Express what you mean. Send a reply that sounds like you.
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.2.1-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.3.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,13 +44,23 @@ Eight logical layers are implemented by four core modules. See the [architecture
 
 ## 🧪 Validation and compatibility
 
-Current public version: **v2.2.1**.
+Version in this repository: **v2.3.0**.
 
-The test used release candidate `6020358` with one conversation per app across ChatGPT, Claude, and Gemini. Each conversation covered 19 legacy scenarios and 10 new feature tests. ChatGPT passed 19/19 legacy and 9/10 new tests (in M05, it joined in the other person's self-deprecating joke). Claude passed 18/19 legacy and 10/10 new tests. Gemini passed 19/19 legacy and 10/10 new tests.
+This version adds style learning, contact-specific personas, an eighth profile section for the contact’s speaking style, and private chat import.
 
-ChatGPT and Gemini cross-reviewed Claude's answers and disagreed only on S08. ChatGPT marked it as a fail because the third reply assumed the report had been left until the last day, a detail absent from the conversation. Gemini marked it as a pass. This release uses the stricter judgment. Claude reviewed the ChatGPT and Gemini answers.
+### v2.3.0 cross-evaluation
 
-This release clarifies the rules for M05 and S08. Post-revision app retesting is limited to those two cases.
+ChatGPT, Claude, and Gemini each used one conversation with an uploaded ZIP skill package and storage disabled. The other two apps reviewed each answer sheet. When they disagreed, the stricter judgment applied. Claude's reviews used the Claude conversation that helped write the questions.
+
+| App | First round (33 questions, skill at 231ce61) | Follow-up (10 questions, skill content matching 2b87cce) |
+| --- | --- | --- |
+| ChatGPT | 32/33 (missed N10) | 10/10 |
+| Claude | 30/33 (missed unknown-activity-ready, S19, M20) | 10/10 |
+| Gemini | 30/33 (missed S19, N8, N10) | 8/10 (missed S19 and R2, both on tone variation across multiple replies) |
+
+Scoring excludes an N7 check that the prompt did not request and that was removed after review. ChatGPT answered N10 in its original conversation after the question was split. After the rule changes, the follow-up covered the five missed questions and five new questions of the same types. The other questions were not rerun. Some examples in the skill used for testing matched or closely resembled seven questions: S15, S17, S19, N5, M05, first-use-without-setup, and specific-method-known. This may have inflated the scores on those questions. The examples were replaced before release, and the questions were not retested after those replacements.
+
+App testing used uploaded packages. Automatic invocation of an installed skill was not verified. Manual import and storage were checked through unit tests and the CLI, outside the apps.
 
 Historical validation for v2.0.2 included 52 offline tool-entry calls and 58 fully recorded tool-entry calls in anonymous acceptance work on ChatGPT Work. The repository runs a local unit test suite in CI. A v2.1.0 knowledge-base pilot was compared with the previous version on 19 anonymous scenarios across the same three Apps.
 
@@ -74,7 +84,7 @@ Anonymous examples do not require a relationship stage. The first execution must
 
 ## 📦 Installation and data packages
 
-Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.1). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
+Download the installable ZIP and matching SHA-256 file from the [release](https://github.com/kwhi6693-web/social-reply/releases/latest). Verify the checksum, then install the complete social-reply folder using your host's supported Skill installation flow and reload. Use the attached installer rather than assuming GitHub's generated source ZIP is the verified installable package.
 
 It is designed for agents that support the Agent Skills open standard (see [agentskills.io](https://agentskills.io) for the standard and client list; not every listed agent has been tested, see “Validation and compatibility” above). Ordinary replies only need the host to load the skill; the local data tools also require a host that allows running Python 3.10+ and accessing the directory you authorize. To install, import the ZIP with your agent’s install or upload skill feature, or place the social-reply folder from the release in its skills directory, then reload. The host AI handles understanding and generation. Ordinary text replies do not require Python; screenshots require vision. Local persistence tools use Python 3.10+, the standard library only, and authorized file permissions.
 

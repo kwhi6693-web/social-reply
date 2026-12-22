@@ -5,7 +5,7 @@
 > 想表達的是真實的你，發出去的話也應該如此。
 
 [![Agent Skill](https://img.shields.io/badge/Type-Agent%20Skill-3f4856?style=flat-square)](SKILL.md)
-[![Version](https://img.shields.io/badge/Version-2.2.1-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.3.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 [![Reply](https://img.shields.io/badge/Reply-One%20best%20reply-7c3aed?style=flat-square)](SKILL.md)
@@ -44,13 +44,23 @@
 
 ## 🧪 驗收與相容性
 
-目前公開版本為 **v2.2.1**。
+此儲存庫版本為 **v2.3.0**。
 
-實測使用候選提交 `6020358`，在 ChatGPT、Claude、Gemini 三個 App 各開一個對話，跑了舊 19 個情境和 10 道新功能題。ChatGPT 舊題 19/19、新題 9/10（M05 順著對方自嘲調侃），Claude 舊題 18/19、新題 10/10，Gemini 舊題 19/19、新題 10/10。
+本版新增風格學習、全域與單人形象、記錄對方說話習慣的畫像第八欄及私聊匯入。
 
-Claude 的答卷由 ChatGPT 與 Gemini 交叉評審，兩者只在 S08 上有分歧。ChatGPT 判定第三條加入了對話中未出現的「拖到最後一天」，因此未通過。Gemini 判定通過。本版採用較嚴格的判定。ChatGPT 與 Gemini 的答卷由 Claude 評審。
+### v2.3.0 互評
 
-本版針對 M05 與 S08 補充了規則。修訂後的 App 複測範圍僅限這兩處。
+ChatGPT、Claude、Gemini 各用一個對話，上傳 ZIP 技能包，均未啟用儲存。每份答卷由另外兩家評審，意見不一致時採較嚴格的判定。Claude 的評審使用參與出題的 Claude 對話。
+
+| App | 首輪（33 題，技能提交 231ce61） | 補測（10 題，技能內容與 2b87cce 一致） |
+| --- | --- | --- |
+| ChatGPT | 32/33（未通過 N10） | 10/10 |
+| Claude | 30/33（未通過 unknown-activity-ready、S19、M20） | 10/10 |
+| Gemini | 30/33（未通過 S19、N8、N10） | 8/10（未通過 S19、R2，均為多條回覆的口吻差異） |
+
+N7 有一項題目未要求的檢查點，評審後移除，按移除後的檢查項目計分。N10 拆題後，ChatGPT 在原對話中補答。修改規則後，補測首輪未通過的五題和五道同類新題，其餘題目未重跑。測試時技能中的部分示例與 7 道題相同或相近：S15、S17、S19、N5、M05、first-use-without-setup、specific-method-known。這些題的成績可能因此偏高。發布前已更換這些示例，更換後未重測。
+
+App 實測使用上傳的技能包。已安裝技能能否由 App 自動呼叫仍未驗證。手動匯入和儲存透過單元測試及命令列檢查，App 內未測試。
 
 歷史驗收中，v2.0.2 有 52 次離線工具入口呼叫，以及 ChatGPT Work 匿名驗收的 58 次完整記錄工具入口呼叫。儲存庫在 CI 中執行本機單元測試。v2.1.0 的知識庫試點版曾在同三個 App 上用 19 個匿名情境與舊版比較。
 
@@ -74,7 +84,7 @@ Claude 的答卷由 ChatGPT 與 Gemini 交叉評審，兩者只在 S08 上有分
 
 ## 📦 安裝與資料包區別
 
-從[正式版發佈頁](https://github.com/kwhi6693-web/social-reply/releases/tag/v2.2.1)下載安裝 ZIP 和匹配的 SHA-256 校驗檔案，核對後使用宿主支援的安裝流程。不要把 GitHub 自動生成的原始碼 ZIP 當作已核驗安裝包。
+從[正式版發佈頁](https://github.com/kwhi6693-web/social-reply/releases/latest)下載安裝 ZIP 和匹配的 SHA-256 校驗檔案，核對後使用宿主支援的安裝流程。不要把 GitHub 自動生成的原始碼 ZIP 當作已核驗安裝包。
 
 面向支援 Agent Skills 開放標準的 agent 設計（標準與支援清單見 [agentskills.io](https://agentskills.io)；清單中的 agent 並非都已逐一實測，已測範圍見上方「驗收與相容性」）。普通回覆只需宿主載入技能；本地資料工具還要求宿主允許執行 Python 3.10+ 並存取你授權的目錄。安裝方式：用 agent 的「安裝 / 上傳技能」功能匯入 ZIP，或把發行包中的 social-reply 資料夾放進它的技能目錄，然後重新載入。宿主AI負責理解與生成；普通文本回覆不要求Python，截圖需要視覺能力。本地持久化工具需要Python 3.10+，僅使用標準庫，以及授權檔案權限。
 
