@@ -255,7 +255,8 @@ class ReleaseTests(unittest.TestCase):
         file = target / name
         text = file.read_text(encoding='utf-8')
         self.assertIn(old, text)
-        file.write_text(text.replace(old, new, 1), encoding='utf-8')
+        # Keep the repository's LF endings, so only the intended edit differs on Windows.
+        file.write_text(text.replace(old, new, 1), encoding='utf-8', newline='\n')
         return {(x['path'], x['rule']) for x in self.module.validate_package(target)}
 
     def test_each_version_statement_must_match(self):
