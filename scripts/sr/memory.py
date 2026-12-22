@@ -277,8 +277,6 @@ class Memory:
             if not isinstance(reply_cards, list) or len(reply_cards) != len(delivery['replies']):
                 raise Error('reply_cards must match replies in length')
             per_reply = [card_ids(group) for group in reply_cards]
-        if not all(per_reply):
-            raise Error('each reply must use at least one card')
         delivery['cards'] = list(dict.fromkeys(card for group in per_reply for card in group))
         delivery['reply_cards'] = per_reply
         try:

@@ -2,7 +2,10 @@
 import argparse
 import json
 import os
+import posixpath
 import re
+import unicodedata
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
@@ -33,13 +36,13 @@ SYNTHETIC_SCREENSHOTS = {
 }
 
 ALLOWED = {
-    "docs/design-baseline-v2.3.md",
+    "docs/design-baseline-v2.3.md", "docs/commands.md", "docs/commands.en.md", "docs/validation.md",
     *SYNTHETIC_SCREENSHOTS,
     "SKILL.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "LICENSE", ".gitignore", ".gitattributes",
     ".github/workflows/validate.yml", "agents/openai.yaml",
     "references/methods.md", "references/video-foundations.md",
     "references/kb-index.md", "references/voice.md",
-    "references/profile-engine.md", "references/input-reading.md",
+    "references/profile-engine.md", "references/input-reading.md", "references/safety.md",
     "references/kb/daily.md", "references/kb/invite.md", "references/kb/boundary.md",
     "references/kb/conflict.md", "references/kb/uncertainty.md", "references/kb/review.md",
     "CHANGELOG.md", "references/profile-memory.md", "references/theory-core.md",
@@ -47,13 +50,14 @@ ALLOWED = {
     "assets/icon.svg", "assets/config.example.json", "assets/profile.example.md", "assets/theory-core.json",
     "scripts/social_reply.py", "scripts/benchmark.py", "scripts/sr/importer.py", "scripts/sr/__init__.py",
     "scripts/sr/integrity.py", "scripts/sr/memory.py", "scripts/sr/feedback.py", "scripts/sr/knowledge.py", "scripts/sr/runtime.py", "scripts/sr/voice.py",
-    "scripts/eval_pack.py", "tests/eval_suite.json", "tests/test_eval_pack.py",
+    "scripts/eval_pack.py", "scripts/build_release.py", "tests/eval_suite.json", "tests/test_eval_pack.py", "tests/test_build_release.py",
     "tests/test_release.py", "tests/test_v2.py", "tests/test_profile_v22.py", "tests/test_isolation.py", "tests/test_feedback.py", "tests/test_voice_learning.py",
     "tests/test_doc_code_sync.py", "tests/test_experience.py", "tests/scenarios.json",
 }
 PATTERNS = {
     "private-locator": r"(?:libfile_[A-Za-z0-9]{12,}|file_[0-9a-f]{16,}|(?:oai-library|sediment)://[A-Za-z0-9_%+.-]{8,})",
-    "absolute-path": r"(?:\b[A-Za-z]:[\\/][\w. -][^\s\"']*|(?<![\w:/\\+])/(?:[\w.-]+/)+[\w. -]+|(?<!\\)\\\\[\w.-]+\\[\w.$ -]+(?:\\[^\s\"']*)?)",
+    # A "](../" Markdown target is relative; the link check resolves it and rejects escapes.
+    "absolute-path": r"(?:\b[A-Za-z]:[\\/][\w. -][^\s\"']*|(?<![\w:/\\+])(?<!\]\(\.\.)/(?:[\w.-]+/)+[\w. -]+|(?<!\\)\\\\[\w.-]+\\[\w.$ -]+(?:\\[^\s\"']*)?)",
     "access-token": r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b",
     "bearer-secret": r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}",
     "secret-assignment": r"""(?i)\b(?:api[_-]?key|access[_-]?token|secret|password)\b["']?\s*[:=]\s*["']?[A-Za-z0-9+/_=.-]{12,}""",
@@ -64,6 +68,10 @@ PATTERNS = {
     "jwt": r"\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\b",
 }
 
+
+READMES = ("README.md", "README.zh-CN.md", "README.zh-TW.md")
+RELEASE_PAGE = "https://github.com/kwhi6693-web/social-reply/releases/latest"
+CHANGELOG_ENTRY = re.compile(r"## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})")
 
 # Caches that running the test suite leaves behind; they are git-ignored and never shipped.
 LOCAL_CACHE_DIRS = {"__pycache__", ".pytest_cache"}
@@ -82,6 +90,57 @@ def scan_text(text, path):
         for match in re.finditer(pattern, text):
             output.append(finding(path, rule, text.count("\n", 0, match.start()) + 1))
     return output
+
+
+def check_versions(texts):
+    """The code, entry, READMEs and newest changelog entry must name one version."""
+    declared = re.search(r"^__version__ = '(\d+\.\d+\.\d+)'$", texts.get("scripts/sr/__init__.py", ""), re.MULTILINE)
+    if not declared:
+        return [finding("scripts/sr/__init__.py", "version-mismatch")]
+    version = declared[1]
+    errors = []
+    if not re.search(rf"^# .+\n\n版本：v{re.escape(version)} · 最新版：{re.escape(RELEASE_PAGE)}$", texts.get("SKILL.md", ""), re.MULTILINE):
+        errors.append(finding("SKILL.md", "version-mismatch"))
+    for name in READMES:
+        text = texts.get(name, "")
+        badges = re.findall(r"badge/Version-([^-\s]+)-", text)
+        body = re.findall(r"\*\*v(\d+\.\d+\.\d+)\*\*", text)
+        packages = re.findall(r"social-reply-v(\d+\.\d+\.\d+)", text)
+        if not badges or not body or set(badges + body + packages) != {version} or RELEASE_PAGE not in text:
+            errors.append(finding(name, "version-mismatch"))
+    lines = texts.get("CHANGELOG.md", "").splitlines()
+    number = next((i for i, line in enumerate(lines, 1) if line.startswith("## ")), 1)
+    entry = CHANGELOG_ENTRY.fullmatch(lines[number - 1]) if lines else None
+    try:
+        if not entry:
+            raise ValueError()
+        date.fromisoformat(entry[2])
+    except ValueError:
+        return errors + [finding("CHANGELOG.md", "invalid-changelog-entry", number)]
+    if entry[1] != version:
+        errors.append(finding("CHANGELOG.md", "version-mismatch", number))
+    return errors
+
+
+def heading_anchors(text):
+    """GitHub-style heading anchors, ignoring fenced code."""
+    anchors, fenced = set(), False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"#{1,6} +(.*?)\s*$", line)
+        if heading:
+            title = re.sub(r"[`*]", "", heading[1]).lower()
+            anchors.add("".join("-" if char == " " else char for char in title
+                                if char in " -_" or unicodedata.category(char)[0] in "LN"))
+    return anchors
+
+
+def packaged_files(attributes):
+    """Files that Git archives for users: everything listed except export-ignore paths."""
+    ignored = [line.split()[0].lstrip("/") for line in attributes.splitlines()
+               if len(line.split()) > 1 and "export-ignore" in line.split()[1:]]
+    return {path for path in ALLOWED if not any(path == item or path.startswith(item + "/") for item in ignored)}
 
 
 def validate_package(root):
@@ -152,6 +211,8 @@ def validate_package(root):
     if "$social-reply" not in texts.get("agents/openai.yaml", ""):
         errors.append(finding("agents/openai.yaml", "invocation-mismatch"))
 
+    errors.extend(check_versions(texts))
+    packaged = packaged_files(texts.get(".gitattributes", ""))
     for relative, text in texts.items():
         if not relative.endswith(".md"):
             continue
@@ -165,14 +226,17 @@ def validate_package(root):
             if label not in definitions:
                 errors.append(finding(relative, "missing-resource", text.count("\n", 0, match.start()) + 1))
         for raw_target, position in links:
-            target = unquote(raw_target).split("#", 1)[0]
-            if not target or target.startswith(("https://", "http://")):
+            line = text.count("\n", 0, position) + 1
+            target, _, anchor = unquote(raw_target).partition("#")
+            if target.startswith(("https://", "http://")):
                 continue
-            candidate = Path(relative).parent / target
-            if ":" in target or "\\" in target or target.startswith("/") or ".." in candidate.parts:
-                errors.append(finding(relative, "unsafe-link", text.count("\n", 0, position) + 1))
-            elif candidate.as_posix() not in resources:
-                errors.append(finding(relative, "missing-resource", text.count("\n", 0, position) + 1))
+            candidate = posixpath.normpath(posixpath.join(posixpath.dirname(relative), target)) if target else relative
+            if ":" in target or "\\" in target or target.startswith("/") or candidate.split("/")[0] == "..":
+                errors.append(finding(relative, "unsafe-link", line))
+            elif candidate not in resources or (relative in packaged and candidate not in packaged):
+                errors.append(finding(relative, "missing-resource", line))
+            elif anchor and candidate.endswith(".md") and anchor not in heading_anchors(texts[candidate]):
+                errors.append(finding(relative, "missing-anchor", line))
     try:
         scenarios = json.loads(texts.get("tests/scenarios.json", "null"))
         valid = isinstance(scenarios, list) and len(scenarios) >= 10

@@ -1,6 +1,7 @@
 """Publication controls use synthetic fixtures, never real conversations or keys."""
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ SCRIPT = ROOT / 'scripts' / 'validate_skill.py'
 class BootstrapTests(unittest.TestCase):
     @unittest.skipUnless((ROOT / '.git').exists(), 'requires a Git checkout')
     def test_a35_git_archive_and_installed_cli(self):
-        excluded = ['scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py']
+        excluded = ['scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py', 'scripts/build_release.py']
         for item in excluded + ['tests/fixtures/profile-chat/M02.png']:
             self.assertTrue((ROOT / item).is_file())
         with tempfile.TemporaryDirectory() as directory:
@@ -248,6 +249,64 @@ class ReleaseTests(unittest.TestCase):
         file = target / 'agents' / 'openai.yaml'
         file.write_text(file.read_text(encoding='utf-8').replace('$social-reply', '$wrong-skill'), encoding='utf-8')
         self.assertIn('invocation-mismatch', {x['rule'] for x in self.module.validate_package(target)})
+
+    def edited(self, name, old, new):
+        target = self.fixture()
+        file = target / name
+        text = file.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        file.write_text(text.replace(old, new, 1), encoding='utf-8')
+        return {(x['path'], x['rule']) for x in self.module.validate_package(target)}
+
+    def test_each_version_statement_must_match(self):
+        version = re.search(r"'([\d.]+)'", (ROOT / 'scripts/sr/__init__.py').read_text(encoding='utf-8'))[1]
+        cases = [('SKILL.md', f'版本：v{version}', '版本：v9.9.9'), ('CHANGELOG.md', f'## {version} ', '## 9.9.9 ')]
+        for name in ('README.md', 'README.zh-CN.md', 'README.zh-TW.md'):
+            cases += [(name, f'Version-{version}-', 'Version-9.9.9-'), (name, f'**v{version}**', '**v9.9.9**'),
+                      (name, f'social-reply-v{version}-gemini.zip', 'social-reply-v9.9.9-gemini.zip')]
+        for name, old, new in cases:
+            with self.subTest(name=name, old=old):
+                self.assertEqual(self.edited(name, old, new), {(name, 'version-mismatch')})
+
+    def test_code_version_must_match_the_documents(self):
+        found = self.edited('scripts/sr/__init__.py', "__version__ = '", "__version__ = '9")
+        self.assertEqual({rule for _, rule in found}, {'version-mismatch'})
+        self.assertEqual({path for path, _ in found},
+                         {'SKILL.md', 'README.md', 'README.zh-CN.md', 'README.zh-TW.md', 'CHANGELOG.md'})
+
+    def test_latest_changelog_entry_needs_a_final_date(self):
+        heading = next(line for line in (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8').splitlines()
+                       if line.startswith('## '))
+        prefix = heading.rsplit(' ', 1)[0]
+        for invalid in (heading + '（暂定）', prefix + ' 2026-13-01', prefix + ' 2026/12/22', prefix):
+            with self.subTest(heading=invalid):
+                self.assertEqual(self.edited('CHANGELOG.md', heading + '\n', invalid + '\n'),
+                                 {('CHANGELOG.md', 'invalid-changelog-entry')})
+
+    def test_packaged_links_cannot_target_files_left_out_of_the_package(self):
+        target = self.fixture()
+        with (target / 'SKILL.md').open('a', encoding='utf-8') as f:
+            f.write('\n[scenarios](tests/scenarios.json)\n')
+        self.assertEqual({(x['path'], x['rule']) for x in self.module.validate_package(target)},
+                         {('SKILL.md', 'missing-resource')})
+
+    def test_relative_link_exception_does_not_hide_machine_paths(self):
+        path = '/' + 'srv/' + 'team/notes.md'
+        self.assertNotIn('absolute-path', self.rules('](..' + path + ')'))
+        for text in ('](' + path + ')', '..' + path, '(..' + path + ')'):
+            with self.subTest(text=text):
+                self.assertIn('absolute-path', self.rules(text))
+
+    def test_parent_links_stay_inside_the_package(self):
+        up = '..' + '/'
+        voice = up + 'references/voice.md'
+        for link, rule in ((voice, None), (up + up + 'outside.md', 'unsafe-link'),
+                           (voice + '#not-a-heading', 'missing-anchor')):
+            with self.subTest(link=link):
+                target = self.fixture()
+                with (target / 'docs/commands.md').open('a', encoding='utf-8') as f:
+                    f.write(f'\n[check]({link})\n')
+                self.assertEqual({x['rule'] for x in self.module.validate_package(target)}, {rule} - {None})
 
     def test_missing_scenario_expectations_are_rejected(self):
         target = self.fixture()

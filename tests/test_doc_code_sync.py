@@ -15,12 +15,13 @@ from sr.knowledge import TOPICS  # noqa: E402
 from sr.voice import VOICE_HEADER, VOICE_LIMIT, render_voice  # noqa: E402
 from validate_skill import ALLOWED  # noqa: E402
 
+COMMAND_DOCS = ('docs/commands.md', 'docs/commands.en.md')
 COMMAND_INVOCATION = (
     r'\b(?:python3?|py)(?:[ \t]+-B)?[ \t]+scripts/social_reply\.py[ \t]+'
     r'''(?:(?:--data|--binding)(?:[ \t]+|=)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^ \t\r\n]+)[ \t]+)*'''
     r'([^ \t\r\n`]+)'
 )
-README_COMMAND_TABLE = re.compile(
+COMMAND_TABLE = re.compile(
     r'^[ \t]*\|[ \t]*(?:Command|命令)[ \t]*\|[^\n]*\n'
     r'[ \t]*\|[ \t]*:?-+:?[ \t]*\|[^\n]*\n'
     r'((?:[ \t]*\|[^\n]+(?:\n|$))+)',
@@ -259,14 +260,21 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertTrue(commands, 'SKILL.md must name at least one CLI invocation')
         self.assertEqual(commands - self.commands, set(), 'SKILL.md mentions unknown commands')
 
-    def test_readme_cli_subcommands_match(self):
-        for name in ('README.md', 'README.zh-CN.md', 'README.zh-TW.md'):
-            with self.subTest(readme=name):
-                self.assert_readme_commands_match((ROOT / name).read_text(encoding='utf-8'))
+    def test_command_docs_cli_subcommands_match(self):
+        for name in COMMAND_DOCS:
+            with self.subTest(document=name):
+                self.assert_documented_commands_match((ROOT / name).read_text(encoding='utf-8'))
 
-    def assert_readme_commands_match(self, text):
-        table = README_COMMAND_TABLE.search(text)
-        self.assertIsNotNone(table, 'README must have a command table')
+    def test_readmes_link_to_the_command_docs(self):
+        # The CLI help sends users to README.md for the remaining command fields.
+        for name, document in (('README.md', COMMAND_DOCS[1]), ('README.zh-CN.md', COMMAND_DOCS[0]),
+                               ('README.zh-TW.md', COMMAND_DOCS[0])):
+            with self.subTest(readme=name):
+                self.assertIn(f']({document})', (ROOT / name).read_text(encoding='utf-8'))
+
+    def assert_documented_commands_match(self, text):
+        table = COMMAND_TABLE.search(text)
+        self.assertIsNotNone(table, 'The document must have a command table')
         table_commands = {
             part.strip().strip('`')
             for row in table.group(1).splitlines()
@@ -277,20 +285,20 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertEqual(examples - self.commands, set(), 'Unknown commands in the examples')
         self.assertEqual(self.commands - (table_commands | examples), set(), 'Undocumented CLI commands')
 
-    def test_readme_rejects_misspelled_command_examples(self):
-        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+    def test_command_docs_reject_misspelled_command_examples(self):
+        text = (ROOT / COMMAND_DOCS[1]).read_text(encoding='utf-8')
         for command in ('person-ad', 'init!'):
             with self.subTest(command=command):
                 invalid = text + f'\npy -B scripts/social_reply.py --data PRIVATE_DIR {command}\n'
                 with self.assertRaisesRegex(AssertionError, 'Unknown commands in the examples'):
-                    self.assert_readme_commands_match(invalid)
+                    self.assert_documented_commands_match(invalid)
 
-    def test_readme_accepts_windows_launcher_for_init(self):
-        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+    def test_command_docs_accept_windows_launcher_for_init(self):
+        text = (ROOT / COMMAND_DOCS[1]).read_text(encoding='utf-8')
         windows = text.replace('python3 -B scripts/social_reply.py --data PRIVATE_DIR init',
                                'py -B scripts/social_reply.py --data PRIVATE_DIR init')
         self.assertNotEqual(text, windows)
-        self.assert_readme_commands_match(windows)
+        self.assert_documented_commands_match(windows)
 
 
 if __name__ == '__main__':
