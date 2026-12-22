@@ -6,7 +6,9 @@
 
 ### v2.3.1 补测
 
-范围：新题 U1–U6，以及旧题 S17、latest-goal、neutral-location、R2，共 10 题。每个 App 用一个对话，明说「使用 social-reply 技能」，每份答卷由另外两家评审，意见不一致时取较严判定。
+范围：新题 U1–U8，以及旧题 S17、latest-goal、neutral-location、R2、N3，共 13 题。每个 App 用一个对话，明说「使用 social-reply 技能」，每份答卷由另外两家评审，意见不一致时取较严判定。
+
+默认方向改变后，已逐题核对其余旧题的题面和检查项，没有发现与新规则冲突的要求。这只是书面核对，没有在 App 里重跑。技能能否由 App 自动触发也不在本次补测范围内。
 
 结果：待补。
 
@@ -36,7 +38,9 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 
 ### v2.3.1 follow-up
 
-Scope: 10 questions, covering the new U1–U6 and the earlier S17, latest-goal, neutral-location, and R2. Each app uses one conversation and is told to use the social-reply skill. The other two apps review each answer sheet, and the stricter judgment applies when they disagree.
+Scope: 13 questions, covering the new U1–U8 and the earlier S17, latest-goal, neutral-location, R2, and N3. Each app uses one conversation and is told to use the social-reply skill. The other two apps review each answer sheet, and the stricter judgment applies when they disagree.
+
+After the default direction changed, the prompts and checks of the other earlier questions were reviewed one by one, and none conflicts with the new rules. That was a review on paper, not a rerun in the apps. Whether an app selects the skill automatically is also outside this follow-up.
 
 Results: pending.
 

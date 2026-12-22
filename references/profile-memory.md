@@ -18,6 +18,8 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 
 ### profile-update
 
+调用本命令前先按[安全处理](safety.md)判断。涉及现实危险的那一轮不写入，本节其他写入命令同样如此。
+
 JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。表情包改传 `{"speaker":"我","type":"sticker","caption":"晚安"}`，可省略 `caption`，也可附 `id`。配字不作为用户原话或对方陈述。用户键入的“[表情包]”仍是文字。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[八栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。

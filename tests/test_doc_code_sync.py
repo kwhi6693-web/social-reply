@@ -265,6 +265,23 @@ class DocCodeSyncTests(unittest.TestCase):
             with self.subTest(document=name):
                 self.assert_documented_commands_match((ROOT / name).read_text(encoding='utf-8'))
 
+    def test_safety_comes_before_replying_and_names_real_commands(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        safety = (ROOT / 'references/safety.md').read_text(encoding='utf-8')
+        self.assertLess(skill.index('\n## 安全优先\n'), skill.index('\n## 回复方式\n'))
+        section = skill.split('\n## 安全优先\n', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('](references/safety.md)', section)
+        self.assertIn('不调用任何写入命令', section)
+        named = set(re.findall(r'`([a-z]+(?:-[a-z]+)*)`', safety))
+        self.assertLessEqual({'profile-update', 'feedback-record', 'suggestion-record', 'style-update'}, named)
+        self.assertLessEqual(named, self.commands)
+
+    def test_group_danger_reminder_is_consistent(self):
+        reminder = '「如果有人正处在危险中，请马上联系 TA 身边的人，或当地急救、警方」'
+        for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
+            with self.subTest(document=name):
+                self.assertEqual((ROOT / name).read_text(encoding='utf-8').count(reminder), 1)
+
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
         for name, document in (('README.md', COMMAND_DOCS[1]), ('README.zh-CN.md', COMMAND_DOCS[0]),

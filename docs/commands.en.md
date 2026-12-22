@@ -124,4 +124,16 @@ OUTPUT_DIR must be an empty or new directory outside the repository. The script 
 
 File times come from the first CHANGELOG date. Building the same commit again gives byte-identical files. If the release date changes, update and commit that date before rebuilding.
 
+## Release steps
+
+The README names the new version before the release exists, while the latest-release link changes only after publishing. Merge and publish in one sitting. If that isn't possible, don't merge yet.
+
+1. In the PR, fill in the follow-up results and set the first CHANGELOG date to the release day. Check that nothing for this version is still marked pending in the CHANGELOG, READMEs, or docs/validation.md.
+2. Wait for CI to pass on all three systems, confirm there are no open issues, then merge.
+3. Immediately run build_release.py on the merged commit, and put the `vVERSION` tag on that same commit.
+4. Publish the release as the latest, with all four generated files attached.
+5. Open the latest-release link and confirm the version. Download both ZIPs and check them against SHA256SUMS.txt.
+
+If publishing fails, fix that first. If it can't be fixed quickly, revert the README version change so users don't follow new instructions with an old download.
+
 The public package contains general rules, tools, and documentation only. Real records, private databases, exports, credentials, machine paths, private locators, and workspace Git history do not belong in it. Automated scanning still needs human review.
