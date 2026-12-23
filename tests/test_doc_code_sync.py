@@ -324,6 +324,14 @@ class DocCodeSyncTests(unittest.TestCase):
         for rule in ('仍算同一轮', '不重复更新画像', '不学进用户的说话风格', '聊天截图里出现这几个字不算'):
             self.assertIn(rule, skill)
 
+    def test_description_fits_the_store_limit_and_triggers_on_a_bare_request(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        description = re.search(r'^description: (.+)$', skill, re.MULTILINE)[1]
+        self.assertTrue(description.startswith('Use when'))
+        self.assertLessEqual(len(description), 550)
+        for phrase in ('帮我回', '怎么回', '没说明关系也用', '不用于邮件'):
+            self.assertIn(phrase, description)
+
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
         for name, document in (('README.md', COMMAND_DOCS[1]), ('README.zh-CN.md', COMMAND_DOCS[0]),

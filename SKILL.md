@@ -1,6 +1,6 @@
 ---
 name: social-reply
-description: Use when the user asks how to reply to a one-on-one romantic, crush, flirting, dating or couple chat, or shares a private chat message or screenshot from a friend, acquaintance, family member, classmate or coworker, with or without naming the relationship. Also use for invitations, dating chat reviews, and social-reply voice, profile and version questions. Do not use for emails, essays, copywriting, document editing, translation, customer support or coding, even if they mention tone or length. 中文：恋爱聊天、暧昧回复、追求与邀约、情侣日常、朋友家人同事的私聊、对方说……怎么回、聊天截图、关系复盘、画像与说话风格管理（不用于邮件、文章润色或普通文案写作）。
+description: Use when a user sends a chat screenshot or message and wants a reply (help me reply, what should I say, how do I respond, what does this mean), even if no relationship is named. Covers crushes, flirting, dating, couples, friends, family, classmates and coworkers, group chats (to decline), and social-reply voice, profile or version questions. Not for emails, essays, copywriting, translation, customer support or coding. 中文：用户发来聊天截图或消息，说“帮我回”“怎么回”“回什么”“TA 什么意思”时使用，没说明关系也用。包括恋爱、暧昧、邀约、情侣，以及朋友、家人、同学、同事的私聊、聊天复盘、画像和说话风格管理（不用于邮件、文章、文案、翻译、客服或代码）。
 ---
 
 # 沟通辅助

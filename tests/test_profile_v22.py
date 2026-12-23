@@ -383,7 +383,7 @@ class ProfileStorageTests(unittest.TestCase):
         ])
         profile, voice = card.split('\n\n[SOCIAL-REPLY VOICE v2.3]\n', 1)
         self.assertEqual([line for line in profile.splitlines()[1:-1] if line.startswith('[')], [
-            '[边界]', '[基础]', '[节奏]', '[投入]', '[偏好]', '[反应]', '[对方说话风格]', '[待核实]', '[未分栏]',
+            '[偏好]', '[反应]', '[未分栏]',
         ])
         self.assertTrue(profile.endswith('[/SOCIAL-REPLY PROFILE]'))
         self.assertTrue(voice.endswith('[/SOCIAL-REPLY VOICE]\n'))

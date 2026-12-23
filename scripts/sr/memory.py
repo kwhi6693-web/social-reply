@@ -1356,7 +1356,7 @@ class Memory:
             suffix = ' [' + '，'.join(details) + ']' if details else ''
             groups[dimension].append(f"- ({claim['evidence_type']}|{claim['confidence']}) {content}{suffix}")
         for dimension, entries in groups.items():
-            if dimension != UNCLASSIFIED or entries:
+            if entries:
                 lines.extend(['', f'[{dimension}]', *entries])
         lines.append(PROFILE_END)
         style = profile['voice_style']
