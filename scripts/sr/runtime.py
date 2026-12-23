@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import __version__
 from .integrity import Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
 from .memory import DIMENSIONS, UNCLASSIFIED, STYLE_DIMENSIONS, Memory, claim_dimension, claim_label
-from .knowledge import BUNDLE_REASONS, SHIPPED_RULES, Knowledge, TOPICS
+from .knowledge import BUNDLE_REASONS, SHIPPED_RULES, TOPIC_RULE_LIMIT, Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
@@ -111,6 +111,7 @@ class Runtime:
                     '说话风格': {'学习': '已' + learning,
                                '首次提示': '已开启（' + notice + '）' if switches['style_learning_notice'] else notice},
                     'inspection_only':True,
+                    'theory_update_available':Knowledge(self.s).bundled_update_available(),
                     'personas': {'global': personas.get('SELF'),
                                  'person': personas.get(identifier) if identifier != 'SELF' else None}}
             if identifier:
@@ -182,12 +183,12 @@ class Runtime:
                 cfg.update({key:value for key,value in scoped_config.items()
                             if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
             cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
-            rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
-                              (core_version,topic,'general',topic))
-            if len(rows)>16:
+            rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT ?',
+                              (core_version,topic,'general',topic,TOPIC_RULE_LIMIT+1))
+            if len(rows)>TOPIC_RULE_LIMIT:
                 return {'path':'STANDARD','person_id':identifier,'profile':profile,'user_profile':user_profile,
                         'config':dict(cfg,**custom),'core_version':core_version,'profile_loaded':True,
-                        'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':17,
+                        'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':TOPIC_RULE_LIMIT+1,
                         'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules',
                         **feedback}
             theory=[json.loads(r['data']) for r in rows]

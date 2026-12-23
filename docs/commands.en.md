@@ -34,7 +34,7 @@ context returns material for the host model to turn into a reply. Do not display
 
 Voice learning defaults to on and uses only verified messages the user sent in one-to-one private chats. Global style becomes available after at least five fully self-written messages across two distinct chat events. Differences for a specific person stay in that person's configuration. The learning and first-use notice switches can be turned off separately. See [Voice](../references/voice.md).
 
-Since 2.0.1, when topic-specific plus general rules exceed 16, processing explicitly switches to STANDARD and requests topic consolidation instead of silently dropping approved rules. Unrelated topics or people do not trigger this limit; existing rules and private data are preserved.
+When topic-specific plus general rules exceed 32 (16 before 2.4.0), processing explicitly switches to STANDARD and requests topic consolidation instead of silently dropping approved rules. Unrelated topics or people do not trigger this limit; existing rules and private data are preserved.
 
 | Command | JSON fields |
 |---|---|
@@ -53,6 +53,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
 | source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected. Both accept optional delete_samples. The default, false, keeps the user's own messages as an unlinked style archive; true deletes them too. |
 | config-get / config-set / config-reset | scope; scope, data, expected; scope, expected |
+| cards-update | An empty object previews cards_added, cards_updated, cards_retired and local_changes_kept without writing. After the user agrees, send confirmed=true and the previewed core_version as expected_version. |
 | core-get / core-propose | optional version; rules, reason, optional replace_ids |
 | core-adopt / core-rollback | proposal, expected_version, confirmed; or version, expected_version |
 | extension-propose | scope, content, kind, source_refs, conditions; optional counterevidence |
@@ -92,15 +93,15 @@ Extensions are off by default. extension_enabled controls application; extension
 
 For routine backups, use storage-backup and keep the manifest with its snapshot. storage-recover checks size, SHA-256, schema, database integrity, and foreign keys before restoring into a new directory. Only after verified recovery, explicitly switch storage-bind using the latest binding revision. Preserve the original directory, older snapshots, and existing binding. Checksums detect corruption and mismatches; they do not provide encryption or a source signature. Local saving is not an external backup. Host persistence requires independent save evidence and a later recovery check.
 
-After a skill update, the knowledge index, volumes, and voice guide take effect directly. For existing private storage, `context` returns `theory_update_available` when newer cards were shipped. Run `init` once more to apply them. Rules you changed, removed, or added are kept, and core-rollback can restore an earlier version.
+After a skill update, the knowledge index, volumes, and voice guide take effect directly. For existing private storage, `context` and `user-status` report `theory_update_available` when newer cards were shipped. Nothing changes until the user asks to upgrade the cards; `cards-update` then applies them. Rules you changed, removed, or added are kept, and core-rollback can restore an earlier version.
 
 ## Updating the knowledge cards (maintainers)
 
 Cards are hand-written in two places only: the full card in `references/kb/` and its row in `references/kb-index.md`. A script derives the rest.
 
 1. **Edit a card:** change the full card. If its direction or situation changes, edit the index row too.
-2. **Add a card:** take the next unused number, such as V40, up to V99. Add the full card to a volume and a row to the same volume's table in the index. A volume holds at most 16 cards.
-3. **Retire a card:** delete the full card and its row. Never reuse the number. Earlier records stay readable.
+2. **Add a card:** take the next unused number, such as V40, up to V99. Add the full card to a volume and a row to the same volume's table in the index. A volume holds at most 32 cards.
+3. **Retire a card:** delete the full card and its row. The number is recorded as retired and cannot be reused. Earlier records stay readable.
 4. Run the command below. It checks numbers, volumes, and required parts, then syncs the core rules and the card count in the READMEs.
 
 ```bash

@@ -181,7 +181,7 @@ def execute(root, checkout=ROOT):
 def check_context(result, scenario, count):
     assert result['path'] == 'FAST' and result['person_id'] == 'PERSON_A'
     assert result['profile']['claims'][0]['content'] == '喜欢散步'
-    assert len(result['theory']) <= 16
+    assert len(result['theory']) <= 32
     assert '无关资料' not in canonical(result)
     if scenario == 'style':
         assert result['voice_style']['global']['length'] == STYLE_DESCRIPTION

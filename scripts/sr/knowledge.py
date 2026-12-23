@@ -5,6 +5,8 @@ import uuid
 from functools import lru_cache
 from .integrity import Error, Conflict, PUBLIC_ROOT, canonical, now, text, expected_version as require_version
 
+# The FAST path reads one topic plus general rules in full, up to this many.
+TOPIC_RULE_LIMIT=32
 TOPICS={'daily','invite','boundary','conflict','uncertainty','review','general'}
 # Versions with these reasons hold the shipped cards exactly as released, so a later release can compare against them.
 BUNDLE_REASONS=('bundled foundation','bundled update')
@@ -24,7 +26,7 @@ class Knowledge:
 
     def initialize(self):
         if self.s.db.execute('SELECT 1 FROM core_active').fetchone():
-            return self._update_bundled() if self.bundled_update_available() else {'initialized':False,'core_version':self.version()}
+            return {'initialized':False,'core_version':self.version()}
         with self.s.write('core') as db:
             self._insert_version(db,1,BUNDLE_REASONS[0],bundled_rules())
             db.execute('INSERT INTO core_active VALUES(1,1)')
@@ -44,17 +46,15 @@ class Knowledge:
     def bundled_update_available(self, shipped=None):
         return self._shipped_rules(shipped)!={rule['id']:rule for rule in bundled_rules()}
 
-    def _update_bundled(self):
-        """Adopt newly shipped cards. Cards the user changed, removed or added stay as they are."""
+    def update_cards(self, confirmed=False, expected_version=None):
+        """Preview newly shipped cards, or adopt them once confirmed. Cards the user changed, removed or added stay."""
+        if confirmed is not True:
+            return self._plan_update()[0]
+        require_version(expected_version)
         with self.s.write('core') as db:
-            previous=self.version()
-            shipped=self._shipped_rules()
-            latest={rule['id']:rule for rule in bundled_rules()}
-            active={row['id']:json.loads(row['data']) for row in self.s.query('SELECT id,data FROM core_rules WHERE version=?',(previous,))}
-            untouched={i for i,rule in active.items() if shipped.get(i)==rule}
-            merged={i:rule for i,rule in active.items() if i not in untouched}
-            merged.update({i:latest[i] for i in untouched if i in latest})
-            merged.update({i:rule for i,rule in latest.items() if i not in active and i not in shipped})
+            if self.version()!=expected_version: raise Conflict('core changed; review again')
+            plan,merged,latest=self._plan_update()
+            if not plan['update_available']: return dict(plan,updated=False)
             version=db.execute('SELECT max(version)+1 FROM core_versions').fetchone()[0]
             self._insert_version(db,version,BUNDLE_REASONS[1],latest.values())
             if merged!=latest:
@@ -62,11 +62,24 @@ class Knowledge:
                 db.execute('INSERT INTO core_versions VALUES(?,?,?)',(version,'bundled update with local changes kept',now()))
                 db.executemany('INSERT INTO core_rules VALUES(?,?,?,?)',[(version,i,rule['topic'],canonical(rule)) for i,rule in merged.items()])
             db.execute('UPDATE core_active SET version=?',(version,))
-        return {'initialized':False,'core_version':version,'previous_version':previous,
-                'cards_added':sorted(i for i in merged if i in latest and i not in active),
-                'cards_updated':sorted(i for i in untouched if i in latest and latest[i]!=active[i]),
-                'cards_retired':sorted(untouched-latest.keys()),
-                'local_changes_kept':sorted(i for i in latest if merged.get(i)!=latest[i])}
+        return dict(plan,updated=True,update_available=False,core_version=version,previous_version=expected_version)
+
+    def _plan_update(self):
+        shipped=self._shipped_rules()
+        latest={rule['id']:rule for rule in bundled_rules()}
+        version=self.version()
+        active={row['id']:json.loads(row['data']) for row in self.s.query('SELECT id,data FROM core_rules WHERE version=?',(version,))}
+        plan={'core_version':version,'update_available':shipped!=latest}
+        if not plan['update_available']: return plan,active,latest
+        untouched={i for i,rule in active.items() if shipped.get(i)==rule}
+        merged={i:rule for i,rule in active.items() if i not in untouched}
+        merged.update({i:latest[i] for i in untouched if i in latest})
+        merged.update({i:rule for i,rule in latest.items() if i not in active and i not in shipped})
+        plan.update(cards_added=sorted(i for i in merged if i in latest and i not in active),
+                    cards_updated=sorted(i for i in untouched if i in latest and latest[i]!=active[i]),
+                    cards_retired=sorted(untouched-latest.keys()),
+                    local_changes_kept=sorted(i for i in latest if merged.get(i)!=latest[i]))
+        return plan,merged,latest
 
     def version(self):
         row=self.s.db.execute('SELECT version FROM core_active WHERE singleton=1').fetchone()

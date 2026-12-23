@@ -46,7 +46,7 @@
    放好后，两种包的入口都应是 `技能目录/social-reply/SKILL.md`。
 3. 发一段聊天，说“使用 social-reply 技能，帮我回一句”。
 
-**怎么更新**：技能不会自动更新。问它“你的版本号是多少”，再和[下载页](https://github.com/kwhi6693-web/social-reply/releases/latest)比一下。有新版就下载新的 ZIP，替换旧的。旧对话可能还在用旧规则，更新后请开新对话。
+**怎么更新**：技能不会自动更新。问它“你的版本号是多少”，再和[下载页](https://github.com/kwhi6693-web/social-reply/releases/latest)比一下。有新版就下载新的 ZIP，替换旧的。旧对话可能还在用旧规则，更新后请开新对话。有本地存储的，再说一句“升级知识卡”，就能把本地的卡片也换成新版。
 
 请下载发布页附带的安装包，不要用 GitHub 自动生成的 Source code 压缩包。想核对文件，可用同页的 SHA256SUMS.txt。
 

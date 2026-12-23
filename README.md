@@ -46,7 +46,7 @@
    Either way, the entry file should end up at `skills-directory/social-reply/SKILL.md`.
 3. Send a chat and say, “Use the social-reply skill to help me reply.”
 
-**Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP and replace the old one. Existing conversations may keep using the old rules, so start a new one after updating.
+**Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP and replace the old one. Existing conversations may keep using the old rules, so start a new one after updating. If you use local storage, also say “upgrade the knowledge cards” to bring its cards up to date.
 
 Use the packages attached to the release, not the Source code archives that GitHub generates. To check a download, use SHA256SUMS.txt on the same page.
 

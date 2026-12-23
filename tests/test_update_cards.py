@@ -12,8 +12,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import update_cards
-from sr.integrity import Error, Store
-from sr.knowledge import Knowledge, bundled_rules
+from sr.integrity import Conflict, Error, Store
+from sr.knowledge import TOPIC_RULE_LIMIT, Knowledge, bundled_rules
 from sr.memory import Memory
 from sr.runtime import Runtime
 
@@ -89,15 +89,23 @@ class UpdateCardsTests(unittest.TestCase):
         self.edit('references/video-foundations.md', '| V32 |', '| 已停用 |')
         errors, files = update_cards.expected_files(self.root)
         self.assertEqual(errors, [])
-        self.assertNotIn('V32', {rule['id'] for rule in json.loads(files[update_cards.RULES])['rules']})
+        bundle = json.loads(files[update_cards.RULES])
+        self.assertNotIn('V32', {rule['id'] for rule in bundle['rules']})
+        self.assertEqual(bundle['retired_ids'], ['V32'])
+        (self.root / update_cards.RULES).write_text(files[update_cards.RULES], encoding='utf-8', newline='\n')
+        self.add_card(NEW_CARD.replace('V40', 'V32'), NEW_ROW.replace('V40', 'V32'))
+        self.assertIn('V32 已经停用过', self.problems())
+
+    def test_volume_limit_matches_the_context_command(self):
+        self.assertEqual(update_cards.TOPIC_LIMIT, TOPIC_RULE_LIMIT)
 
     def test_problems_name_the_card(self):
         cases = {
             '缺少：不要这样': lambda: self.add_card(NEW_CARD.replace('- **不要这样**：合成反例\n', '')),
             'V40 有完整卡片，但目录里没有': lambda: self.add_card(row=''),
             '有编号、一句话方向和情境线索三格': lambda: self.add_card(row='| V40 | 合成的一句话方向 |\n'),
-            '一个分卷最多 16 张': lambda: [self.add_card(NEW_CARD.replace('V40', f'V{n}'), NEW_ROW.replace('V40', f'V{n}'))
-                                    for n in range(40, 50)],
+            '一个分卷最多 32 张': lambda: [self.add_card(NEW_CARD.replace('V40', f'V{n}'), NEW_ROW.replace('V40', f'V{n}'))
+                                    for n in range(40, 65)],
             'V17 出现了不止一次': lambda: self.add_card(NEW_CARD.replace('V40', 'V17'), ''),
         }
         for message, change in cases.items():
@@ -122,10 +130,9 @@ class CardUpgradeTests(unittest.TestCase):
         """Pretend a later package shipped changed cards."""
         rules = {rule['id']: deepcopy(rule) for rule in bundled_rules()}
         change(rules)
-        for module in ('sr.knowledge.bundled_rules',):
-            patcher = patch(module, lambda: tuple(rules.values()))
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch('sr.knowledge.bundled_rules', lambda: tuple(rules.values()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return rules
 
     @staticmethod
@@ -143,9 +150,31 @@ class CardUpgradeTests(unittest.TestCase):
     def flag(self):
         return Runtime(self.store).context('PERSON_A').get('theory_update_available')
 
+    def upgrade(self):
+        return self.knowledge.update_cards(confirmed=True, expected_version=self.knowledge.version())
+
     def test_same_cards_change_nothing(self):
         self.assertIsNone(self.flag())
+        self.assertIs(Runtime(self.store).status('PERSON_A')['theory_update_available'], False)
         self.assertEqual(self.knowledge.initialize(), {'initialized': False, 'core_version': 1})
+        self.assertEqual(self.knowledge.update_cards(), {'core_version': 1, 'update_available': False})
+        self.assertIs(self.upgrade()['updated'], False)
+        self.assertEqual(self.store.query('SELECT count(*) AS n FROM core_versions')[0]['n'], 1)
+
+    def test_nothing_is_written_until_the_user_agrees(self):
+        self.ship(self.new_card)
+        before = self.active()
+        self.assertIs(self.flag(), True)
+        self.assertIs(self.flag(), True, 'A cached context keeps the notice')
+        self.assertIs(Runtime(self.store).status('PERSON_A')['theory_update_available'], True)
+        self.assertEqual(self.knowledge.initialize(), {'initialized': False, 'core_version': 1})
+        preview = self.knowledge.update_cards()
+        self.assertEqual((preview['core_version'], preview['cards_added']), (1, ['V40']))
+        with self.assertRaises(Conflict):
+            self.knowledge.update_cards(confirmed=True, expected_version=2)
+        with self.assertRaises(Error):
+            self.knowledge.update_cards(confirmed=True)
+        self.assertEqual(self.active(), before)
         self.assertEqual(self.store.query('SELECT count(*) AS n FROM core_versions')[0]['n'], 1)
 
     def test_untouched_store_takes_new_changed_and_retired_cards(self):
@@ -154,15 +183,14 @@ class CardUpgradeTests(unittest.TestCase):
             rules['V17']['content'] = '合成的改写方向'
             del rules['V32']
         rules = self.ship(change)
-        with patch('sr.runtime.CONTEXT_CACHE_FORMAT', 'fresh'):
-            self.assertIs(self.flag(), True)
-            self.assertIs(self.flag(), True, 'A cached context keeps the notice')
-            result = self.knowledge.initialize()
-            self.assertEqual((result['cards_added'], result['cards_updated'], result['cards_retired'], result['local_changes_kept']),
-                             (['V40'], ['V17'], ['V32'], []))
-            self.assertEqual(self.active(), rules)
-            self.assertIsNone(self.flag())
-        self.assertEqual(self.knowledge.initialize(), {'initialized': False, 'core_version': 2})
+        self.assertIs(self.flag(), True)
+        result = self.upgrade()
+        self.assertEqual((result['cards_added'], result['cards_updated'], result['cards_retired'], result['local_changes_kept']),
+                         (['V40'], ['V17'], ['V32'], []))
+        self.assertEqual((result['previous_version'], result['core_version'], result['updated']), (1, 2, True))
+        self.assertEqual(self.active(), rules)
+        self.assertIsNone(self.flag())
+        self.assertIs(self.upgrade()['updated'], False)
 
     def test_local_changes_survive_repeated_upgrades(self):
         mine = dict(self.active()['V17'], content='用户自己改的方向')
@@ -170,23 +198,24 @@ class CardUpgradeTests(unittest.TestCase):
         self.adopt([mine, added], ['V17', 'V32'])
         rules = self.ship(lambda rules: (self.new_card(rules), rules['V17'].update(content='新版方向'),
                                          rules['V20'].update(content='新版调侃'), rules['V32'].update(content='新版相处')))
-        result = self.knowledge.initialize()
+        result = self.upgrade()
         self.assertEqual((result['cards_added'], result['cards_updated'], result['local_changes_kept']),
                          (['V40'], ['V20'], ['V17', 'V32']))
         active = self.active()
         self.assertEqual((active['V17'], active['MY_RULE'], active['V20']), (mine, added, rules['V20']))
         self.assertNotIn('V32', active)
         rules['V20']['content'] = '再下一版调侃'
-        self.assertEqual(self.knowledge.initialize()['cards_updated'], ['V20'])
+        self.assertEqual(self.upgrade()['cards_updated'], ['V20'])
         self.assertEqual((self.active()['V17'], self.active()['MY_RULE']), (mine, added))
-        self.assertEqual(self.knowledge.initialize()['core_version'], self.knowledge.version())
+        self.assertIs(self.upgrade()['updated'], False)
 
     def test_rollback_is_respected_until_newer_cards_ship(self):
         self.ship(lambda rules: rules['V17'].update(content='新版方向'))
-        version = self.knowledge.initialize()['core_version']
+        version = self.upgrade()['core_version']
         self.knowledge.rollback_core(1, version)
         self.assertFalse(self.knowledge.bundled_update_available())
-        self.assertEqual(self.knowledge.initialize(), {'initialized': False, 'core_version': 1})
+        self.assertIs(self.upgrade()['updated'], False)
+        self.assertEqual(self.knowledge.version(), 1)
 
     def test_shipped_reasons_are_reserved(self):
         with self.assertRaisesRegex(Error, 'reserved'):

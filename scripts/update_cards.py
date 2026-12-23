@@ -12,7 +12,7 @@ CARD_HEADING = re.compile(r'^## (V(?:0[1-9]|[1-9][0-9]))(?= |$)')
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 REQUIRED = ('来源', '情境线索', '回复方向', '不要这样', '改写示范')
 # One topic is read as a whole, so it must stay within the budget of the context command.
-TOPIC_LIMIT = 16
+TOPIC_LIMIT = 32
 CONTENT_LIMIT = 1200
 CONDITIONS = '仅当本轮语境命中该情境时采用；明确拒绝与被攻击两种情况按委婉规则处理；本轮事实与边界优先。'
 LIMITS = '一位讲解人的经验，不是科学研究；讲解人观点只作参考，以对方实际言行为准。'
@@ -95,13 +95,17 @@ def expected_files(root=ROOT):
         count = list(cards.values()).count(topic)
         if count > TOPIC_LIMIT:
             errors.append(f'{topic}.md 有 {count} 张卡，一个分卷最多 {TOPIC_LIMIT} 张，请合并或换分卷')
+    current = json.loads((root / RULES).read_text(encoding='utf-8'))
+    for card in sorted(cards.keys() & set(current.get('retired_ids', []))):
+        errors.append(f'{card} 已经停用过，请换一个没用过的编号。如果是误停用，先恢复 {RULES} 再运行')
     for path in (root / 'SKILL.md', *sorted((root / 'references').rglob('*.md'))):
         for card in sorted(set(re.findall(r'(?<![A-Za-z0-9])V\d\d(?!\d)', path.read_text(encoding='utf-8'))) - cards.keys()):
             errors.append(f'{path.name} 提到了不存在的 {card}')
     if errors:
         return errors, {}
-    current = json.loads((root / RULES).read_text(encoding='utf-8'))
     previous = {rule['id']: rule for rule in current['rules']}
+    # Numbers are never reused: old suggestions and reactions still point to them.
+    current['retired_ids'] = sorted({*current.get('retired_ids', []), *(previous.keys() - cards.keys())})
     current['rules'] = [{
         'id': card, 'topic': cards[card], 'content': rows[card][1],
         'conditions': previous.get(card, {}).get('conditions', CONDITIONS),

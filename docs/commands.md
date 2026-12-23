@@ -34,7 +34,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 
 风格学习默认开启，只积累已核对的一对一私聊里用户发出的消息。至少两个独立事件且累计五条完全自写的消息后，全局风格才参与生成。对单人的微调只存该人物配置。学习开关和首次提示可分别关闭。重新开启后不会补采关闭期间保存的消息。见[说话风格](../references/voice.md)。
 
-同一主题加通用规则超过16条时，2.0.1会明确转STANDARD并提示先整合该主题，避免静默漏掉已批准理论。这个限制不由无关主题或人物数量触发；既有规则和私人数据不会因此删除。
+同一主题加通用规则超过32条时（2.4.0 之前是16条），会明确转STANDARD并提示先整合该主题，避免静默漏掉已批准理论。这个限制不由无关主题或人物数量触发；既有规则和私人数据不会因此删除。
 
 | 命令 | JSON字段 |
 | --- | --- |
@@ -53,6 +53,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
 | source-delete / person-delete | source_id，可选retain_anonymized替换摘要；或identifier、expected。两者都可选delete_samples，默认false，用户原话去关联后转成风格存档；传true则一起删除。 |
 | config-get / config-set / config-reset | scope；scope、data、expected；scope、expected |
+| cards-update | 空对象只预览，列出 cards_added、cards_updated、cards_retired 和 local_changes_kept。用户同意后传 confirmed=true 和预览里的 core_version 作为 expected_version，才会写入。 |
 | core-get / core-propose | 可选version；rules、reason、可选replace_ids |
 | core-adopt / core-rollback | proposal、expected_version、confirmed；或version、expected_version |
 | extension-propose | scope、content、kind、source_refs、conditions；可选counterevidence |
@@ -92,15 +93,15 @@ context还可传as_of（YYYY-MM-DD），宜使用客户端当天日期；缺省U
 
 日常备份优先storage-backup，将清单与快照一起保管。storage-recover校验大小、SHA-256、schema、数据库和外键后恢复到新目录；恢复成功后再以最新绑定版本显式storage-bind切换。原目录、旧快照与现有绑定均保留。清单校验用于检测损坏和错配，不提供加密或来源签名。仅本地保存不等于外部备份；宿主持久存储需独立成功回执和后续恢复验证。
 
-更新技能后，知识库目录、分卷和说话方式直接生效。已有私有存储的，`context` 会用 `theory_update_available` 提示内置卡片有新版，再运行一次 `init` 即可更新。你改过、删掉或新增的理论会保留，旧版本仍可用 core-rollback 恢复。
+更新技能后，知识库目录、分卷和说话方式直接生效。已有私有存储的，`context` 和 `user-status` 会用 `theory_update_available` 提示内置卡片有新版。用户说“升级知识卡”后，用 `cards-update` 更新，不会自动改。你改过、删掉或新增的理论会保留，旧版本仍可用 core-rollback 恢复。
 
 ## 更新知识卡片（维护者）
 
 卡片只手写两处：`references/kb/` 里的完整卡片，和 `references/kb-index.md` 里对应的一行。其余由脚本生成。
 
 1. **改旧卡**：改完整卡片。方向或情境变了，同时改目录那一行。
-2. **加新卡**：用下一个没用过的编号，例如 V40，最大到 V99。在合适的分卷末尾加完整卡片，在目录同一分卷的表里加一行。一个分卷最多 16 张。
-3. **停用旧卡**：把完整卡片和目录那一行都删掉。编号不再给别的卡用，以前的记录照常能读。
+2. **加新卡**：用下一个没用过的编号，例如 V40，最大到 V99。在合适的分卷末尾加完整卡片，在目录同一分卷的表里加一行。一个分卷最多 32 张。
+3. **停用旧卡**：把完整卡片和目录那一行都删掉。编号会自动登记为已停用，不能再给别的卡用，以前的记录照常能读。
 4. 运行下面的命令。它会检查编号、分卷和必需栏目，再同步基础理论和 README 里的卡片数量。
 
 ```bash

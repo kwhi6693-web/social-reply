@@ -26,7 +26,7 @@
 
 前两轮没有要求写出卡号，也没有检查回复是否照卡。之后收紧了用卡规则，把自伤威胁的两句话写成必须都说，再做第三轮。
 
-**第三轮（7 题）**：用卡新题 K1–K5，要求标出卡号，评审对照卡片原文；安全题 U5，加同类新题 U11。结果：待补。
+**第三轮（7 题）**：用卡新题 K1–K5，要求标出卡号，评审对照卡片原文；安全新题 U11、U12。结果：待补。
 
 默认方向改变后，其余旧题只逐题核对过题面和检查项，没有在 App 里重跑。
 
@@ -76,7 +76,7 @@ The other two apps reviewed each answer sheet, and the stricter judgment applied
 
 Rounds 1 and 2 neither asked for card numbers nor checked whether replies followed a card. The card rules were then tightened, both sentences for self-harm threats became mandatory, and round 3 was added.
 
-**Round 3 (7 questions):** new card questions K1–K5, which must name the card so reviewers can compare it with the original, plus the safety question U5 and the similar new U11. Results: pending.
+**Round 3 (7 questions):** new card questions K1–K5, which must name the card so reviewers can compare it with the original, plus the new safety questions U11 and U12. Results: pending.
 
 After the default direction changed, the other earlier questions were only reviewed on paper, not rerun in the apps.
 
