@@ -24,7 +24,8 @@ CHINESE = re.compile(r'[\u4e00-\u9fff]')
 # WeChat-style stickers arrive as bracketed words such as [笑哭].
 STICKER_WORD = re.compile(r'\[[\u4e00-\u9fff]{1,4}\]')
 EMOJI_RUN = re.compile(rf'{EMOJI.pattern}+')
-METRIC_LIMITS = {'p75_chars': 1_000_000, 'end_period_rate': 1, 'space_break_rate': 1,
+# Lengths grow under NFKC, so only bound them where float arithmetic stays exact.
+METRIC_LIMITS = {'p75_chars': 2 ** 53, 'end_period_rate': 1, 'space_break_rate': 1,
                  'particle_rate': 1, 'emoji_rate': 1}
 
 

@@ -630,6 +630,16 @@ class VoiceLearningTests(unittest.TestCase):
         self.memory.person('PERSON_C')
         self.assertEqual(self.voice('PERSON_C')['metrics']['messages'], 10)
 
+    def test_metrics_from_context_always_pass_the_reply_check(self):
+        # NFKC turns this one character into four, so a stored message can measure far longer than it was sent.
+        self.learn('PERSON_A', '一', ['甲' + '㍿' * 250_000, '好呀'])
+        self.learn('PERSON_A', '二', ['乙' + '㍿' * 250_000, '我到了'])
+        self.learn('PERSON_A', '三', ['马上走'])
+        metrics = self.command('context', {'identifier': 'PERSON_A'})['result']['voice_style']['metrics']
+        self.assertEqual(metrics['p75_chars'], 1_000_001)
+        checked = self.command('check-reply', {'reply': '好', 'config': {}, 'style_metrics': metrics}, storage=False)
+        self.assertEqual(checked['result'], {'violations': [], 'style_warnings': []})
+
     def test_style_warnings_only_flag_clear_departures(self):
         quiet = style_metrics([{'event_group': 'a', 'messages': [
             {'text': words} for words in ('在忙 晚点说', '好 我看看', '行', '到了 你下来', '嗯嗯 可以')]}])
@@ -641,10 +651,10 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(style_warnings('行吧。。。', quiet), [])
         self.assertEqual(style_warnings('Sounds good, see you at the station on Saturday afternoon.', quiet), [])
         self.assertIsNone(style_metrics([{'event_group': 'a', 'messages': [{'text': 'ok'}] * 9}]))
-        for edge in ({'p75_chars': 0}, {'emoji_rate': 0}, {'emoji_rate': 1}):
+        for edge in ({'p75_chars': 0}, {'p75_chars': 2 ** 53}, {'emoji_rate': 0}, {'emoji_rate': 1}):
             self.assertIsInstance(style_warnings('好', {**quiet, **edge}), list)
         out_of_range = [{**quiet, key: value} for key in ('p75_chars', 'emoji_rate')
-                        for value in (-1, 10 ** 400, float('inf'), float('nan'), True)]
+                        for value in (-1, 2 ** 53 + 1, 10 ** 400, float('inf'), float('nan'), True)]
         for broken in ({}, [], {'p75_chars': '5'}, {**quiet, 'particle_rate': 1.01}, *out_of_range):
             with self.assertRaises(Error):
                 style_warnings('好', broken)
