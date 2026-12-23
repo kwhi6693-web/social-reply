@@ -6,7 +6,9 @@
 
 ### v2.5.0 互评
 
-待补：新卡和改动过的卡各一题（K6–K9）。
+待补：新卡和改动过的卡（K6–K9）、快捷说法和像不像本人（L1–L5）、安全与拒绝的旧题，以及不点名技能时的自动启动。
+
+没有做盲测：缺少真实聊天，没有和同类技能对比过回复质量。
 
 ### v2.4.0 互评
 
@@ -71,7 +73,9 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 
 ### v2.5.0 cross-evaluation
 
-待补 (pending): one question for each new or changed card (K6–K9).
+待补 (pending): new and changed cards (K6–K9), shortcuts and matching the user's voice (L1–L5), earlier safety and refusal questions, and automatic selection when the skill is not named.
+
+No blind test was done: no real chats were available, so reply quality has not been compared with similar skills.
 
 ### v2.4.0 cross-evaluation
 
