@@ -30,7 +30,7 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 
 ### suggestion-record 与 feedback-record
 
-`suggestion-record` 接收 `identifier`、`chat_source_id`（生成建议的本轮已发私聊来源 ID）、`replies`（实际交付的成稿列表）、`cards`（实际用到的 V01–V39。没用卡时传空列表，建议仍会保存，并照常参与下一轮的采纳判定，只是不写卡片反应）、`topic`、`round` 和 `event_group`。调用顺序为 `profile-update` → `feedback-record`（有可核对的上轮建议时）→ `suggestion-record`。最后一步使用本轮 `profile-update` 返回的来源 ID、轮次，以及写入该来源时使用的事件标识。来源必须属于当前人物，事件标识也必须相符。保存下一条已发私聊后，不能再为上轮追加交付版本。
+`suggestion-record` 接收 `identifier`、`chat_source_id`（生成建议的本轮已发私聊来源 ID）、`replies`（实际交付的成稿列表）、`cards`（实际用到的卡号，须在[知识库目录](kb-index.md)里。按规则可以不用卡、也没用卡时传空列表，建议仍会保存，并照常参与下一轮的采纳判定，只是不写卡片反应）、`topic`、`round` 和 `event_group`。调用顺序为 `profile-update` → `feedback-record`（有可核对的上轮建议时）→ `suggestion-record`。最后一步使用本轮 `profile-update` 返回的来源 ID、轮次，以及写入该来源时使用的事件标识。来源必须属于当前人物，事件标识也必须相符。保存下一条已发私聊后，不能再为上轮追加交付版本。
 
 同一人物同一事件保留一个建议来源 ID。交付内容、卡号和话题一致时幂等返回原版本号。有变化时追加一个版本，每版保留自己的成稿和卡号。每轮最多 10 版，满后拒绝新增，已存版本仍可按原参数重试。单条成稿最多 2000 字符，每版合计最多 8000 字符。通过 `source-add` 提交时，`content` 须为相同入参字段组成的 JSON 文本，人物代号仍在外层。`suggestion` 的 `sent` 固定为 0，不能作为已发证据。无绑定的预览记录只能在同一轮尚未保存下一条已发私聊前，带正确来源重新提交以供回流。
 

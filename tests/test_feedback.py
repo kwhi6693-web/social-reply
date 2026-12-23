@@ -532,8 +532,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual((match.version, match.result), (3, 'verbatim'))
 
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
-        for card in ('V00', 'V40'):
-            with self.subTest(card=card), self.assertRaisesRegex(Error, 'V01–V39'):
+        for card in ('V00', 'V98'):
+            with self.subTest(card=card), self.assertRaisesRegex(Error, 'knowledge card'):
                 self.suggestion('无效选卡', cards=[card])
         self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion'"), [])
 

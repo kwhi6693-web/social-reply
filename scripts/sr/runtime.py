@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import __version__
 from .integrity import Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
 from .memory import DIMENSIONS, UNCLASSIFIED, STYLE_DIMENSIONS, Memory, claim_dimension, claim_label
-from .knowledge import Knowledge, TOPICS
+from .knowledge import BUNDLE_REASONS, SHIPPED_RULES, Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
@@ -165,7 +165,8 @@ class Runtime:
                 "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "
                 "COALESCE(json_extract(content,'$.bubbles[#-1].chat_id'),event_group) "
                 "ELSE event_group END FROM sources WHERE person_id=? AND kind='chat' "
-                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
+                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id, "
+                + SHIPPED_RULES + " AS shipped", (identifier, *BUNDLE_REASONS))[0]
             global_config = json.loads(state['configuration']) if state['configuration'] else {}
             person_config = self.s.get_config(identifier) if identifier != 'SELF' else {}
             feedback['chat_id'] = state['chat_id']
@@ -194,6 +195,8 @@ class Runtime:
             result={'path':'FAST','person_id':identifier,'profile':profile,'user_profile':user_profile,'config':cfg,
                     'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required',
                     **feedback}
+            if Knowledge(self.s).bundled_update_available(state['shipped']):
+                result['theory_update_available'] = True
             payload = self._context_payload(result)
             if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
                 return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}

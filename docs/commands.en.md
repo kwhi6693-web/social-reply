@@ -92,7 +92,25 @@ Extensions are off by default. extension_enabled controls application; extension
 
 For routine backups, use storage-backup and keep the manifest with its snapshot. storage-recover checks size, SHA-256, schema, database integrity, and foreign keys before restoring into a new directory. Only after verified recovery, explicitly switch storage-bind using the latest binding revision. Preserve the original directory, older snapshots, and existing binding. Checksums detect corruption and mismatches; they do not provide encryption or a source signature. Local saving is not an external backup. Host persistence requires independent save evidence and a later recovery check.
 
-If you already have private storage, the active core rules in your database are not replaced by the new 39 entries automatically. The new set applies only to newly initialized storage. The knowledge index, volumes, and voice guide take effect directly from the skill package. A confirmed upgrade path for existing databases is left to a later version.
+After a skill update, the knowledge index, volumes, and voice guide take effect directly. For existing private storage, `context` returns `theory_update_available` when newer cards were shipped. Run `init` once more to apply them. Rules you changed, removed, or added are kept, and core-rollback can restore an earlier version.
+
+## Updating the knowledge cards (maintainers)
+
+Cards are hand-written in two places only: the full card in `references/kb/` and its row in `references/kb-index.md`. A script derives the rest.
+
+1. **Edit a card:** change the full card. If its direction or situation changes, edit the index row too.
+2. **Add a card:** take the next unused number, such as V40, up to V99. Add the full card to a volume and a row to the same volume's table in the index. A volume holds at most 16 cards.
+3. **Retire a card:** delete the full card and its row. Never reuse the number. Earlier records stay readable.
+4. Run the command below. It checks numbers, volumes, and required parts, then syncs the core rules and the card count in the READMEs.
+
+```bash
+python3 -B scripts/update_cards.py
+```
+
+5. If something is wrong, it names the card and the missing part without writing any file. Fix it and run again until it reports `passed`.
+6. Record the change in the CHANGELOG, raise the version, and follow the release steps. Test each changed card with at least one question in all three apps.
+
+The [Chinese version](commands.md) has a card template. Do not reuse test questions, real chats, or real names in the examples.
 
 ## Maintenance and validation
 

@@ -2,9 +2,21 @@
 import json
 import re
 import uuid
+from functools import lru_cache
 from .integrity import Error, Conflict, PUBLIC_ROOT, canonical, now, text, expected_version as require_version
 
 TOPICS={'daily','invite','boundary','conflict','uncertainty','review','general'}
+# Versions with these reasons hold the shipped cards exactly as released, so a later release can compare against them.
+BUNDLE_REASONS=('bundled foundation','bundled update')
+SHIPPED_RULES=('(SELECT json_group_array(json(data)) FROM core_rules WHERE version='
+               '(SELECT max(version) FROM core_versions WHERE reason IN (?,?)))')
+
+@lru_cache(maxsize=1)
+def bundled_rules():
+    return tuple(json.loads((PUBLIC_ROOT/'assets/theory-core.json').read_text(encoding='utf-8'))['rules'])
+
+def bundled_card_ids():
+    return {rule['id'] for rule in bundled_rules()}
 
 class Knowledge:
     def __init__(self, store):
@@ -12,15 +24,49 @@ class Knowledge:
 
     def initialize(self):
         if self.s.db.execute('SELECT 1 FROM core_active').fetchone():
-            return {'initialized':False,'core_version':self.version()}
-        rules=json.loads((PUBLIC_ROOT/'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
+            return self._update_bundled() if self.bundled_update_available() else {'initialized':False,'core_version':self.version()}
         with self.s.write('core') as db:
-            db.execute('INSERT INTO core_versions VALUES(1,?,?)',('bundled foundation',now()))
-            for rule in rules:
-                self.validate_rule(rule)
-                db.execute('INSERT INTO core_rules VALUES(?,?,?,?)',(1,rule['id'],rule['topic'],canonical(rule)))
+            self._insert_version(db,1,BUNDLE_REASONS[0],bundled_rules())
             db.execute('INSERT INTO core_active VALUES(1,1)')
         return {'initialized':True,'core_version':1}
+
+    def _insert_version(self, db, version, reason, rules):
+        db.execute('INSERT INTO core_versions VALUES(?,?,?)',(version,reason,now()))
+        for rule in rules:
+            self.validate_rule(rule)
+            db.execute('INSERT INTO core_rules VALUES(?,?,?,?)',(version,rule['id'],rule['topic'],canonical(rule)))
+
+    def _shipped_rules(self, data=None):
+        """The cards last shipped to this store, before any local change."""
+        rules=json.loads(self.s.query('SELECT '+SHIPPED_RULES+' AS data',BUNDLE_REASONS)[0]['data'] if data is None else data)
+        return {rule['id']:rule for rule in rules if rule['source_refs']==['builtin:'+rule['id']]}
+
+    def bundled_update_available(self, shipped=None):
+        return self._shipped_rules(shipped)!={rule['id']:rule for rule in bundled_rules()}
+
+    def _update_bundled(self):
+        """Adopt newly shipped cards. Cards the user changed, removed or added stay as they are."""
+        with self.s.write('core') as db:
+            previous=self.version()
+            shipped=self._shipped_rules()
+            latest={rule['id']:rule for rule in bundled_rules()}
+            active={row['id']:json.loads(row['data']) for row in self.s.query('SELECT id,data FROM core_rules WHERE version=?',(previous,))}
+            untouched={i for i,rule in active.items() if shipped.get(i)==rule}
+            merged={i:rule for i,rule in active.items() if i not in untouched}
+            merged.update({i:latest[i] for i in untouched if i in latest})
+            merged.update({i:rule for i,rule in latest.items() if i not in active and i not in shipped})
+            version=db.execute('SELECT max(version)+1 FROM core_versions').fetchone()[0]
+            self._insert_version(db,version,BUNDLE_REASONS[1],latest.values())
+            if merged!=latest:
+                version+=1
+                db.execute('INSERT INTO core_versions VALUES(?,?,?)',(version,'bundled update with local changes kept',now()))
+                db.executemany('INSERT INTO core_rules VALUES(?,?,?,?)',[(version,i,rule['topic'],canonical(rule)) for i,rule in merged.items()])
+            db.execute('UPDATE core_active SET version=?',(version,))
+        return {'initialized':False,'core_version':version,'previous_version':previous,
+                'cards_added':sorted(i for i in merged if i in latest and i not in active),
+                'cards_updated':sorted(i for i in untouched if i in latest and latest[i]!=active[i]),
+                'cards_retired':sorted(untouched-latest.keys()),
+                'local_changes_kept':sorted(i for i in latest if merged.get(i)!=latest[i])}
 
     def version(self):
         row=self.s.db.execute('SELECT version FROM core_active WHERE singleton=1').fetchone()
@@ -31,7 +77,9 @@ class Knowledge:
         if not isinstance(refs,list) or not 1<=len(refs)<=8:
             raise Error('bounded source references required')
         for ref in refs:
-            if re.fullmatch(r'builtin:V(?:0[1-9]|[1-3][0-9])',str(ref)):
+            card=re.fullmatch(r'builtin:(V(?:0[1-9]|[1-9][0-9]))',str(ref))
+            # Evidence citing a retired card stays valid while any stored version still has it.
+            if card and (card[1] in bundled_card_ids() or self.s.db.execute('SELECT 1 FROM core_rules WHERE id=?',(card[1],)).fetchone()):
                 continue
             row=self.s.db.execute("SELECT person_id,sent FROM sources WHERE id=? AND kind<>'style-sample'",(ref,)).fetchone()
             owner=None if scope=='global' else scope
@@ -53,6 +101,7 @@ class Knowledge:
         if len({r['id'] for r in rules})!=len(rules): raise Error('duplicate proposed rule IDs')
         replacements=replace_ids or []
         if not isinstance(replacements,list) or len(replacements)>64: raise Error('invalid replacements')
+        if str(reason).strip() in BUNDLE_REASONS: raise Error('this reason is reserved for shipped cards')
         proposal='T'+uuid.uuid4().hex
         data={'rules':rules,'reason':text(reason,1000),'replace_ids':replacements}
         with self.s.write('knowledge') as db:

@@ -2,13 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.3.1-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.4.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
 **A reply skill for dating and flirty private chats. Send your AI the chat text or a screenshot and get one reply that sounds like you, ready to send.**
 
-👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.3.1**
+👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.4.0**
 
 ## See it in action
 
@@ -36,8 +36,8 @@
 
    | Your app | Download | Difference |
    | --- | --- | --- |
-   | ChatGPT, Claude, and other apps that support Agent Skills | **General package** `social-reply-v2.3.1.zip` | Everything sits inside a social-reply folder |
-   | Gemini | **Gemini package** `social-reply-v2.3.1-gemini.zip` | SKILL.md is at the top level |
+   | ChatGPT, Claude, and other apps that support Agent Skills | **General package** `social-reply-v2.4.0.zip` | Everything sits inside a social-reply folder |
+   | Gemini | **Gemini package** `social-reply-v2.4.0-gemini.zip` | SKILL.md is at the top level |
 
 2. Import the ZIP with your app's upload or install skill feature. You can also unzip it by hand and reload:
    - General package: unzip it straight into your agent's skills directory.
@@ -87,7 +87,7 @@ For everyday couple chats, it currently focuses on natural wording and your own 
 - **What it won't do:** it doesn't send messages, monitor chats, or promise how the other person will react.
 - **Privacy:** the packages contain nobody's chats. Your app's model processes what you send, so check that app's privacy terms.
 
-v2.3.0 was cross-evaluated on ChatGPT, Claude, and Gemini. In the first round of 33 questions they passed 32, 30, and 30. After rule changes, a 10-question follow-up gave 10, 10, and 8. Seven questions resembled examples in the skill at the time, so those scores may be high, and they were not retested after the examples were replaced. Follow-up results for v2.3.1 are pending. See the [validation record](docs/validation.md).
+v2.3.0 was cross-evaluated on ChatGPT, Claude, and Gemini. In the first round of 33 questions they passed 32, 30, and 30. After rule changes, a 10-question follow-up gave 10, 10, and 8. Seven questions resembled examples in the skill at the time, so those scores may be high, and they were not retested after the examples were replaced. Results of the last v2.4.0 round are pending. See the [validation record](docs/validation.md).
 
 ## Documentation and license
 

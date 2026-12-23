@@ -1,10 +1,12 @@
 # 沟通辅助基础理论
 
-稳定主干保存在 assets/theory-core.json，包含39条重新概括的视频方法（来自42段视频），编号V01—V39和 builtin 来源索引稳定。规则字段为 id、topic、content、conditions、limits、source_refs。原视频、逐字稿、个人实例和私人文件定位不随发行包发布。详细内容见 [知识库目录](kb-index.md) 和 kb/ 下的分卷，编号与视频的对照见 [视频方法](video-foundations.md)；日常只读取当前主题。
+稳定主干保存在 assets/theory-core.json，由 scripts/update_cards.py 从知识库目录生成，与卡片一一对应。V01–V39 来自 42 段视频，已用过的编号和 builtin 来源索引不改作他用。规则字段为 id、topic、content、conditions、limits、source_refs。原视频、逐字稿、个人实例和私人文件定位不随发行包发布。详细内容见 [知识库目录](kb-index.md) 和 kb/ 下的分卷，编号与视频的对照见 [视频方法](video-foundations.md)；日常只读取当前主题。
 
 主题包括 daily、invite、boundary、conflict、uncertainty、review、general。判断先核对原文和代词，保留中性解释；主动可以温柔、独立可以体贴，关系意愿、活动参与和身体同意分别判断；不以沉没成本、服从、嫉妒或持续回复证明方法成功。具体表达见 [沟通方法](methods.md)。
 
 Core 的每个本地版本保存在独立 core_versions/core_rules 中，活动指针单独维护。新资料先 source-add（global 来源）再 core-propose；对比重复、矛盾及适用范围，由宿主进行语义审核。工具只自动识别同文重复和 ID 冲突，不假称能够独立解决语义矛盾。core-adopt 要求 confirmed=true、当前版本、明确采用理由及需要替换的规则ID，旧版本保持可回滚。
+
+更新技能后，内置卡片可能有新版。`context` 返回 `theory_update_available` 时，再调用一次 `init` 就会更新，并返回新增（`cards_added`）、改动（`cards_updated`）和停用（`cards_retired`）的卡号。用户改过、删掉或自己新增的规则保持原样，涉及内置卡片的列在 `local_changes_kept`。旧版本仍可用 `core-rollback` 恢复，回滚后不会再次提示同一版更新。
 
 新增个人反馈默认进入延展候选，不能直接写 Core。人物私有来源不能作为全局 Core 的直接输入；需要用户明确要求、单独脱敏整理和审核。用户删除唯一原始依据后，所有历史版本中的相关引用也会清理；隐私删除优先于历史可恢复性。此后回滚不能复活已删除证据。
 

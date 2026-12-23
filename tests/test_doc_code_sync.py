@@ -69,7 +69,6 @@ class DocCodeSyncTests(unittest.TestCase):
     def assert_knowledge_index_count(self, rules, index):
         rows = sum(line.startswith('| V') for line in index.splitlines())
         self.assertEqual(rows, len(rules), 'KB index and bundled theory rule counts differ')
-        self.assertEqual(rows, 39, 'Expected 39 bundled theory rules')
 
     def test_knowledge_index_matches_bundled_rule_count(self):
         rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
@@ -142,8 +141,7 @@ class DocCodeSyncTests(unittest.TestCase):
             for volume, contents in volumes.items()
             for card_id in KB_CARD_HEADING.findall(strip_fenced_blocks(contents))
         ]
-        expected_ids = [f'V{number:02d}' for number in range(1, 40)]
-        self.assertCountEqual([card_id for card_id, _ in cards], expected_ids, 'Card IDs differ')
+        self.assertCountEqual([card_id for card_id, _ in cards], [rule['id'] for rule in rules], 'Card IDs differ')
         card_topics = dict(cards)
         self.assertEqual(card_topics, self.index_topics(index), 'Card volumes differ from KB index')
         rule_topics = {rule['id']: rule['topic'] for rule in rules}
@@ -277,7 +275,9 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertLessEqual(named, self.commands)
         self.assertIn('`source-delete`，并传 `delete_samples: true`', safety)
         for text in (section, safety):
-            self.assertIn('明确告诉用户完全可以不', text)
+            self.assertIn('两句都要明确说出', text)
+            self.assertIn('完全可以不去见面', text)
+            self.assertIn('也不必因此维持或恢复关系', text)
             self.assertNotIn('不单独赴约', text)
 
     def test_group_chats_get_one_fixed_line_without_exceptions(self):

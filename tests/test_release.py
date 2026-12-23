@@ -18,7 +18,8 @@ SCRIPT = ROOT / 'scripts' / 'validate_skill.py'
 class BootstrapTests(unittest.TestCase):
     @unittest.skipUnless((ROOT / '.git').exists(), 'requires a Git checkout')
     def test_a35_git_archive_and_installed_cli(self):
-        excluded = ['scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py', 'scripts/build_release.py']
+        excluded = ['scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py', 'scripts/build_release.py',
+                    'scripts/update_cards.py']
         for item in excluded + ['tests/fixtures/profile-chat/M02.png']:
             self.assertTrue((ROOT / item).is_file())
         with tempfile.TemporaryDirectory() as directory:

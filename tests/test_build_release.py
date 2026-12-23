@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 import build_release  # noqa: E402
 
-LEFT_OUT = {'scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py', 'scripts/build_release.py'}
+LEFT_OUT = {'scripts/eval_pack.py', 'scripts/benchmark.py', 'scripts/validate_skill.py', 'scripts/build_release.py',
+            'scripts/update_cards.py'}
 
 
 @unittest.skipUnless((ROOT / '.git').exists(), 'requires a Git checkout')

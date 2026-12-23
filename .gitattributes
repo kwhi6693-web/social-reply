@@ -4,4 +4,5 @@ scripts/eval_pack.py export-ignore
 scripts/benchmark.py export-ignore
 scripts/validate_skill.py export-ignore
 scripts/build_release.py export-ignore
+scripts/update_cards.py export-ignore
 /tests export-ignore

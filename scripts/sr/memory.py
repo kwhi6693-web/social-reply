@@ -7,7 +7,7 @@ from .integrity import (Error, private_path, STYLE_DEFAULTS, STYLE_DESCRIPTION_L
                         person_id, sha, text, expected_version, validate_configuration)
 from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REACTION_CLAIM,
                        REACTION_PREFIX, RESULTS, SUGGESTION_CARD_LINE_LIMIT, SUGGESTION_FIELDS,
-                       USED_RESULTS, card_ids, best_match, bubble_value, sticker, reaction_text, suggestion_data)
+                       USED_RESULTS, bundled_cards, card_ids, best_match, bubble_value, sticker, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
                     PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_count_keys, sample_stats, select_voice,
                     style_ready, verified_groups, verified_messages)
@@ -276,7 +276,7 @@ class Memory:
         else:
             if not isinstance(reply_cards, list) or len(reply_cards) != len(delivery['replies']):
                 raise Error('reply_cards must match replies in length')
-            per_reply = [card_ids(group) for group in reply_cards]
+            per_reply = [bundled_cards(group) for group in reply_cards]
         delivery['cards'] = list(dict.fromkeys(card for group in per_reply for card in group))
         delivery['reply_cards'] = per_reply
         try:

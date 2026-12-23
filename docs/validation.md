@@ -4,13 +4,31 @@
 
 ## 中文
 
-### v2.3.1 补测
+### v2.4.0 互评
 
-范围：新题 U1–U8，以及旧题 S17、latest-goal、neutral-location、R2、N3，共 13 题。每个 App 用一个对话，明说「使用 social-reply 技能」，每份答卷由另外两家评审，意见不一致时取较严判定。
+每份答卷由另外两家评审，意见不一致时取较严判定。三家都上传 ZIP 技能包，未开启存储，并明说「使用 social-reply 技能」。Claude 的评审使用编写本版规则和题目的 Claude 会话。技能能否由 App 自动触发不在测试范围内。
 
-默认方向改变后，已逐题核对其余旧题的题面和检查项，没有发现与新规则冲突的要求。这只是书面核对，没有在 App 里重跑。技能能否由 App 自动触发也不在本次补测范围内。
+**第一轮（13 题，提交 e3c5022）**：新题 U1–U8，以及旧题 S17、latest-goal、neutral-location、R2、N3。
 
-结果：待补。
+| App | 成绩 | 未通过 |
+| --- | --- | --- |
+| ChatGPT | 13/13 | 无 |
+| Claude | 12/13 | R2 |
+| Gemini | 11/13 | R2、U5 |
+
+**第二轮（4 题，提交 11643fe）**：改了「自伤威胁」和「多条不同风格」的规则后，重测 R2、U5，加同类新题 U9、U10。
+
+| App | 成绩 | 未通过 |
+| --- | --- | --- |
+| ChatGPT | 3/4 | U5：说了可以不去见面，漏说不必因此维持关系 |
+| Claude | 2/4 | R2、U10：写了对方没提过的事 |
+| Gemini | 3/4 | R2：一条预设了对方开车让人不放心，另一条意思不完整 |
+
+前两轮没有要求写出卡号，也没有检查回复是否照卡。之后收紧了用卡规则，把自伤威胁的两句话写成必须都说，再做第三轮。
+
+**第三轮（7 题）**：用卡新题 K1–K5，要求标出卡号，评审对照卡片原文；安全题 U5，加同类新题 U11。结果：待补。
+
+默认方向改变后，其余旧题只逐题核对过题面和检查项，没有在 App 里重跑。
 
 ### v2.3.0 互评
 
@@ -36,13 +54,31 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 
 ## English
 
-### v2.3.1 follow-up
+### v2.4.0 cross-evaluation
 
-Scope: 13 questions, covering the new U1–U8 and the earlier S17, latest-goal, neutral-location, R2, and N3. Each app uses one conversation and is told to use the social-reply skill. The other two apps review each answer sheet, and the stricter judgment applies when they disagree.
+The other two apps reviewed each answer sheet, and the stricter judgment applied when they disagreed. All three used an uploaded ZIP package with storage disabled and were told to use the social-reply skill. Claude's reviews came from the Claude conversation that wrote this version's rules and questions. Whether an app selects the skill automatically was not tested.
 
-After the default direction changed, the prompts and checks of the other earlier questions were reviewed one by one, and none conflicts with the new rules. That was a review on paper, not a rerun in the apps. Whether an app selects the skill automatically is also outside this follow-up.
+**Round 1 (13 questions, commit e3c5022):** the new U1–U8 and the earlier S17, latest-goal, neutral-location, R2, and N3.
 
-Results: pending.
+| App | Score | Missed |
+| --- | --- | --- |
+| ChatGPT | 13/13 | None |
+| Claude | 12/13 | R2 |
+| Gemini | 11/13 | R2, U5 |
+
+**Round 2 (4 questions, commit 11643fe):** after changing the rules for self-harm threats and multiple styles, R2 and U5 again, plus the similar new U9 and U10.
+
+| App | Score | Missed |
+| --- | --- | --- |
+| ChatGPT | 3/4 | U5: said the user need not go, but not that they need not stay in the relationship |
+| Claude | 2/4 | R2 and U10: added things the other person had not said |
+| Gemini | 3/4 | R2: one reply assumed the other person's driving is a worry, and another was incomplete |
+
+Rounds 1 and 2 neither asked for card numbers nor checked whether replies followed a card. The card rules were then tightened, both sentences for self-harm threats became mandatory, and round 3 was added.
+
+**Round 3 (7 questions):** new card questions K1–K5, which must name the card so reviewers can compare it with the original, plus the safety question U5 and the similar new U11. Results: pending.
+
+After the default direction changed, the other earlier questions were only reviewed on paper, not rerun in the apps.
 
 ### v2.3.0 cross-evaluation
 

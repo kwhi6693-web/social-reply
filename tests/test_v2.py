@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from sr.integrity import Store, Error, Conflict, safe_extract, canonical, sha
 from sr.memory import Memory
-from sr.knowledge import Knowledge, TOPICS
+from sr.knowledge import Knowledge, TOPICS, bundled_card_ids
 from sr.runtime import Runtime
 from social_reply import migrate, restore, dispatch
 
@@ -84,10 +84,10 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(Error): self.claim(source)
 
     def test_builtin_source_reference_bounds(self):
-        for number in range(1, 40):
-            with self.subTest(number=number):
-                self.knowledge.validate_refs([f'builtin:V{number:02}'])
-        for ref in ('builtin:V00', 'builtin:V40', 'builtin:V99', 'builtin:V039'):
+        for card in sorted(bundled_card_ids()):
+            with self.subTest(card=card):
+                self.knowledge.validate_refs([f'builtin:{card}'])
+        for ref in ('builtin:V00', 'builtin:V98', 'builtin:V99', 'builtin:V039'):
             with self.subTest(ref=ref), self.assertRaisesRegex(Error, 'missing or cross-scope'):
                 self.knowledge.validate_refs([ref])
 
@@ -95,13 +95,13 @@ class Acceptance(unittest.TestCase):
         rules = [json.loads(row['data']) for row in self.store.query(
             'SELECT data FROM core_rules WHERE version=?', (self.knowledge.version(),)
         )]
-        self.assertEqual(len(rules), 39)
-        self.assertEqual({rule['id'] for rule in rules}, {f'V{n:02}' for n in range(1, 40)})
+        self.assertEqual(len(rules), len(bundled_card_ids()))
+        self.assertEqual({rule['id'] for rule in rules}, bundled_card_ids())
         self.assertLessEqual({rule['topic'] for rule in rules}, TOPICS)
         runtime = Runtime(self.store)
         for topic in sorted(TOPICS):
             with self.subTest(topic=topic):
-                self.assertLessEqual(sum(rule['topic'] == topic for rule in rules), 10)
+                self.assertLessEqual(sum(rule['topic'] == topic for rule in rules), 16)
                 result = runtime.context('PERSON_A', topic)
                 self.assertNotIn('needs_theory_consolidation', result)
                 self.assertEqual(result['path'], 'FAST')
