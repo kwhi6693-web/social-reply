@@ -99,7 +99,7 @@ class UpdateCardsTests(unittest.TestCase):
         self.assertEqual(errors, [])
         bundle = json.loads(files[update_cards.RULES])
         self.assertNotIn('V32', {rule['id'] for rule in bundle['rules']})
-        self.assertIn('V32', bundle['retired_ids'])
+        self.assertEqual(bundle['retired_ids'], sorted({*_BUNDLE.get('retired_ids', []), 'V32'}))
         (self.root / update_cards.RULES).write_text(files[update_cards.RULES], encoding='utf-8', newline='\n')
         self.add_card(NEW_CARD.replace(NEW, 'V32'), NEW_ROW.replace(NEW, 'V32'))
         self.assertIn('V32 已经停用过', self.problems())
