@@ -60,7 +60,7 @@ When topic-specific plus general rules exceed 32 (16 before 2.4.0), processing e
 | extension-transition | identifier, state, expected_version, confirmed; optional content (revised only) |
 | extension-rollback / extension-delete / extension-list | identifier, version, expected_version, confirmed; or scope |
 | export / restore | destination; or source, destination (new directory) |
-| import | Preview with apply=false. On confirmation send apply=true and the returned preview. Select identifier and exactly one of content or local path. Optional format, session, display_name, self_speaker, speaker_roles, group_chat, nickname_confirmed, utc_offset, fields, attachments, include_messages, claims, style_ops. See [chat import](../references/input-reading.md#导入聊天记录). |
+| import | Preview with apply=false. On confirmation send apply=true and the returned preview. Select identifier and exactly one of content or local path. Optional format, session, display_name, self_speaker, speaker_roles, group_chat, nickname_confirmed, utc_offset, fields, attachments, include_messages, claims, style_ops. See [chat import](../references/chat-import.md). |
 | migrate | records; dry-run by default, writes only with apply=true |
 | health | empty object; checks database integrity and foreign keys |
 | check-reply | reply, config; checks single-reply format, length, and avoided words only |

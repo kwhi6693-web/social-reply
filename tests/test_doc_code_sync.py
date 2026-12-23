@@ -215,16 +215,16 @@ class DocCodeSyncTests(unittest.TestCase):
                 self.assert_knowledge_volumes(index, root)
 
     def test_skill_topic_list_matches_runtime_topics(self):
-        text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        text = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
         match = re.search(r'context的topic只能是([a-z、或]+)；', text)
-        self.assertIsNotNone(match, 'SKILL.md must state the allowed context topics')
+        self.assertIsNotNone(match, 'profile-memory.md must state the allowed context topics')
         documented = set(re.split('[、或]', match.group(1)))
         self.assertEqual(documented, TOPICS)
 
     def test_voice_documentation_matches_rendered_limit_and_personas(self):
-        engine = (ROOT / 'references/profile-engine.md').read_text(encoding='utf-8')
+        card_format = (ROOT / 'references/card-format.md').read_text(encoding='utf-8')
         memory = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
-        for document in (engine, memory):
+        for document in (card_format, memory):
             limit = re.search(r'VOICE (?:整节)?至多 (\d+) 字', document)
             self.assertIsNotNone(limit, 'Expected the documented VOICE character limit')
             self.assertEqual(int(limit[1]), VOICE_LIMIT)
@@ -241,22 +241,22 @@ class DocCodeSyncTests(unittest.TestCase):
             'style_tuning': {},
         })
         self.assertEqual(len(rendered), VOICE_LIMIT)
-        self.assertEqual(engine.split(VOICE_HEADER, 1)[1].splitlines()[1:5], rendered.splitlines()[1:5])
+        self.assertEqual(card_format.split(VOICE_HEADER, 1)[1].splitlines()[1:5], rendered.splitlines()[1:5])
 
     def test_a38_voice_guidance_and_ack(self):
         import hashlib
         voice = (ROOT / 'references/voice.md').read_text(encoding='utf-8')
         self.assertNotIn('指纹', voice)
-        self.assertIn('style-notice-ack', (ROOT / 'SKILL.md').read_text(encoding='utf-8'))
+        self.assertIn('style-notice-ack', (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8'))
         guide = voice[voice.index('## 没有存储时的判断标准'):]
         self.assertEqual(hashlib.sha256(guide.encode()).hexdigest(),
                          'd411b80b6a1710b04078bd25de9fd5b274456a56bd4b5aac61cfa9270d9a325d')
 
     def test_skill_cli_subcommands_exist(self):
-        text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        text = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
         commands = set(re.findall(COMMAND_INVOCATION, text))
-        self.assertTrue(commands, 'SKILL.md must name at least one CLI invocation')
-        self.assertEqual(commands - self.commands, set(), 'SKILL.md mentions unknown commands')
+        self.assertTrue(commands, 'profile-memory.md must name at least one CLI invocation')
+        self.assertEqual(commands - self.commands, set(), 'profile-memory.md mentions unknown commands')
 
     def test_command_docs_cli_subcommands_match(self):
         for name in COMMAND_DOCS:
@@ -291,6 +291,31 @@ class DocCodeSyncTests(unittest.TestCase):
         for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
             with self.subTest(document=name):
                 self.assertNotIn('群里有明确的现实危险', (ROOT / name).read_text(encoding='utf-8'))
+
+    @staticmethod
+    def reading_size(text):
+        """Count Chinese characters plus Latin words and numbers."""
+        latin = re.sub(r'[\u4e00-\u9fff]', ' ', text)
+        return len(re.findall(r'[\u4e00-\u9fff]', text)) + len(re.findall(r'[A-Za-z0-9_]+', latin))
+
+    def test_daily_reading_stays_small(self):
+        # A user without storage who sends a screenshot reads these files plus one or two cards.
+        daily = ('SKILL.md', 'references/input-reading.md', 'references/profile-engine.md',
+                 'references/voice.md', 'references/kb-index.md')
+        rules = sum(self.reading_size((ROOT / name).read_text(encoding='utf-8')) for name in daily)
+        cards = [self.reading_size(card)
+                 for path in (ROOT / 'references/kb').glob('*.md')
+                 for card in re.split(r'(?m)^(?=## V)', path.read_text(encoding='utf-8'))[1:]]
+        self.assertLessEqual(rules + 2 * sum(cards) // len(cards), 15000)
+
+    def test_skill_routes_to_every_situational_file(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        table = skill.split('\n## 什么情况读哪个文件\n', 1)[1].split('\n## ', 1)[0]
+        for name in ('kb-index', 'voice', 'input-reading', 'profile-engine', 'card-format', 'safety',
+                     'profile-memory', 'chat-import', 'extensions', 'theory-core'):
+            with self.subTest(file=name):
+                self.assertIn(f'](references/{name}.md)', table)
+        self.assertIn('只读命中的那几张', skill)
 
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
