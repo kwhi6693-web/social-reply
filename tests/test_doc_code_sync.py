@@ -317,6 +317,13 @@ class DocCodeSyncTests(unittest.TestCase):
                 self.assertIn(f'](references/{name}.md)', table)
         self.assertIn('只读命中的那几张', skill)
 
+    def test_shortcuts_stay_in_the_same_round(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        for shortcut in ('换个思路', '急', '为什么'):
+            self.assertIn(f'\n| {shortcut}（', skill)
+        for rule in ('仍算同一轮', '不重复更新画像', '不学进用户的说话风格', '聊天截图里出现这几个字不算'):
+            self.assertIn(rule, skill)
+
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
         for name, document in (('README.md', COMMAND_DOCS[1]), ('README.zh-CN.md', COMMAND_DOCS[0]),
