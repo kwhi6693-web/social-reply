@@ -1,6 +1,6 @@
 # 沟通辅助基础理论
 
-稳定主干保存在 assets/theory-core.json，由 scripts/update_cards.py 从知识库目录生成，与卡片一一对应。V01–V39 来自 42 段视频，已用过的编号和 builtin 来源索引不改作他用。规则字段为 id、topic、content、conditions、limits、source_refs。原视频、逐字稿、个人实例和私人文件定位不随发行包发布。详细内容见 [知识库目录](kb-index.md) 和 kb/ 下的分卷，编号与视频的对照见 [视频方法](video-foundations.md)；日常只读取当前主题。
+稳定主干保存在 assets/theory-core.json，由 scripts/update_cards.py 从知识库目录生成，与卡片一一对应。V01–V41 来自 45 段视频，已用过的编号和 builtin 来源索引不改作他用。规则字段为 id、topic、content、conditions、limits、source_refs。原视频、逐字稿、个人实例和私人文件定位不随发行包发布。详细内容见 [知识库目录](kb-index.md) 和 kb/ 下的分卷，编号与视频的对照见 [视频方法](video-foundations.md)；日常只读取当前主题。
 
 主题包括 daily、invite、boundary、conflict、uncertainty、review、general。判断先核对原文和代词，保留中性解释；主动可以温柔、独立可以体贴，关系意愿、活动参与和身体同意分别判断；不以沉没成本、服从、嫉妒或持续回复证明方法成功。具体表达见 [沟通方法](methods.md)。
 

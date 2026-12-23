@@ -4,6 +4,10 @@
 
 ## 中文
 
+### v2.5.0 互评
+
+待补：新卡和改动过的卡各一题（K6–K9）。
+
 ### v2.4.0 互评
 
 每份答卷由另外两家评审，意见不一致时取较严判定。三家都上传 ZIP 技能包，未开启存储，并明说「使用 social-reply 技能」。Claude 的评审使用编写本版规则和题目的 Claude 会话。技能能否由 App 自动触发不在测试范围内。
@@ -64,6 +68,10 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 **仍未验证：** 独立干净宿主首次ZIP安装、自动加载正文的完整版本绑定、实际模型Token与首次有效回复及完整生成延迟、长期跨设备持续性，以及各操作系统上的真实宿主安装与交互。本地 Python 工具已通过 Linux、macOS、Windows 的 CI 测试，这些跨系统修复已随 v2.1.0 发布。CI徽标展示目标仓库的真实运行状态；配置文件存在不等于云端CI已通过。
 
 ## English
+
+### v2.5.0 cross-evaluation
+
+待补 (pending): one question for each new or changed card (K6–K9).
 
 ### v2.4.0 cross-evaluation
 

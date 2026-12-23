@@ -2,13 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.4.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.5.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
 **专做恋爱和暧昧私聊的回复技能：把聊天文字或截图发给 AI，拿到一条像你本人说的、可以直接发送的回复。**
 
-👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.4.0**
+👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.5.0**
 
 ## 看看效果
 
@@ -36,8 +36,8 @@
 
    | 你用的 | 下载哪个 | 区别 |
    | --- | --- | --- |
-   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | **通用包** `social-reply-v2.4.0.zip` | 文件都在 social-reply 文件夹里 |
-   | Gemini | **Gemini 包** `social-reply-v2.4.0-gemini.zip` | SKILL.md 在最外层 |
+   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | **通用包** `social-reply-v2.5.0.zip` | 文件都在 social-reply 文件夹里 |
+   | Gemini | **Gemini 包** `social-reply-v2.5.0-gemini.zip` | SKILL.md 在最外层 |
 
 2. 在 App 里用“上传技能”或“安装技能”功能导入这个 ZIP。也可以手动解压，再重新加载：
    - 通用包：直接解压到 agent 的技能目录。
@@ -72,7 +72,7 @@
 
 - **回得像你**：从你真实发出的消息里慢慢学你的语气。默认开启，随时可以说“关闭风格学习”。
 - **记得对方**：每个人一张画像，记下边界、偏好和对玩笑的反应，互不混淆，可以纠正和删除。
-- **有方法可依**：39 张方法卡，覆盖日常接梗、邀约、被推脱、被拒绝和判断兴趣等情境。
+- **有方法可依**：41 张方法卡，覆盖日常接梗、邀约、被推脱、被拒绝和判断兴趣等情境。
 - **塑造形象**：例如“在她面前我想稳重一点”，同时保留你自己的说话习惯。
 - **导入聊天记录**：支持文字、截图、txt、md、csv 和 json。
 - **安全优先**：遇到自伤、暴力、跟踪、勒索等现实危险，会停下恋爱话术，先帮你处理安全。

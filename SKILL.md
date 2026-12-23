@@ -5,7 +5,7 @@ description: Use when the user asks how to reply to a one-on-one romantic, crush
 
 # 沟通辅助
 
-版本：v2.4.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
+版本：v2.5.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
 
 ## 适用范围与默认方向
 
@@ -154,7 +154,7 @@ context的topic只能是daily、invite、boundary、conflict、uncertainty、rev
 
 ## 方法与边界
 
-V01–V39 来自 42 段视频，是一位讲解人的经验，不是科学研究。卡片会随版本更新，现有哪些卡以目录为准。阅读时只看 [知识库目录](references/kb-index.md) 和命中的分卷；[基础理论](references/theory-core.md) 的 assets/theory-core.json 是同一批条目的一句话版本，供本地工具按主题检索，不需要另外再读一遍。
+V01–V41 来自 45 段视频，是一位讲解人的经验，不是科学研究。卡片会随版本更新，现有哪些卡以目录为准。阅读时只看 [知识库目录](references/kb-index.md) 和命中的分卷；[基础理论](references/theory-core.md) 的 assets/theory-core.json 是同一批条目的一句话版本，供本地工具按主题检索，不需要另外再读一遍。
 
 有存储时，`context` 返回 `theory_update_available` 为真，说明内置卡片有新版。不自动更新，只在整条回复的最末尾提醒一句“知识卡有新版，说‘升级知识卡’就能更新”。同一对话最多提醒一次。安全、群聊和用户只要一句的轮次不提醒。用户说升级就是同意，不必再确认：先用空对象调用 `cards-update` 预览，再传 `confirmed` 和 `expected_version` 写入，然后用一两句话说明新增、改动和停用了几张，保留了哪些用户自己改过、删掉和新增的内容，以及随时可以退回。
 

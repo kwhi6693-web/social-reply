@@ -2,13 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.4.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.5.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
 **A reply skill for dating and flirty private chats. Send your AI the chat text or a screenshot and get one reply that sounds like you, ready to send.**
 
-👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.4.0**
+👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.5.0**
 
 ## See it in action
 
@@ -36,8 +36,8 @@
 
    | Your app | Download | Difference |
    | --- | --- | --- |
-   | ChatGPT, Claude, and other apps that support Agent Skills | **General package** `social-reply-v2.4.0.zip` | Everything sits inside a social-reply folder |
-   | Gemini | **Gemini package** `social-reply-v2.4.0-gemini.zip` | SKILL.md is at the top level |
+   | ChatGPT, Claude, and other apps that support Agent Skills | **General package** `social-reply-v2.5.0.zip` | Everything sits inside a social-reply folder |
+   | Gemini | **Gemini package** `social-reply-v2.5.0-gemini.zip` | SKILL.md is at the top level |
 
 2. Import the ZIP with your app's upload or install skill feature. You can also unzip it by hand and reload:
    - General package: unzip it straight into your agent's skills directory.
@@ -72,7 +72,7 @@ What do you remember?
 
 - **Sound like you:** it gradually learns your tone from messages you really sent. This is on by default, and you can say “turn off style learning” at any time.
 - **Remember them:** each person has a separate profile for boundaries, preferences, and how they react to jokes. You can correct or delete it.
-- **Work from real methods:** 39 method cards cover banter, invitations, being put off, being turned down, and reading interest.
+- **Work from real methods:** 41 method cards cover banter, invitations, being put off, being turned down, and reading interest.
 - **Shape your image:** for example, “I want to come across as calmer with her,” while keeping your own habits.
 - **Import chat history:** it accepts text, screenshots, txt, md, csv, and json.
 - **Put safety first:** when there is a real risk of self-harm, violence, stalking, or blackmail, it drops the dating advice and helps with safety first.
