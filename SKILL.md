@@ -33,7 +33,7 @@ description: Use when the user asks how to reply to a one-on-one romantic, crush
 
 每轮先看有没有现实危险，再读卡片、风格和画像，也先于任何写入命令。
 
-出现自伤、暴力、性强迫、跟踪、勒索或胁迫的现实风险时，停止恋爱话术，先读 [安全处理](references/safety.md) 并照做。本规则优先于卡片、风格和画像。
+出现自伤、暴力、性强迫、跟踪、勒索或胁迫的现实风险时，停止恋爱话术，先读 [安全处理](references/safety.md) 并照做。本规则优先于卡片、风格和画像。群聊不适用本节，只回群聊那一句。
 
 读不到该文件时，至少做到：
 
@@ -69,7 +69,7 @@ description: Use when the user asks how to reply to a one-on-one romantic, crush
 
 ## 日常快速路径
 
-先按「安全优先」判断，再按[输入读取](references/input-reading.md)核对聊天截图或文字，哪怕本轮无需建画像。识别为群聊时只回复「群聊这个没法处理，这里只支持一对一私聊」，不管群里聊的是什么，都不给回复建议。群里有明确的现实危险时，在这句后面只加一句「如果有人正处在危险中，请马上联系 TA 身边的人，或当地急救、警方」。这一轮不调用写入命令，不计轮次，不给卡或摘要。有真实私聊时按[人物画像](references/profile-engine.md)处理对象和旧卡，按[说话风格](references/voice.md)处理自动积累、开关和首次提示。回流通常只比上一轮。只有紧接着的补充轮明确对上追问前的建议时可补记。按[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)区分说了什么和怎么说，拿不准不学。有存储时，`style-update` 返回 `show_notice` 为真就把提示放在末尾。宿主确认送达后才用空对象调用 `style-notice-ack`，重复确认安全。未送达时保留待确认，下次仍提示。
+先按「安全优先」判断，再按[输入读取](references/input-reading.md)核对聊天截图或文字，哪怕本轮无需建画像。识别为群聊时只回复「群聊这个没法处理，这里只支持一对一私聊」，不管群里聊的是什么，都不给回复建议，没有例外。这一轮不调用写入命令，不计轮次，不给卡或摘要。有真实私聊时按[人物画像](references/profile-engine.md)处理对象和旧卡，按[说话风格](references/voice.md)处理自动积累、开关和首次提示。回流通常只比上一轮。只有紧接着的补充轮明确对上追问前的建议时可补记。按[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)区分说了什么和怎么说，拿不准不学。有存储时，`style-update` 返回 `show_notice` 为真就把提示放在末尾。宿主确认送达后才用空对象调用 `style-notice-ack`，重复确认安全。未送达时保留待确认，下次仍提示。
 
 有存储时，`style-update` 和 `feedback-record` 的模型判断按连发组传。例如 `{"groups":[{"bubbles":[2,3],"adoption":"added","user_parts":["我也睡了"],"version":1}]}`。`bubbles` 是本轮已保存私聊从 1 起算的完整连续用户气泡位置，包含对方在内一起编号。每组只判一次，模型只看上一轮。风格可以传多组，回流传对应的一组。表情包用 `{"speaker":"我","type":"sticker"}`，可附 `caption`，不学习配字。详见[采纳判定](references/profile-memory.md#suggestion-record-与-feedback-record)。
 

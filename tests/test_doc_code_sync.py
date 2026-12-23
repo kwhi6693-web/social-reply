@@ -276,11 +276,16 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertLessEqual({'profile-update', 'feedback-record', 'suggestion-record', 'style-update'}, named)
         self.assertLessEqual(named, self.commands)
 
-    def test_group_danger_reminder_is_consistent(self):
-        reminder = '「如果有人正处在危险中，请马上联系 TA 身边的人，或当地急救、警方」'
+    def test_group_chats_get_one_fixed_line_without_exceptions(self):
+        line = '「群聊这个没法处理，这里只支持一对一私聊」'
+        for name in ('SKILL.md', 'references/input-reading.md'):
+            with self.subTest(document=name):
+                rules = [row for row in (ROOT / name).read_text(encoding='utf-8').splitlines() if line in row]
+                self.assertEqual(len(rules), 1)
+                self.assertIn(f'只回复{line}，不管群里聊的是什么，都不给回复建议，没有例外。', rules[0])
         for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
             with self.subTest(document=name):
-                self.assertEqual((ROOT / name).read_text(encoding='utf-8').count(reminder), 1)
+                self.assertNotIn('群里有明确的现实危险', (ROOT / name).read_text(encoding='utf-8'))
 
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
