@@ -18,6 +18,8 @@ reason 可用 stable_fact、preference、boundary、correction、stable_pattern�
 
 ### profile-update
 
+调用本命令前先按[安全处理](safety.md)判断。涉及现实危险的那一轮不写入，本节其他写入命令同样如此。
+
 JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`（唯一的本轮来源）和 `ops`（结论写入列表，可以为空）。本命令接收一对一私聊。`source` 包含 `kind: "chat"`、独立事件标识 `event_group` 和按顺序排列的 `bubbles`。宿主应按气泡传入，例如 `[{"speaker":"对方","text":"转发\n我：明天见"},{"speaker":"我","text":"收到"}]`。说话人只允许“我”和“对方”。引用、转发及换行均属于该气泡正文，不得拆成新说话人。原平台有稳定消息标识时可传气泡字段 `id`（字符串），不要用截图内序号。工具生成 `content` 并保存边界，`source-get` 返回两者。同人物按气泡内容与边界去重。表情包改传 `{"speaker":"我","type":"sticker","caption":"晚安"}`，可省略 `caption`，也可附 `id`。配字不作为用户原话或对方陈述。用户键入的“[表情包]”仍是文字。旧调用仍可用纯文本 `content` 代替 `bubbles`。版本在事务内校验一次，冲突返回 `version_conflict`。重复聊天不应用 ops，轮次保持不变。该次事务实际修复旧数据时更新 `revision`，其余重复提交沿用原版本并返回“重复聊天，无变化”。
 
 - 每项 op 传 `content`、`evidence_type`、`confidence`、`reason`，还可传 `claim_id`、`status`（默认 active）、`source_refs`、`merge_from`、`boundary_statement`。人物结论的 content 以[八栏](profile-engine.md)之一开头，SELF 风格结论使用 SELF 专属标签，标签后写结论。相同结论原位更新。要改写成带条件的结论，传旧 claim_id 和新 content。标记 corrected 或 revoked 时必须指向已有结论。纠正原 hypothesis 时用 correction，hypothesis 仍只允许 pending。
@@ -28,7 +30,7 @@ JSON 请求包含 `identifier`、`expected`（最新人物版本）、`source`�
 
 ### suggestion-record 与 feedback-record
 
-`suggestion-record` 接收 `identifier`、`chat_source_id`（生成建议的本轮已发私聊来源 ID）、`replies`（实际交付的成稿列表）、`cards`（实际用到的 V01–V39，可传空列表）、`topic`、`round` 和 `event_group`。调用顺序为 `profile-update` → `feedback-record`（有可核对的上轮建议时）→ `suggestion-record`。最后一步使用本轮 `profile-update` 返回的来源 ID、轮次，以及写入该来源时使用的事件标识。来源必须属于当前人物，事件标识也必须相符。保存下一条已发私聊后，不能再为上轮追加交付版本。
+`suggestion-record` 接收 `identifier`、`chat_source_id`（生成建议的本轮已发私聊来源 ID）、`replies`（实际交付的成稿列表）、`cards`（实际用到的卡号，须在[知识库目录](kb-index.md)里。按规则可以不用卡、也没用卡时传空列表，建议仍会保存，并照常参与下一轮的采纳判定，只是不写卡片反应）、`topic`、`round` 和 `event_group`。调用顺序为 `profile-update` → `feedback-record`（有可核对的上轮建议时）→ `suggestion-record`。最后一步使用本轮 `profile-update` 返回的来源 ID、轮次，以及写入该来源时使用的事件标识。来源必须属于当前人物，事件标识也必须相符。保存下一条已发私聊后，不能再为上轮追加交付版本。
 
 同一人物同一事件保留一个建议来源 ID。交付内容、卡号和话题一致时幂等返回原版本号。有变化时追加一个版本，每版保留自己的成稿和卡号。每轮最多 10 版，满后拒绝新增，已存版本仍可按原参数重试。单条成稿最多 2000 字符，每版合计最多 8000 字符。通过 `source-add` 提交时，`content` 须为相同入参字段组成的 JSON 文本，人物代号仍在外层。`suggestion` 的 `sent` 固定为 0，不能作为已发证据。无绑定的预览记录只能在同一轮尚未保存下一条已发私聊前，带正确来源重新提交以供回流。
 

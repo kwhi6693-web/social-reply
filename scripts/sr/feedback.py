@@ -6,14 +6,14 @@ import re
 import unicodedata
 
 from .integrity import Error, text
-from .knowledge import TOPICS
+from .knowledge import TOPICS, bundled_card_ids
 
 MAX_SUGGESTION_VERSIONS = 10
 SUGGESTION_CARD_LINE_LIMIT = 120
 RESULTS = {'verbatim', 'edited', 'unused', 'unknown'}
 USED_RESULTS = {'verbatim', 'edited'}
 REACTION_CATEGORIES = ('接住展开', '平淡回应', '冷淡单字', '回避转移', '主动推进', '拒绝收住')
-CARD_ID = re.compile(r'V(?:0[1-9]|[1-3][0-9])')
+CARD_ID = re.compile(r'V(?:0[1-9]|[1-9][0-9])')
 REACTION_PREFIX = re.compile(r'\[反应\]\s*\[V[0-9]{2}\]')
 REACTION_CLAIM = re.compile(rf'\[反应\] \[({CARD_ID.pattern})\] ({"|".join(REACTION_CATEGORIES)})：.+')
 SUGGESTION_FIELDS = {'replies', 'cards', 'topic', 'round', 'event_group', 'chat_source_id'}
@@ -294,10 +294,18 @@ def model_match(messages, adoption, user_parts):
 
 
 def card_ids(cards):
-    if (not isinstance(cards, list) or len(cards) > 39 or
+    if (not isinstance(cards, list) or len(cards) > 99 or
             any(not isinstance(card, str) or not CARD_ID.fullmatch(card) for card in cards)):
-        raise Error('cards must be a list of knowledge card IDs V01–V39')
+        raise Error('cards must be a list of knowledge card IDs such as V01')
     return list(dict.fromkeys(cards))
+
+
+def bundled_cards(cards):
+    """New suggestions may only cite cards in this package; saved records keep retired IDs."""
+    cards = card_ids(cards)
+    if not bundled_card_ids().issuperset(cards):
+        raise Error('unknown knowledge card; use IDs listed in references/kb-index.md')
+    return cards
 
 
 def suggestion_data(replies, cards, topic, round, event_group):
@@ -310,7 +318,7 @@ def suggestion_data(replies, cards, topic, round, event_group):
         raise Error('suggestion topic must be a supported context topic')
     if type(round) is not int or round < 0:
         raise Error('suggestion round must be a nonnegative integer')
-    return {'replies': replies, 'cards': card_ids(cards), 'topic': topic,
+    return {'replies': replies, 'cards': bundled_cards(cards), 'topic': topic,
             'round': round, 'event_group': text(event_group, 120)}
 
 

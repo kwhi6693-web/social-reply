@@ -109,6 +109,7 @@ def migrate(store, request):
 def dispatch(store, command, request):
     m=Memory(store);k=Knowledge(store)
     if command=='init':return k.initialize()
+    if command=='cards-update':return k.update_cards(**request)
     if command=='context':return Runtime(store).context(**request)
     if command=='user-status':return Runtime(store).status(**request)
     if command=='storage-backup':return backup_bundle(store,**request)
@@ -196,7 +197,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='JSON stdin: context requires identifier; topic is daily, invite, boundary, conflict, uncertainty, review or general; custom must be a JSON object. See README.md for other command fields.')
     parser.add_argument('--data',help='explicit authorized private directory outside the skill')
     parser.add_argument('--binding',help='optional private locator file; defaults to the user state directory')
-    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, suggestion-record, feedback-record, style-update/reset, style-notice-ack, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, import, migrate, health, extract or check-reply')
+    parser.add_argument('command',help='init, context, user-status, storage-bind/status/backup/recover, profile-get/update/card, card-check, cards-update, suggestion-record, feedback-record, style-update/reset, style-notice-ack, person-add, aliases-set, source-add, claim-upsert, config-get/set/reset, core-get/propose/adopt/rollback, extension-propose/transition/rollback/delete/list, export, restore, import, migrate, health, extract or check-reply')
     args=parser.parse_args()
     store=None
     try:
@@ -219,7 +220,8 @@ def main():
                 directory=args.data if args.data else StorageBinding(args.binding).directory()
                 if args.command=='init' and not args.data:raise Error('new storage initialization requires an explicit authorized directory')
                 store=Store(directory,create=args.command=='init',
-                            read_only=args.command=='import' and request.get('apply') is not True)
+                            read_only=args.command=='import' and request.get('apply') is not True
+                            or args.command=='cards-update' and request.get('confirmed') is not True)
             except Error:
                 if args.command=='context':print(canonical({'status':'degraded','result':degraded_context()}));return 0
                 raise
@@ -236,7 +238,7 @@ def main():
         output = canonical({'status': 'succeeded', 'result': result})
         if args.command == 'context' and len(output.encode('utf-8')) + 1 > CONTEXT_BUDGET:
             output = canonical({'status': 'succeeded',
-                                'result': dict(Runtime.overflow_context(), diagnostics=diagnostics)})
+                                'result': dict(Runtime.overflow_context(result), diagnostics=diagnostics)})
         print(output)
         return 0
     except Conflict as exc:

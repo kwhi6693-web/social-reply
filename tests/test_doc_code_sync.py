@@ -15,12 +15,13 @@ from sr.knowledge import TOPICS  # noqa: E402
 from sr.voice import VOICE_HEADER, VOICE_LIMIT, render_voice  # noqa: E402
 from validate_skill import ALLOWED  # noqa: E402
 
+COMMAND_DOCS = ('docs/commands.md', 'docs/commands.en.md')
 COMMAND_INVOCATION = (
     r'\b(?:python3?|py)(?:[ \t]+-B)?[ \t]+scripts/social_reply\.py[ \t]+'
     r'''(?:(?:--data|--binding)(?:[ \t]+|=)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^ \t\r\n]+)[ \t]+)*'''
     r'([^ \t\r\n`]+)'
 )
-README_COMMAND_TABLE = re.compile(
+COMMAND_TABLE = re.compile(
     r'^[ \t]*\|[ \t]*(?:Command|命令)[ \t]*\|[^\n]*\n'
     r'[ \t]*\|[ \t]*:?-+:?[ \t]*\|[^\n]*\n'
     r'((?:[ \t]*\|[^\n]+(?:\n|$))+)',
@@ -68,7 +69,6 @@ class DocCodeSyncTests(unittest.TestCase):
     def assert_knowledge_index_count(self, rules, index):
         rows = sum(line.startswith('| V') for line in index.splitlines())
         self.assertEqual(rows, len(rules), 'KB index and bundled theory rule counts differ')
-        self.assertEqual(rows, 39, 'Expected 39 bundled theory rules')
 
     def test_knowledge_index_matches_bundled_rule_count(self):
         rules = json.loads((ROOT / 'assets/theory-core.json').read_text(encoding='utf-8'))['rules']
@@ -141,8 +141,7 @@ class DocCodeSyncTests(unittest.TestCase):
             for volume, contents in volumes.items()
             for card_id in KB_CARD_HEADING.findall(strip_fenced_blocks(contents))
         ]
-        expected_ids = [f'V{number:02d}' for number in range(1, 40)]
-        self.assertCountEqual([card_id for card_id, _ in cards], expected_ids, 'Card IDs differ')
+        self.assertCountEqual([card_id for card_id, _ in cards], [rule['id'] for rule in rules], 'Card IDs differ')
         card_topics = dict(cards)
         self.assertEqual(card_topics, self.index_topics(index), 'Card volumes differ from KB index')
         rule_topics = {rule['id']: rule['topic'] for rule in rules}
@@ -259,14 +258,50 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertTrue(commands, 'SKILL.md must name at least one CLI invocation')
         self.assertEqual(commands - self.commands, set(), 'SKILL.md mentions unknown commands')
 
-    def test_readme_cli_subcommands_match(self):
-        for name in ('README.md', 'README.zh-CN.md', 'README.zh-TW.md'):
-            with self.subTest(readme=name):
-                self.assert_readme_commands_match((ROOT / name).read_text(encoding='utf-8'))
+    def test_command_docs_cli_subcommands_match(self):
+        for name in COMMAND_DOCS:
+            with self.subTest(document=name):
+                self.assert_documented_commands_match((ROOT / name).read_text(encoding='utf-8'))
 
-    def assert_readme_commands_match(self, text):
-        table = README_COMMAND_TABLE.search(text)
-        self.assertIsNotNone(table, 'README must have a command table')
+    def test_safety_comes_before_replying_and_names_real_commands(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        safety = (ROOT / 'references/safety.md').read_text(encoding='utf-8')
+        self.assertLess(skill.index('\n## 安全优先\n'), skill.index('\n## 回复方式\n'))
+        section = skill.split('\n## 安全优先\n', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('](references/safety.md)', section)
+        self.assertIn('不调用任何写入命令', section)
+        named = set(re.findall(r'`([a-z]+(?:-[a-z]+)*)`', safety))
+        self.assertLessEqual({'profile-update', 'feedback-record', 'suggestion-record', 'style-update'}, named)
+        self.assertLessEqual(named, self.commands)
+        self.assertIn('`source-delete`，并传 `delete_samples: true`', safety)
+        for text in (section, safety):
+            self.assertIn('两句都要明确说出', text)
+            self.assertIn('完全可以不去见面', text)
+            self.assertIn('也不必因此维持或恢复关系', text)
+            self.assertNotIn('不单独赴约', text)
+
+    def test_group_chats_get_one_fixed_line_without_exceptions(self):
+        line = '「群聊这个没法处理，这里只支持一对一私聊」'
+        for name in ('SKILL.md', 'references/input-reading.md', 'docs/design-baseline-v2.3.md'):
+            with self.subTest(document=name):
+                rules = [row for row in (ROOT / name).read_text(encoding='utf-8').splitlines() if line in row]
+                self.assertEqual(len(rules), 1)
+                self.assertIn(f'只回复{line}', rules[0])
+                self.assertIn('没有例外', rules[0])
+        for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
+            with self.subTest(document=name):
+                self.assertNotIn('群里有明确的现实危险', (ROOT / name).read_text(encoding='utf-8'))
+
+    def test_readmes_link_to_the_command_docs(self):
+        # The CLI help sends users to README.md for the remaining command fields.
+        for name, document in (('README.md', COMMAND_DOCS[1]), ('README.zh-CN.md', COMMAND_DOCS[0]),
+                               ('README.zh-TW.md', COMMAND_DOCS[0])):
+            with self.subTest(readme=name):
+                self.assertIn(f']({document})', (ROOT / name).read_text(encoding='utf-8'))
+
+    def assert_documented_commands_match(self, text):
+        table = COMMAND_TABLE.search(text)
+        self.assertIsNotNone(table, 'The document must have a command table')
         table_commands = {
             part.strip().strip('`')
             for row in table.group(1).splitlines()
@@ -277,20 +312,20 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertEqual(examples - self.commands, set(), 'Unknown commands in the examples')
         self.assertEqual(self.commands - (table_commands | examples), set(), 'Undocumented CLI commands')
 
-    def test_readme_rejects_misspelled_command_examples(self):
-        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+    def test_command_docs_reject_misspelled_command_examples(self):
+        text = (ROOT / COMMAND_DOCS[1]).read_text(encoding='utf-8')
         for command in ('person-ad', 'init!'):
             with self.subTest(command=command):
                 invalid = text + f'\npy -B scripts/social_reply.py --data PRIVATE_DIR {command}\n'
                 with self.assertRaisesRegex(AssertionError, 'Unknown commands in the examples'):
-                    self.assert_readme_commands_match(invalid)
+                    self.assert_documented_commands_match(invalid)
 
-    def test_readme_accepts_windows_launcher_for_init(self):
-        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+    def test_command_docs_accept_windows_launcher_for_init(self):
+        text = (ROOT / COMMAND_DOCS[1]).read_text(encoding='utf-8')
         windows = text.replace('python3 -B scripts/social_reply.py --data PRIVATE_DIR init',
                                'py -B scripts/social_reply.py --data PRIVATE_DIR init')
         self.assertNotEqual(text, windows)
-        self.assert_readme_commands_match(windows)
+        self.assert_documented_commands_match(windows)
 
 
 if __name__ == '__main__':

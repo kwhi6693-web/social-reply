@@ -563,6 +563,23 @@ class Experience(unittest.TestCase):
         self.assertEqual(self.checked_cli('context', {'identifier': 'PERSON_A'})['voice_style']['global']['length'],
                          '常用短句描述安排')
 
+    def test_safety_cleanup_leaves_no_style_sample_or_archive(self):
+        kinds = "SELECT kind FROM sources WHERE kind IN ('style-sample','style-archive')"
+        cases = (({}, '合成原话甲', ['style-archive']), ({'delete_samples': True}, '合成原话乙', []))
+        for options, words, left in cases:
+            with self.subTest(options=options):
+                bubbles = [{'speaker': '对方', 'text': '合成来话'}, {'speaker': '我', 'text': words}]
+                chat = self.checked_cli('profile-update', dict(
+                    identifier='PERSON_A', expected=self.store.revision('person:PERSON_A'), ops=[],
+                    source=dict(kind='chat', event_group=words, bubbles=bubbles)))['source_id']
+                self.checked_cli('style-update', {'chat_source_id': chat, 'messages': [words],
+                                                  'groups': [{'bubbles': [2], 'adoption': 'own'}]})
+                self.assertEqual([row['kind'] for row in self.store.query(kinds)], ['style-sample'])
+                receipt = self.checked_cli('source-delete', dict(options, source_id=chat))
+                self.assertIs(receipt['source_deleted'], True)
+                self.assertEqual([row['kind'] for row in self.store.query(kinds)], left)
+                self.checked_cli('style-reset', {})
+
     def test_import_learning_off_keeps_profile_without_style_or_notice(self):
         self.store.configure('global', {'style_learning': False}, self.store.revision('config:global'))
         claim = dict(content='[偏好] 合成记录中对方提到散步', evidence_type='fact', confidence='medium',

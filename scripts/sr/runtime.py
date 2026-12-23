@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import __version__
 from .integrity import Error, STYLE_DEFAULTS, canonical, sha, validate_configuration
 from .memory import DIMENSIONS, UNCLASSIFIED, STYLE_DIMENSIONS, Memory, claim_dimension, claim_label
-from .knowledge import Knowledge, TOPICS
+from .knowledge import BUNDLE_REASONS, SHIPPED_RULES, TOPIC_RULE_LIMIT, Knowledge, TOPICS
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
@@ -22,7 +22,7 @@ class Runtime:
             self._dated_context(result,as_of)
             self._group_claims(result)
             if len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
-                result = self.overflow_context()
+                result = self.overflow_context(result)
             self.s.db.execute('COMMIT')
             return result
         except Exception:
@@ -71,9 +71,13 @@ class Runtime:
                                        for dimension, claim_ids in groups.items()]
 
     @staticmethod
-    def overflow_context():
+    def _card_notice(result):
+        return {key: True for key in ('theory_update_available',) if result.get(key)}
+
+    @classmethod
+    def overflow_context(cls, result):
         return {'path': 'STANDARD', 'reason': 'dated context exceeds budget; consolidate without dropping boundaries',
-                'profile_loaded': False, 'needs_profile_consolidation': True}
+                'profile_loaded': False, 'needs_profile_consolidation': True, **cls._card_notice(result)}
 
     @staticmethod
     def _context_payload(result):
@@ -111,6 +115,7 @@ class Runtime:
                     '说话风格': {'学习': '已' + learning,
                                '首次提示': '已开启（' + notice + '）' if switches['style_learning_notice'] else notice},
                     'inspection_only':True,
+                    'theory_update_available':Knowledge(self.s).bundled_update_available(),
                     'personas': {'global': personas.get('SELF'),
                                  'person': personas.get(identifier) if identifier != 'SELF' else None}}
             if identifier:
@@ -165,7 +170,8 @@ class Runtime:
                 "(SELECT CASE WHEN digest LIKE 'bubbles:%' THEN "
                 "COALESCE(json_extract(content,'$.bubbles[#-1].chat_id'),event_group) "
                 "ELSE event_group END FROM sources WHERE person_id=? AND kind='chat' "
-                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id", (identifier,))[0]
+                "AND sent=1 AND digest NOT LIKE 'bubbles:import:%' ORDER BY rowid DESC LIMIT 1) AS chat_id, "
+                + SHIPPED_RULES + " AS shipped", (identifier, *BUNDLE_REASONS))[0]
             global_config = json.loads(state['configuration']) if state['configuration'] else {}
             person_config = self.s.get_config(identifier) if identifier != 'SELF' else {}
             feedback['chat_id'] = state['chat_id']
@@ -181,12 +187,14 @@ class Runtime:
                 cfg.update({key:value for key,value in scoped_config.items()
                             if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
             cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
-            rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT 17',
-                              (core_version,topic,'general',topic))
-            if len(rows)>16:
+            if Knowledge(self.s).bundled_update_available(state['shipped']):
+                feedback['theory_update_available'] = True
+            rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT ?',
+                              (core_version,topic,'general',topic,TOPIC_RULE_LIMIT+1))
+            if len(rows)>TOPIC_RULE_LIMIT:
                 return {'path':'STANDARD','person_id':identifier,'profile':profile,'user_profile':user_profile,
                         'config':dict(cfg,**custom),'core_version':core_version,'profile_loaded':True,
-                        'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':17,
+                        'needs_theory_consolidation':True,'topic':topic,'minimum_matching_rules':TOPIC_RULE_LIMIT+1,
                         'theory_applied':False,'reason':'relevant theory exceeds the FAST budget; review or consolidate this topic without silently omitting approved rules',
                         **feedback}
             theory=[json.loads(r['data']) for r in rows]
@@ -196,7 +204,7 @@ class Runtime:
                     **feedback}
             payload = self._context_payload(result)
             if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
-                return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}
+                return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False,**self._card_notice(result)}
             self.s.db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?,?)',(identifier,topic,fingerprint,payload))
         # Query active branches only when allowed. One-turn flags cannot bypass branch review.
         cfg=dict(result['config']);cfg.update(custom)
@@ -210,7 +218,7 @@ class Runtime:
                     result['extensions'].append(dict(id=row['id'], scope=row['scope'], version=row['version'], **data))
         result['config']=cfg
         if (custom or result['extensions']) and len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
-            return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False}
+            return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False,**self._card_notice(result)}
         result['path']='FAST' if mode=='reply' else 'STANDARD'
         result['output_mode']=mode
         result['cache_hit']=hit

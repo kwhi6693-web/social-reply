@@ -416,7 +416,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         origin = self.chat('对方：下周有空吗', '生成')
         request = dict(identifier='PERSON_A', replies=['周六见', '周日见'], topic='daily',
                        round=1, event_group='生成', chat_source_id=origin)
-        self.command('suggestion-record', dict(request, cards=[]), expected_code=1)
+        cardless = self.command('suggestion-record', dict(request, cards=[]))['result']
+        self.assertEqual((cardless['duplicate'], cardless['version']), (False, 1))
         suggestion = self.command('suggestion-record', dict(
             request, cards=['V09', 'V22'], reply_cards=[['V09'], ['V22']]))['result']
         sent = self.chat('我：周日见', '发出')
@@ -424,6 +425,39 @@ class SuggestionFeedbackTests(unittest.TestCase):
             identifier='PERSON_A', chat_source_id=sent, suggestion_source_id=suggestion['source_id'],
             sent_reply='周日见', reaction='对方确认', category='接住展开'))['result']
         self.assertEqual((result['result'], result['cards']), ('verbatim', ['V22']))
+
+    def test_cardless_suggestion_is_matched_but_never_learned(self):
+        def save_chat(event, *bubbles):
+            revision = self.command('profile-get', dict(identifier='PERSON_A'))['result']['revision']
+            return self.command('profile-update', dict(
+                identifier='PERSON_A', expected=revision, ops=[],
+                source=dict(kind='chat', event_group=event,
+                            bubbles=[dict(speaker=who, text=text) for who, text in bubbles])))['result']['source_id']
+
+        reply = '收到 我傍晚过去拿'
+        origin = save_chat('取钥匙', ('对方', '钥匙我放在前台了'))
+        suggestion = self.command('suggestion-record', dict(
+            identifier='PERSON_A', replies=[reply], cards=[], topic='daily',
+            round=1, event_group='取钥匙', chat_source_id=origin))['result']
+        saved = json.loads(self.command('source-get', dict(
+            identifier='PERSON_A', source_id=suggestion['source_id']))['result']['content'])
+        self.assertEqual((saved['versions'][0]['cards'], saved['versions'][0]['reply_cards']), ([], [[]]))
+
+        sent = save_chat('拿到了', ('我', reply), ('对方', '好'))
+        feedback = self.command('feedback-record', dict(
+            identifier='PERSON_A', chat_source_id=sent, suggestion_source_id=suggestion['source_id'],
+            sent_reply=reply))['result']
+        self.assertEqual((feedback['recorded'], feedback['result'], feedback['adoption'], feedback['judged_by']),
+                         (True, 'verbatim', 'verbatim', 'code'))
+        self.assertIs(feedback['learnable'], False)
+        self.assertEqual((feedback['cards'], feedback['changes'], feedback['skipped_cards']), ([], [], []))
+        claims = self.command('profile-get', dict(identifier='PERSON_A'))['result']['claims']
+        self.assertFalse([claim for claim in claims if '[反应]' in claim['content']])
+
+        style = self.command('style-update', dict(chat_source_id=sent, messages=[reply]))['result']
+        self.assertEqual([(row['adoption'], row['learnable']) for row in style['messages']], [('verbatim', False)])
+        self.assertEqual(style['samples'], {'chats': 0, 'messages': 0})
+        self.assertIsNone(style['sample_source_id'])
 
     def test_suggestion_is_unsent_and_same_event_retry_is_idempotent(self):
         request = {'identifier': 'PERSON_A', 'replies': ['等你忙完再聊'], 'cards': ['V20'],
@@ -498,8 +532,8 @@ class SuggestionFeedbackTests(unittest.TestCase):
         self.assertEqual((match.version, match.result), (3, 'verbatim'))
 
     def test_suggestion_rejects_cards_outside_the_bundled_range(self):
-        for card in ('V00', 'V40'):
-            with self.subTest(card=card), self.assertRaisesRegex(Error, 'V01–V39'):
+        for card in ('V00', 'V98'):
+            with self.subTest(card=card), self.assertRaisesRegex(Error, 'knowledge card'):
                 self.suggestion('无效选卡', cards=[card])
         self.assertEqual(self.store.query("SELECT id FROM sources WHERE kind='suggestion'"), [])
 
