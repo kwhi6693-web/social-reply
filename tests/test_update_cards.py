@@ -1,4 +1,5 @@
 """Card maintenance and card upgrades for existing private storage. All data is synthetic."""
+from contextlib import closing
 from copy import deepcopy
 import json
 import shutil
@@ -96,8 +97,30 @@ class UpdateCardsTests(unittest.TestCase):
         self.add_card(NEW_CARD.replace('V40', 'V32'), NEW_ROW.replace('V40', 'V32'))
         self.assertIn('V32 已经停用过', self.problems())
 
-    def test_volume_limit_matches_the_context_command(self):
-        self.assertEqual(update_cards.TOPIC_LIMIT, TOPIC_RULE_LIMIT)
+    def test_everything_init_rejects_is_reported_first(self):
+        cases = {
+            'personal.md 不是可用的分卷': ('personal', NEW_ROW),
+            'V40 的一句话方向太长': ('daily', NEW_ROW.replace('合成的一句话方向', '长' * 1201)),
+            'V40 的一句话方向太长，或含有不能保存的字符': ('daily', NEW_ROW.replace('合成的一句话方向', '合成\x00方向')),
+        }
+        for message, (volume, row) in cases.items():
+            with self.subTest(message=message):
+                self.setUp()
+                if volume == 'daily':
+                    self.add_card(row=row)
+                else:
+                    (self.root / f'references/kb/{volume}.md').write_text(NEW_CARD, encoding='utf-8')
+                    index = self.root / update_cards.INDEX
+                    index.write_text(index.read_text(encoding='utf-8') + f'\n## 新分卷（kb/{volume}.md）\n\n' + row,
+                                     encoding='utf-8', newline='\n')
+                self.assertIn(message, self.problems())
+
+    def test_generated_rules_initialize_a_new_store(self):
+        self.add_card()
+        rules = json.loads(update_cards.expected_files(self.root)[1][update_cards.RULES])['rules']
+        with patch('sr.knowledge.bundled_rules', lambda: tuple(rules)), \
+                closing(Store(self.root / 'private', create=True)) as store:
+            self.assertIs(Knowledge(store).initialize()['initialized'], True)
 
     def test_problems_name_the_card(self):
         cases = {
@@ -201,6 +224,7 @@ class CardUpgradeTests(unittest.TestCase):
         result = self.upgrade()
         self.assertEqual((result['cards_added'], result['cards_updated'], result['local_changes_kept']),
                          (['V40'], ['V20'], ['V17', 'V32']))
+        self.assertEqual(result['local_rules_kept'], ['MY_RULE'])
         active = self.active()
         self.assertEqual((active['V17'], active['MY_RULE'], active['V20']), (mine, added, rules['V20']))
         self.assertNotIn('V32', active)
@@ -216,6 +240,22 @@ class CardUpgradeTests(unittest.TestCase):
         self.assertFalse(self.knowledge.bundled_update_available())
         self.assertIs(self.upgrade()['updated'], False)
         self.assertEqual(self.knowledge.version(), 1)
+
+    def test_every_standard_context_keeps_the_notice(self):
+        extra = [dict(self.active()['V17'], id=f'MY_{n}', content=f'自己加的规则{n}') for n in range(TOPIC_RULE_LIMIT)]
+        self.adopt(extra)
+        self.ship(self.new_card)
+        overflow = Runtime(self.store).context('PERSON_A')
+        self.assertEqual((overflow['path'], overflow['needs_theory_consolidation'], overflow['theory_update_available']),
+                         ('STANDARD', True, True))
+        for topic, reason in (('invite', 'compact context'), ('review', 'dated context')):
+            with self.subTest(reason=reason):
+                sizes = iter([99, 1] if reason == 'compact context' else [1, 99])
+                payload = Runtime._context_payload
+                with patch.object(Runtime, '_context_payload', staticmethod(lambda result: payload(result) + ' ' * (next(sizes) * 1024))):
+                    result = Runtime(self.store).context('PERSON_A', topic)
+                self.assertIn(reason, result['reason'])
+                self.assertIs(result['theory_update_available'], True)
 
     def test_shipped_reasons_are_reserved(self):
         with self.assertRaisesRegex(Error, 'reserved'):

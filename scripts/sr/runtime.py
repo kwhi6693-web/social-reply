@@ -22,7 +22,7 @@ class Runtime:
             self._dated_context(result,as_of)
             self._group_claims(result)
             if len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
-                result = self.overflow_context()
+                result = self.overflow_context(result)
             self.s.db.execute('COMMIT')
             return result
         except Exception:
@@ -71,9 +71,13 @@ class Runtime:
                                        for dimension, claim_ids in groups.items()]
 
     @staticmethod
-    def overflow_context():
+    def _card_notice(result):
+        return {key: True for key in ('theory_update_available',) if result.get(key)}
+
+    @classmethod
+    def overflow_context(cls, result):
         return {'path': 'STANDARD', 'reason': 'dated context exceeds budget; consolidate without dropping boundaries',
-                'profile_loaded': False, 'needs_profile_consolidation': True}
+                'profile_loaded': False, 'needs_profile_consolidation': True, **cls._card_notice(result)}
 
     @staticmethod
     def _context_payload(result):
@@ -183,6 +187,8 @@ class Runtime:
                 cfg.update({key:value for key,value in scoped_config.items()
                             if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
             cfg.update({key:value for key,value in person_config.items() if key not in STYLE_DEFAULTS and key not in {'style_tuning', 'style_tuning_explicit', 'persona'}})
+            if Knowledge(self.s).bundled_update_available(state['shipped']):
+                feedback['theory_update_available'] = True
             rows=self.s.query('SELECT data FROM core_rules WHERE version=? AND topic IN (?,?) ORDER BY CASE topic WHEN ? THEN 0 ELSE 1 END,id LIMIT ?',
                               (core_version,topic,'general',topic,TOPIC_RULE_LIMIT+1))
             if len(rows)>TOPIC_RULE_LIMIT:
@@ -196,11 +202,9 @@ class Runtime:
             result={'path':'FAST','person_id':identifier,'profile':profile,'user_profile':user_profile,'config':cfg,
                     'core_version':core_version,'theory':theory,'extensions':[],'generation':'host model required',
                     **feedback}
-            if Knowledge(self.s).bundled_update_available(state['shipped']):
-                result['theory_update_available'] = True
             payload = self._context_payload(result)
             if len(payload.encode('utf-8')) > CONTEXT_BUDGET:
-                return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False}
+                return {'path':'STANDARD','reason':'compact context exceeds budget; consolidate without dropping boundaries','profile_loaded':False,**self._card_notice(result)}
             self.s.db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?,?)',(identifier,topic,fingerprint,payload))
         # Query active branches only when allowed. One-turn flags cannot bypass branch review.
         cfg=dict(result['config']);cfg.update(custom)
@@ -214,7 +218,7 @@ class Runtime:
                     result['extensions'].append(dict(id=row['id'], scope=row['scope'], version=row['version'], **data))
         result['config']=cfg
         if (custom or result['extensions']) and len(self._context_payload(result).encode('utf-8')) > CONTEXT_BUDGET:
-            return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False}
+            return {'path':'STANDARD','reason':'context exceeds budget; consolidate approved branches without dropping boundaries','profile_loaded':False,**self._card_notice(result)}
         result['path']='FAST' if mode=='reply' else 'STANDARD'
         result['output_mode']=mode
         result['cache_hit']=hit

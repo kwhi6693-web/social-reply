@@ -5,15 +5,17 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from sr.integrity import Error, text as storable
+from sr.knowledge import TOPIC_RULE_LIMIT, TOPICS
+
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = 'references/kb-index.md'
 RULES = 'assets/theory-core.json'
 CARD_HEADING = re.compile(r'^## (V(?:0[1-9]|[1-9][0-9]))(?= |$)')
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 REQUIRED = ('来源', '情境线索', '回复方向', '不要这样', '改写示范')
-# One topic is read as a whole, so it must stay within the budget of the context command.
-TOPIC_LIMIT = 32
-CONTENT_LIMIT = 1200
+VOLUMES = TOPICS - {'general'}
 CONDITIONS = '仅当本轮语境命中该情境时采用；明确拒绝与被攻击两种情况按委婉规则处理；本轮事实与边界优先。'
 LIMITS = '一位讲解人的经验，不是科学研究；讲解人观点只作参考，以对方实际言行为准。'
 COUNTS = {
@@ -74,8 +76,6 @@ def read_index(root, errors):
                 continue
             if cells[0] in rows:
                 errors.append(f'目录里 {cells[0]} 出现了不止一次')
-            if len(cells[1]) >= CONTENT_LIMIT:
-                errors.append(f'目录里 {cells[0]} 的一句话方向太长')
             rows[cells[0]] = topic, cells[1]
     return rows
 
@@ -93,8 +93,10 @@ def expected_files(root=ROOT):
             errors.append(f'{card} 的完整卡片在 {cards[card]}.md，目录却放在 {rows[card][0]}')
     for topic in sorted(set(cards.values())):
         count = list(cards.values()).count(topic)
-        if count > TOPIC_LIMIT:
-            errors.append(f'{topic}.md 有 {count} 张卡，一个分卷最多 {TOPIC_LIMIT} 张，请合并或换分卷')
+        if count > TOPIC_RULE_LIMIT:
+            errors.append(f'{topic}.md 有 {count} 张卡，一个分卷最多 {TOPIC_RULE_LIMIT} 张，请合并或换分卷')
+        if topic not in VOLUMES:
+            errors.append(f'{topic}.md 不是可用的分卷，卡片只能放在：' + '、'.join(f'{name}.md' for name in sorted(VOLUMES)))
     current = json.loads((root / RULES).read_text(encoding='utf-8'))
     for card in sorted(cards.keys() & set(current.get('retired_ids', []))):
         errors.append(f'{card} 已经停用过，请换一个没用过的编号。如果是误停用，先恢复 {RULES} 再运行')
@@ -112,12 +114,22 @@ def expected_files(root=ROOT):
         'limits': previous.get(card, {}).get('limits', LIMITS),
         'source_refs': [f'builtin:{card}'],
     } for card in sorted(cards)]
+    # init stores these fields, so reject here whatever it would reject.
+    for rule in current['rules']:
+        for field in ('content', 'conditions', 'limits'):
+            try:
+                storable(rule[field], 1200)
+            except Error:
+                errors.append(f'{rule["id"]} 的一句话方向太长，或含有不能保存的字符')
+                break
+    if errors:
+        return errors, {}
     files = {RULES: json.dumps(current, ensure_ascii=False, indent=2) + '\n'}
     for name, pattern in COUNTS.items():
         files[name], found = re.subn(pattern, str(len(cards)), (root / name).read_text(encoding='utf-8'))
         if found != 1:
             errors.append(f'{name} 里没找到卡片数量那一句')
-    return errors, files
+    return errors, {} if errors else files
 
 
 def main():

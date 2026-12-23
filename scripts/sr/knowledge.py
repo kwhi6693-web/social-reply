@@ -78,7 +78,8 @@ class Knowledge:
         plan.update(cards_added=sorted(i for i in merged if i in latest and i not in active),
                     cards_updated=sorted(i for i in untouched if i in latest and latest[i]!=active[i]),
                     cards_retired=sorted(untouched-latest.keys()),
-                    local_changes_kept=sorted(i for i in latest if merged.get(i)!=latest[i]))
+                    local_changes_kept=sorted(i for i in latest if merged.get(i)!=latest[i]),
+                    local_rules_kept=sorted(merged.keys()-latest.keys()))
         return plan,merged,latest
 
     def version(self):

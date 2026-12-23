@@ -6,7 +6,7 @@
 
 Core 的每个本地版本保存在独立 core_versions/core_rules 中，活动指针单独维护。新资料先 source-add（global 来源）再 core-propose；对比重复、矛盾及适用范围，由宿主进行语义审核。工具只自动识别同文重复和 ID 冲突，不假称能够独立解决语义矛盾。core-adopt 要求 confirmed=true、当前版本、明确采用理由及需要替换的规则ID，旧版本保持可回滚。
 
-更新技能后，内置卡片可能有新版。`context` 和 `user-status` 返回 `theory_update_available` 时不会自动改，用户说“升级知识卡”后才用 `cards-update` 写入。空对象只预览。结果列出新增（`cards_added`）、改动（`cards_updated`）和停用（`cards_retired`）的卡号。用户改过、删掉或自己新增的规则保持原样，涉及内置卡片的列在 `local_changes_kept`。用户想把某张换成新版时，用 `core-propose` 替换。旧版本仍可用 `core-rollback` 恢复，回滚后不会再次提示同一版更新。
+更新技能后，内置卡片可能有新版。`context` 和 `user-status` 返回 `theory_update_available` 时不会自动改，用户说“升级知识卡”后才用 `cards-update` 写入。空对象只预览。结果列出新增（`cards_added`）、改动（`cards_updated`）和停用（`cards_retired`）的卡号。用户改过、删掉或自己新增的规则保持原样，改过或删掉的内置卡片列在 `local_changes_kept`，自己新增的列在 `local_rules_kept`。用户想把某张换成新版时，用 `core-propose` 替换。旧版本仍可用 `core-rollback` 恢复，回滚后不会再次提示同一版更新。
 
 新增个人反馈默认进入延展候选，不能直接写 Core。人物私有来源不能作为全局 Core 的直接输入；需要用户明确要求、单独脱敏整理和审核。用户删除唯一原始依据后，所有历史版本中的相关引用也会清理；隐私删除优先于历史可恢复性。此后回滚不能复活已删除证据。
 

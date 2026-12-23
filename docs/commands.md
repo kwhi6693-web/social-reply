@@ -53,7 +53,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
 | source-delete / person-delete | source_id，可选retain_anonymized替换摘要；或identifier、expected。两者都可选delete_samples，默认false，用户原话去关联后转成风格存档；传true则一起删除。 |
 | config-get / config-set / config-reset | scope；scope、data、expected；scope、expected |
-| cards-update | 空对象只预览，列出 cards_added、cards_updated、cards_retired 和 local_changes_kept。用户同意后传 confirmed=true 和预览里的 core_version 作为 expected_version，才会写入。 |
+| cards-update | 空对象只预览，列出 cards_added、cards_updated、cards_retired、local_changes_kept（用户改过或删掉的内置卡片）和 local_rules_kept（用户自己新增的规则）。用户同意后传 confirmed=true 和预览里的 core_version 作为 expected_version，才会写入。 |
 | core-get / core-propose | 可选version；rules、reason、可选replace_ids |
 | core-adopt / core-rollback | proposal、expected_version、confirmed；或version、expected_version |
 | extension-propose | scope、content、kind、source_refs、conditions；可选counterevidence |

@@ -53,7 +53,7 @@ When topic-specific plus general rules exceed 32 (16 before 2.4.0), processing e
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
 | source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected. Both accept optional delete_samples. The default, false, keeps the user's own messages as an unlinked style archive; true deletes them too. |
 | config-get / config-set / config-reset | scope; scope, data, expected; scope, expected |
-| cards-update | An empty object previews cards_added, cards_updated, cards_retired and local_changes_kept without writing. After the user agrees, send confirmed=true and the previewed core_version as expected_version. |
+| cards-update | An empty object previews cards_added, cards_updated, cards_retired, local_changes_kept (shipped cards the user changed or removed) and local_rules_kept (rules the user added) without writing. After the user agrees, send confirmed=true and the previewed core_version as expected_version. |
 | core-get / core-propose | optional version; rules, reason, optional replace_ids |
 | core-adopt / core-rollback | proposal, expected_version, confirmed; or version, expected_version |
 | extension-propose | scope, content, kind, source_refs, conditions; optional counterevidence |

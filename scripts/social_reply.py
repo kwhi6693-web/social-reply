@@ -238,7 +238,7 @@ def main():
         output = canonical({'status': 'succeeded', 'result': result})
         if args.command == 'context' and len(output.encode('utf-8')) + 1 > CONTEXT_BUDGET:
             output = canonical({'status': 'succeeded',
-                                'result': dict(Runtime.overflow_context(), diagnostics=diagnostics)})
+                                'result': dict(Runtime.overflow_context(result), diagnostics=diagnostics)})
         print(output)
         return 0
     except Conflict as exc:
