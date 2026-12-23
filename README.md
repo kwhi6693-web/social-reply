@@ -39,7 +39,11 @@
    | ChatGPT, Claude, and other apps that support Agent Skills | **General package** `social-reply-v2.3.1.zip` | Everything sits inside a social-reply folder |
    | Gemini | **Gemini package** `social-reply-v2.3.1-gemini.zip` | SKILL.md is at the top level |
 
-2. Import the ZIP with your app's upload or install skill feature. You can also unzip it into your agent's skills directory and reload.
+2. Import the ZIP with your app's upload or install skill feature. You can also unzip it by hand and reload:
+   - General package: unzip it straight into your agent's skills directory.
+   - Gemini package: create a `social-reply` folder inside the skills directory first, then unzip into that folder.
+
+   Either way, the entry file should end up at `skills-directory/social-reply/SKILL.md`.
 3. Send a chat and say, “Use the social-reply skill to help me reply.”
 
 **Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP and replace the old one. Existing conversations may keep using the old rules, so start a new one after updating.

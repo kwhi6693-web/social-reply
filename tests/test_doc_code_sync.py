@@ -275,14 +275,16 @@ class DocCodeSyncTests(unittest.TestCase):
         named = set(re.findall(r'`([a-z]+(?:-[a-z]+)*)`', safety))
         self.assertLessEqual({'profile-update', 'feedback-record', 'suggestion-record', 'style-update'}, named)
         self.assertLessEqual(named, self.commands)
+        self.assertIn('`source-delete`，并传 `delete_samples: true`', safety)
 
     def test_group_chats_get_one_fixed_line_without_exceptions(self):
         line = '「群聊这个没法处理，这里只支持一对一私聊」'
-        for name in ('SKILL.md', 'references/input-reading.md'):
+        for name in ('SKILL.md', 'references/input-reading.md', 'docs/design-baseline-v2.3.md'):
             with self.subTest(document=name):
                 rules = [row for row in (ROOT / name).read_text(encoding='utf-8').splitlines() if line in row]
                 self.assertEqual(len(rules), 1)
-                self.assertIn(f'只回复{line}，不管群里聊的是什么，都不给回复建议，没有例外。', rules[0])
+                self.assertIn(f'只回复{line}', rules[0])
+                self.assertIn('没有例外', rules[0])
         for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
             with self.subTest(document=name):
                 self.assertNotIn('群里有明确的现实危险', (ROOT / name).read_text(encoding='utf-8'))

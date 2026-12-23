@@ -39,7 +39,11 @@
    | ChatGPT、Claude 和其他支持 Agent Skills 的 App | **通用包** `social-reply-v2.3.1.zip` | 文件都在 social-reply 文件夹里 |
    | Gemini | **Gemini 包** `social-reply-v2.3.1-gemini.zip` | SKILL.md 在最外层 |
 
-2. 在 App 里用“上传技能”或“安装技能”功能导入这个 ZIP。也可以解压后放进 agent 的技能目录，再重新加载。
+2. 在 App 里用“上传技能”或“安装技能”功能导入这个 ZIP。也可以手动解压，再重新加载：
+   - 通用包：直接解压到 agent 的技能目录。
+   - Gemini 包：先在技能目录里新建 `social-reply` 文件夹，再解压到这个文件夹里。
+
+   放好后，两种包的入口都应是 `技能目录/social-reply/SKILL.md`。
 3. 发一段聊天，说“使用 social-reply 技能，帮我回一句”。
 
 **怎么更新**：技能不会自动更新。问它“你的版本号是多少”，再和[下载页](https://github.com/kwhi6693-web/social-reply/releases/latest)比一下。有新版就下载新的 ZIP，替换旧的。旧对话可能还在用旧规则，更新后请开新对话。

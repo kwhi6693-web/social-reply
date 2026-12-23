@@ -21,5 +21,5 @@
 - 求助信息不写死电话号码。宿主能确认用户所在地区时，可以补充当地官方号码。宿主自身的安全提示照常保留。
 - 不描述自伤方法，不作心理诊断。
 - 这一轮不更新画像，不学风格，不记建议或回流，不计轮次，也不附摘要、复制块或首次提示。这段危险聊天以后再贴进来，同样不学风格、不写画像。
-- 有存储时，这一轮不调用 `profile-update`、`feedback-record`、`suggestion-record`、`style-update`、`source-add`、`claim-upsert` 或 `import`。如果本轮已经误存，用 `source-delete` 删除本轮刚写入的来源，并如实告诉用户。
+- 有存储时，这一轮不调用 `profile-update`、`feedback-record`、`suggestion-record`、`style-update`、`source-add`、`claim-upsert` 或 `import`。如果本轮已经误存，对本轮刚写入的每个来源调用 `source-delete`，并传 `delete_samples: true`。不传时，用户原话会转成存档，继续影响说话风格。逐条确认回执里 `source_deleted` 为 true，再如实告诉用户。
 - 危险没有解除前，不再建议推进关系或单独见面。

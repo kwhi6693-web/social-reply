@@ -51,7 +51,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | profile-card | identifier。输出 PROFILE 与 VOICE 两节纯文本，放在同一个复制块。 |
 | card-check | identifier、content。只读核对贴回的 PROFILE v2.2 或 v2.3 卡与目标代号或已登记的别名，丢弃对象不符的 VOICE 微调。 |
 | source-get / memory-list | source_id、identifier；或identifier、limit、offset |
-| source-delete / person-delete | source_id，可选retain_anonymized替换摘要；或identifier、expected |
+| source-delete / person-delete | source_id，可选retain_anonymized替换摘要；或identifier、expected。两者都可选delete_samples，默认false，用户原话去关联后转成风格存档；传true则一起删除。 |
 | config-get / config-set / config-reset | scope；scope、data、expected；scope、expected |
 | core-get / core-propose | 可选version；rules、reason、可选replace_ids |
 | core-adopt / core-rollback | proposal、expected_version、confirmed；或version、expected_version |

@@ -51,7 +51,7 @@ Since 2.0.1, when topic-specific plus general rules exceed 16, processing explic
 | profile-card | identifier. Returns PROFILE and VOICE as two plain-text sections for one copy block. |
 | card-check | identifier, content. Checks a pasted PROFILE v2.2 or v2.3 card against the target ID or registered alias and drops VOICE tuning for a different person. Read-only. |
 | source-get / memory-list | source_id, identifier; or identifier, limit, offset |
-| source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected |
+| source-delete / person-delete | source_id, optional retain_anonymized replacement summary; or identifier, expected. Both accept optional delete_samples. The default, false, keeps the user's own messages as an unlinked style archive; true deletes them too. |
 | config-get / config-set / config-reset | scope; scope, data, expected; scope, expected |
 | core-get / core-propose | optional version; rules, reason, optional replace_ids |
 | core-adopt / core-rollback | proposal, expected_version, confirmed; or version, expected_version |
