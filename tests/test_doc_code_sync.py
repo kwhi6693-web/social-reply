@@ -276,6 +276,9 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertLessEqual({'profile-update', 'feedback-record', 'suggestion-record', 'style-update'}, named)
         self.assertLessEqual(named, self.commands)
         self.assertIn('`source-delete`，并传 `delete_samples: true`', safety)
+        for text in (section, safety):
+            self.assertIn('明确告诉用户完全可以不', text)
+            self.assertNotIn('不单独赴约', text)
 
     def test_group_chats_get_one_fixed_line_without_exceptions(self):
         line = '「群聊这个没法处理，这里只支持一对一私聊」'
