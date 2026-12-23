@@ -63,7 +63,7 @@ context返回资料，由宿主模型继续生成成稿。不要把完整JSON展
 | import | 传 identifier 与 content 或用户选择的本地 path。先用 apply=false 预览，确认后传 apply=true 与 preview。可选 format、session、display_name、self_speaker、speaker_roles、group_chat、nickname_confirmed、utc_offset、fields、attachments、include_messages、claims、style_ops。见[聊天导入](../references/chat-import.md)。 |
 | migrate | records；默认dry-run，apply=true才写入 |
 | health | 空对象，检查数据库与外键 |
-| check-reply | reply、config；只检查单条、长度和避用词 |
+| check-reply | reply、config；只检查单条、长度和避用词。可选 style_metrics，传 context 返回的 voice_style.metrics，会多返回 style_warnings，提醒与用户平时习惯明显不同的地方，不算违规 |
 | extract | archive、destination，可选预算；无需--data |
 | storage-status | 空对象；只检查绑定及文件存在，不等于数据库完整性或云端持久性验证 |
 | storage-bind | directory、expected、confirmed=true；expected来自storage-status的revision；不创建数据库 |

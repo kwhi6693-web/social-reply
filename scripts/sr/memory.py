@@ -10,7 +10,7 @@ from .feedback import (Match, MAX_SUGGESTION_VERSIONS, REACTION_CATEGORIES, REAC
                        USED_RESULTS, bundled_cards, card_ids, best_match, bubble_value, sticker, reaction_text, suggestion_data)
 from .voice import (NOTICE_SCOPE, STYLE_LABELS, VOICE_END, VOICE_HEADER, StyleLearningDisabled,
                     PENDING_NOTICE, classify_messages, normalized_words, render_voice, sample_count_keys, sample_stats, select_voice,
-                    style_ready, verified_groups, verified_messages)
+                    style_metrics, style_ready, verified_groups, verified_messages)
 
 MAX_CLAIMS = 48
 MAX_SOURCE_REFS = 8
@@ -378,7 +378,8 @@ class Memory:
     def voice_style(self, identifier, *, global_config=None, person_config=None):
         samples = self._style_samples(self.s.db).values()
         stats = sample_stats(samples)
-        tuning_samples = sample_stats(sample for sample in samples if sample.get('person_id') == identifier)
+        to_person = [sample for sample in samples if sample.get('person_id') == identifier]
+        tuning_samples = sample_stats(to_person)
         tuning_ready = style_ready(tuning_samples)
         ready = style_ready(stats)
         if person_config is None:
@@ -396,9 +397,11 @@ class Memory:
                   if key in STYLE_FIELDS and isinstance(value, str) and value != descriptions.get(key)}
         if identifier not in (None, 'SELF'):
             deltas.update(person_config.get('style_tuning_explicit', {}))
+        # How the user writes to this person comes first; otherwise fall back to everyone.
+        metrics = (style_metrics(to_person) if tuning_ready else None) or (style_metrics(samples) if ready else None)
         return {**self.style_switches(global_config), 'samples': stats, 'ready': ready,
                 'tuning_samples': tuning_samples, 'tuning_ready': tuning_ready,
-                'global': active, 'style_tuning': deltas}
+                'global': active, 'style_tuning': deltas, 'metrics': metrics}
 
     @staticmethod
     def _style_ops(ops):

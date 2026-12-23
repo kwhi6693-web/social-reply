@@ -17,7 +17,7 @@ from sr.integrity import ATTACHMENT_DIRECTORY, RECOVERY_MANIFEST_LIMIT, copy_man
 from sr.memory import CardCheckError, Memory, check_card
 from sr.knowledge import Knowledge
 from sr.runtime import CONTEXT_BUDGET, Runtime, degraded_context
-from sr.voice import StyleLearningDisabled
+from sr.voice import StyleLearningDisabled, style_warnings
 
 def restore(source, destination, expected_sha256=None):
     return _restore_snapshot(source, destination, expected_sha256)
@@ -210,7 +210,11 @@ def main():
         elif args.command=='storage-recover':result=recover_bundle(**request)
         elif args.command=='storage-bind':result=StorageBinding(args.binding).bind(**request)
         elif args.command=='storage-status':result=StorageBinding(args.binding).status()
-        elif args.command=='check-reply':result={'violations':Runtime.check_reply(**request)}
+        elif args.command=='check-reply':
+            compare_style='style_metrics' in request
+            metrics=request.pop('style_metrics',None)
+            result={'violations':Runtime.check_reply(**request)}
+            if compare_style:result['style_warnings']=style_warnings(request['reply'],metrics)
         elif args.command=='card-check':
             result = check_card(**request, matches_alias=lambda identifier, alias:
                                 matches_card_alias(identifier, alias, args.data, args.binding))
