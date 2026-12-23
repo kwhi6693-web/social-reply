@@ -324,6 +324,29 @@ class DocCodeSyncTests(unittest.TestCase):
         for rule in ('仍算同一轮', '不重复更新画像', '不学进用户的说话风格', '聊天截图里出现这几个字不算'):
             self.assertIn(rule, skill)
 
+    def test_quick_reply_postpones_what_is_due_and_writes_new_chats_once(self):
+        texts = {name: (ROOT / name).read_text(encoding='utf-8') for name in
+                 ('SKILL.md', 'references/card-format.md', 'references/profile-engine.md', 'references/profile-memory.md')}
+        for name, rule in (('SKILL.md', '到期的完整卡和首次提示留到下一轮'),
+                           ('SKILL.md', '画像照常更新一次，“急”只省掉展示'),
+                           ('references/card-format.md', '说“急”就先不附卡，计数不归零'),
+                           ('references/profile-engine.md', '交出后计数才归零'),
+                           ('references/profile-memory.md', '用户对已写入的聊天说“换个思路”或“急”时'),
+                           ('references/profile-memory.md', '也不调用 `style-notice-ack`')):
+            with self.subTest(document=name, rule=rule):
+                self.assertIn(rule, texts[name])
+
+    def test_style_switches_alone_route_to_the_voice_rules(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        table = skill.split('\n## 什么情况读哪个文件\n', 1)[1].split('\n## ', 1)[0]
+        rows = [row for row in table.splitlines() if '首次提示的开关' in row and '重置说话风格' in row]
+        self.assertEqual(len(rows), 1)
+        self.assertIn('](references/voice.md#5-每轮积累用户的说话风格)', rows[0])
+        voice = (ROOT / 'references/voice.md').read_text(encoding='utf-8')
+        section = voice.split('\n## 5. 每轮积累用户的说话风格\n', 1)[1].split('\n## ', 1)[0]
+        for phrase in ('关闭风格学习', '不再提示', '重置我的说话风格'):
+            self.assertIn(phrase, section)
+
     def test_description_fits_the_store_limit_and_triggers_on_a_bare_request(self):
         skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
         description = re.search(r'^description: (.+)$', skill, re.MULTILINE)[1]

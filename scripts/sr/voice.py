@@ -24,7 +24,8 @@ CHINESE = re.compile(r'[\u4e00-\u9fff]')
 # WeChat-style stickers arrive as bracketed words such as [笑哭].
 STICKER_WORD = re.compile(r'\[[\u4e00-\u9fff]{1,4}\]')
 EMOJI_RUN = re.compile(rf'{EMOJI.pattern}+')
-METRIC_KEYS = ('p75_chars', 'end_period_rate', 'space_break_rate', 'particle_rate', 'emoji_rate')
+METRIC_LIMITS = {'p75_chars': 1_000_000, 'end_period_rate': 1, 'space_break_rate': 1,
+                 'particle_rate': 1, 'emoji_rate': 1}
 
 
 class StyleLearningDisabled(Error):
@@ -198,7 +199,10 @@ def style_warnings(reply, metrics):
     """Point out clear departures from the user's habits. Advisory only, never a violation."""
     if metrics is None:
         return []
-    if not isinstance(metrics, dict) or any(type(metrics.get(key)) not in (int, float) for key in METRIC_KEYS):
+    # The range check also rejects NaN, infinity and integers too large to convert to float.
+    if not isinstance(metrics, dict) or any(
+            type(metrics.get(key)) not in (int, float) or not 0 <= metrics[key] <= limit
+            for key, limit in METRIC_LIMITS.items()):
         raise Error('style_metrics must be the metrics object returned by context')
     if not isinstance(reply, str) or not CHINESE.search(reply):
         return []

@@ -641,7 +641,11 @@ class VoiceLearningTests(unittest.TestCase):
         self.assertEqual(style_warnings('行吧。。。', quiet), [])
         self.assertEqual(style_warnings('Sounds good, see you at the station on Saturday afternoon.', quiet), [])
         self.assertIsNone(style_metrics([{'event_group': 'a', 'messages': [{'text': 'ok'}] * 9}]))
-        for broken in ({}, [], {'p75_chars': '5'}):
+        for edge in ({'p75_chars': 0}, {'emoji_rate': 0}, {'emoji_rate': 1}):
+            self.assertIsInstance(style_warnings('好', {**quiet, **edge}), list)
+        out_of_range = [{**quiet, key: value} for key in ('p75_chars', 'emoji_rate')
+                        for value in (-1, 10 ** 400, float('inf'), float('nan'), True)]
+        for broken in ({}, [], {'p75_chars': '5'}, {**quiet, 'particle_rate': 1.01}, *out_of_range):
             with self.assertRaises(Error):
                 style_warnings('好', broken)
 
