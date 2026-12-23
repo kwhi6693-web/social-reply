@@ -233,6 +233,18 @@ class CardUpgradeTests(unittest.TestCase):
         self.assertEqual((self.active()['V17'], self.active()['MY_RULE']), (mine, added))
         self.assertIs(self.upgrade()['updated'], False)
 
+    def test_a_changed_card_is_still_reported_as_changed_after_retirement(self):
+        mine = dict(self.active()['V32'], content='用户自己改的相处方法')
+        self.adopt([mine, dict(mine, id='MY_RULE', content='用户自己加的规则')], ['V32'])
+        rules = self.ship(lambda rules: rules.pop('V32'))
+        for number in range(2):
+            with self.subTest(upgrade=number):
+                rules['V20']['content'] = f'新版调侃{number}'
+                result = self.upgrade()
+                self.assertEqual((result['local_changes_kept'], result['local_rules_kept'], result['cards_retired']),
+                                 (['V32'], ['MY_RULE'], []))
+                self.assertEqual(self.active()['V32'], mine)
+
     def test_rollback_is_respected_until_newer_cards_ship(self):
         self.ship(lambda rules: rules['V17'].update(content='新版方向'))
         version = self.upgrade()['core_version']

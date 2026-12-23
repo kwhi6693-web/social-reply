@@ -71,6 +71,8 @@ class Knowledge:
         active={row['id']:json.loads(row['data']) for row in self.s.query('SELECT id,data FROM core_rules WHERE version=?',(version,))}
         plan={'core_version':version,'update_available':shipped!=latest}
         if not plan['update_available']: return plan,active,latest
+        # A changed card stays a changed card, even after its shipped version is retired.
+        ever_shipped={row['id'] for row in self.s.query('SELECT DISTINCT r.id FROM core_rules r JOIN core_versions v ON v.version=r.version WHERE v.reason IN (?,?)',BUNDLE_REASONS)}
         untouched={i for i,rule in active.items() if shipped.get(i)==rule}
         merged={i:rule for i,rule in active.items() if i not in untouched}
         merged.update({i:latest[i] for i in untouched if i in latest})
@@ -78,8 +80,8 @@ class Knowledge:
         plan.update(cards_added=sorted(i for i in merged if i in latest and i not in active),
                     cards_updated=sorted(i for i in untouched if i in latest and latest[i]!=active[i]),
                     cards_retired=sorted(untouched-latest.keys()),
-                    local_changes_kept=sorted(i for i in latest if merged.get(i)!=latest[i]),
-                    local_rules_kept=sorted(merged.keys()-latest.keys()))
+                    local_changes_kept=sorted(i for i in latest.keys()|(merged.keys()&ever_shipped) if merged.get(i)!=latest.get(i)),
+                    local_rules_kept=sorted(merged.keys()-latest.keys()-ever_shipped))
         return plan,merged,latest
 
     def version(self):
