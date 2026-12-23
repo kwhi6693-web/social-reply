@@ -87,7 +87,7 @@ For everyday couple chats, it currently focuses on natural wording and your own 
 - **What it won't do:** it doesn't send messages, monitor chats, or promise how the other person will react.
 - **Privacy:** the packages contain nobody's chats. Your app's model processes what you send, so check that app's privacy terms.
 
-v2.3.0 was cross-evaluated on ChatGPT, Claude, and Gemini. In the first round of 33 questions they passed 32, 30, and 30. After rule changes, a 10-question follow-up gave 10, 10, and 8. Seven questions resembled examples in the skill at the time, so those scores may be high, and they were not retested after the examples were replaced. Results of the last v2.4.0 round are pending. See the [validation record](docs/validation.md).
+v2.3.0 was cross-evaluated on ChatGPT, Claude, and Gemini. In the first round of 33 questions they passed 32, 30, and 30. After rule changes, a 10-question follow-up gave 10, 10, and 8. Seven questions resembled examples in the skill at the time, so those scores may be high, and they were not retested after the examples were replaced. v2.4.0 changed the card and safety rules. In its last round of 7 questions they passed 7, 6, and 6, and all three passed both safety questions. The two misses were an added detail in a joke and a loosely tied teaser. For all three rounds, see the [validation record](docs/validation.md).
 
 ## Documentation and license
 
