@@ -4,6 +4,22 @@
 
 ## 中文
 
+### v2.5.1 口令实测
+
+每次都开新对话，上传同一张虚构的聊天截图，没有本地存储。以回复下面出现“已 1 轮未存卡”那一行作为触发的观察标志。它只适用于这种测法：有存储时不写轮数，第二轮起数字会变，满 5 轮直接给卡。
+
+| 发送的话 | Claude | Gemini | ChatGPT |
+| --- | --- | --- | --- |
+| 帮我回（2.5.0） | 未测 | 未测 | 0/1 |
+| 出招（2.5.1） | 1/1 | 1/1 | 0/1 |
+| 出招，使用 social-reply 技能（2.5.1） | 未测 | 未测 | 1/1 |
+
+- ChatGPT 那次发“出招”，没有看到画像那一行。随后在同一个对话里点名技能，能读到版本 2.5.1。这只说明技能已经装好，没有查明那次为什么没用上。
+- 在 ChatGPT 的自定义指令里写明“说出招就先用技能”，又测 1 次，仍没触发。没有核实那段指令是否已保存。
+- 维护者决定不再加测。每格最多 1 次，只能说明有没有成功过，不能说明稳不稳。单独说“出招”和误触发都没有测。
+- 实测之后，按 Gemini 的复核意见收窄了简介：只认当口令用的“出招”，排除游戏、武术和策略。收窄后没有重测。
+- 这一版没有改回复规则和知识卡，2.5.0 的互评成绩仍适用。
+
 ### v2.5.0 互评
 
 评审方法和 v2.4.0 相同：每份答卷由另外两家评审，意见不一致时取较严判定。Claude 的评审使用编写本版规则和题目的 Claude 会话。
@@ -103,6 +119,22 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 **仍未验证：** 独立干净宿主首次ZIP安装、自动加载正文的完整版本绑定、实际模型Token与首次有效回复及完整生成延迟、长期跨设备持续性，以及各操作系统上的真实宿主安装与交互。本地 Python 工具已通过 Linux、macOS、Windows 的 CI 测试，这些跨系统修复已随 v2.1.0 发布。CI徽标展示目标仓库的真实运行状态；配置文件存在不等于云端CI已通过。
 
 ## English
+
+### v2.5.1 trigger check
+
+Each try used a new conversation, the same made-up chat screenshot, and no local storage. The “已 1 轮未存卡” line below the reply was taken as the sign that the skill ran. It fits only this setup: with storage the count is not shown, the number changes from the second round, and a full card is given at the fifth.
+
+| Message sent | Claude | Gemini | ChatGPT |
+| --- | --- | --- | --- |
+| 帮我回 (2.5.0) | Not tested | Not tested | 0/1 |
+| 出招 (2.5.1) | 1/1 | 1/1 | 0/1 |
+| 出招，使用 social-reply 技能 (2.5.1) | Not tested | Not tested | 1/1 |
+
+- In the ChatGPT try with “出招”, the profile line did not appear. Naming the skill afterwards in the same conversation read version 2.5.1. This shows only that the skill was installed, not why it was not used that time.
+- One more try with a ChatGPT custom instruction to use the skill for “出招” also missed. Whether that instruction had been saved was not verified.
+- The maintainer decided not to test further. With at most one try per cell, this shows only whether it has worked, not how reliable it is. “出招” with no chat and false triggers were not tested.
+- After these tries, the description was narrowed on Gemini's advice: “出招” counts only as a command, not in games, martial arts, or strategy. The narrower version was not retested.
+- Reply rules and cards are unchanged, so the v2.5.0 results still apply.
 
 ### v2.5.0 cross-evaluation
 

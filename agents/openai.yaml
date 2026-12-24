@@ -1,6 +1,6 @@
 interface:
   display_name: 沟通辅助
-  short_description: 发聊天截图或文字，直接帮你回。专注恋爱与暧昧私聊，会记住对方，也会学你的语气
+  short_description: 发聊天截图，说“出招”，直接帮你回。专注恋爱与暧昧私聊，会记住对方，也会学你的语气
   default_prompt: 使用 $social-reply，结合真实语境和我的表达偏好，帮我拟一条自然合适的回复。
   icon_small: assets/icon.svg
   icon_large: assets/icon.svg
