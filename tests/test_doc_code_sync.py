@@ -354,6 +354,9 @@ class DocCodeSyncTests(unittest.TestCase):
         self.assertLessEqual(len(description), 550)
         for phrase in ('帮我回', '怎么回', '没说明关系也用', '不用于邮件'):
             self.assertIn(phrase, description)
+        # Hosts may shorten descriptions, so the trigger word has to come first.
+        self.assertIn('出招', description[:60])
+        self.assertIn('\n| 出招（口令） |', skill)
 
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.

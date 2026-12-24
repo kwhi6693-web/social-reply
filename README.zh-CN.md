@@ -2,13 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.5.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.5.1-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
 **专做恋爱和暧昧私聊的回复技能：把聊天文字或截图发给 AI，拿到一条像你本人说的、可以直接发送的回复。**
 
-👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.5.0**
+👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.5.1**
 
 ## 看看效果
 
@@ -36,8 +36,8 @@
 
    | 你用的 | 点这里下载 | 区别 |
    | --- | --- | --- |
-   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | [**通用包** social-reply-v2.5.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0.zip) | 文件都在 social-reply 文件夹里 |
-   | Gemini | [**Gemini 包** social-reply-v2.5.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0-gemini.zip) | SKILL.md 在最外层 |
+   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | [**通用包** social-reply-v2.5.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip) | 文件都在 social-reply 文件夹里 |
+   | Gemini | [**Gemini 包** social-reply-v2.5.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1-gemini.zip) | SKILL.md 在最外层 |
 
 2. 在 App 里用“上传技能”或“安装技能”功能导入这个 ZIP。手机上找不到上传入口时，用电脑打开网页版上传。也可以手动解压，再重新加载：
    - 通用包：直接解压到 agent 的技能目录。
@@ -49,7 +49,7 @@
 **让电脑上的 AI 助手帮你装**：在 Claude Code、Codex 这类能操作文件的助手里，发这一句：
 
 ```text
-帮我安装这个技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0.zip 。解压到你的技能目录，装好后告诉我版本号。
+帮我安装这个技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip 。解压到你的技能目录，装好后告诉我版本号。
 ```
 
 **怎么更新**：技能不会自动更新。问它“你的版本号是多少”，再和[下载页](https://github.com/kwhi6693-web/social-reply/releases/latest)比一下。有新版就下载新的 ZIP，替换旧的。旧对话可能还在用旧规则，更新后请开新对话。有本地存储的，再说一句“升级知识卡”，就能把本地的卡片也换成新版。
@@ -58,10 +58,11 @@
 
 ## 怎么用
 
-直接发聊天文字或截图，不用先建档或填问卷。
+**发聊天截图或文字，再说“出招”，就会用这个技能。** 不用先建档或填问卷。App 偶尔没认出来时，说“用 social-reply 帮我回”。
 
 ```text
-帮我回一句。
+出招。
+出招，温柔一点。
 不像我，短一点，少点客套。
 换个思路。
 急。

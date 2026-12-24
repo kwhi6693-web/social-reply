@@ -2,13 +2,13 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.5.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.5.1-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
 **A reply skill for dating and flirty private chats. Send your AI the chat text or a screenshot and get one reply that sounds like you, ready to send.**
 
-👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.5.0**
+👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.5.1**
 
 ## See it in action
 
@@ -36,8 +36,8 @@
 
    | Your app | Download | Difference |
    | --- | --- | --- |
-   | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.5.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0.zip) | Everything sits inside a social-reply folder |
-   | Gemini | [**Gemini package** social-reply-v2.5.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0-gemini.zip) | SKILL.md is at the top level |
+   | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.5.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip) | Everything sits inside a social-reply folder |
+   | Gemini | [**Gemini package** social-reply-v2.5.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1-gemini.zip) | SKILL.md is at the top level |
 
 2. Import the ZIP with your app's upload or install skill feature. If you can't find it on your phone, upload from the web version on a computer. You can also unzip it by hand and reload:
    - General package: unzip it straight into your agent's skills directory.
@@ -49,7 +49,7 @@
 **Let an assistant on your computer install it:** in Claude Code, Codex, or another assistant that can work with files, send:
 
 ```text
-Install this skill for me: https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.0/social-reply-v2.5.0.zip . Unzip it into your skills directory, then tell me its version number.
+Install this skill for me: https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip . Unzip it into your skills directory, then tell me its version number.
 ```
 
 **Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP and replace the old one. Existing conversations may keep using the old rules, so start a new one after updating. If you use local storage, also say “upgrade the knowledge cards” to bring its cards up to date.
@@ -58,9 +58,10 @@ Use the packages attached to the release, not the Source code archives that GitH
 
 ## How to use it
 
-Send chat text or a screenshot. There is no profile to set up and no questionnaire.
+**Send a chat screenshot or text and say “出招” (chū zhāo, “make a move”) to use this skill.** There is no profile to set up and no questionnaire. If the app misses it, say “use social-reply to help me reply.”
 
 ```text
+出招
 Help me reply.
 That doesn't sound like me. Shorter, less formal.
 Try a different angle.

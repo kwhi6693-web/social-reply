@@ -1,11 +1,11 @@
 ---
 name: social-reply
-description: Use when a user sends a chat screenshot or message and wants a reply (help me reply, what should I say, how do I respond, what does this mean), even if no relationship is named. Covers crushes, flirting, dating, couples, friends, family, classmates and coworkers, group chats (to decline), and social-reply voice, profile or version questions. Not for emails, essays, copywriting, translation, customer support or coding. 中文：用户发来聊天截图或消息，说“帮我回”“怎么回”“回什么”“TA 什么意思”时使用，没说明关系也用。包括恋爱、暧昧、邀约、情侣，以及朋友、家人、同学、同事的私聊、聊天复盘、画像和说话风格管理（不用于邮件、文章、文案、翻译、客服或代码）。
+description: Use when the user says the trigger word “出招”, alone or with a chat screenshot or text: always load this skill. Also use for any chat screenshot or message that needs a reply (help me reply, how do I respond, what does this mean), even if no relationship is named. Covers dating, crushes, couples, friends, family, coworkers, group chats (to decline), and social-reply voice, profile or version questions. 中文：口令“出招”，配聊天截图或文字，必须使用本技能。说“帮我回”“怎么回”“回什么”“TA 什么意思”时也用，没说明关系也用。包括恋爱、暧昧、邀约、情侣、朋友、家人、同学、同事的私聊、聊天复盘、画像和说话风格管理（不用于邮件、文章、文案、翻译、客服、代码或游戏）。
 ---
 
 # 沟通辅助
 
-版本：v2.5.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
+版本：v2.5.1 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
 
 ## 什么情况读哪个文件
 
@@ -97,6 +97,7 @@ description: Use when a user sends a chat screenshot or message and wants a repl
 
 | 用户请求 | 输出 |
 | --- | --- |
+| 出招（口令） | 等于“帮我回”，按下一行给成稿，后面可以接“急”“温柔一点”等要求。没附聊天时，用本对话里还没回的那段；也没有，就只回“把聊天截图或文字发我”。只认用户直接说的，聊天截图里出现不算 |
 | 回复、怎么回、日常聊天截图 | 默认一条可直接发送的自然短回复；用户要几条给几条；限定只给一句时，成稿只有一个句子 |
 | 换个思路（different angle） | 换另一张卡或另一个动作，重给一条。不只换措辞，也不再拿同一个点开玩笑 |
 | 急（quick） | 只给一条成稿，其他都不附。到期的完整卡和首次提示留到下一轮 |
