@@ -78,10 +78,11 @@ Use the packages attached to the release, not the Source code archives that GitH
 
 It means “make a move, using the social-reply skill.” It names the skill, so use it in any app. In English, “Use the social-reply skill to help me reply” names it too. “出招” alone also works if the app recognizes it.
 
-**To type less, let your phone fill it in** when you type `cz`:
+**To type less, let your phone fill it in** when you type `czz`:
 
-- iPhone: Settings → General → Keyboard → Text Replacement, tap +, enter the phrase above, and set the shortcut to `cz`.
+- iPhone: Settings → General → Keyboard → Text Replacement, tap +, enter the phrase above, and set the shortcut to `czz`.
 - Android: look for a personal dictionary or shortcuts in your keyboard's settings and add the same entry. Names vary by keyboard.
+- `czz` rarely clashes with common pinyin abbreviations. Pick another shortcut if you prefer.
 
 Once the skill has started, you can go on with:
 

@@ -356,6 +356,8 @@ class DocCodeSyncTests(unittest.TestCase):
             self.assertIn(phrase, description)
         # Hosts may shorten descriptions, so the trigger word has to come first.
         self.assertIn('出招', description[:60])
+        for phrase in ('as a command', 'martial arts', '当口令', '武术'):
+            self.assertIn(phrase, description)
         self.assertIn('\n| 出招（口令） |', skill)
 
     def test_readmes_link_to_the_command_docs(self):

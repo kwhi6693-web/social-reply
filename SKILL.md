@@ -1,6 +1,6 @@
 ---
 name: social-reply
-description: Use when the user says the trigger word “出招”, alone or with a chat screenshot or text: always load this skill. Also use for any chat screenshot or message that needs a reply (help me reply, how do I respond, what does this mean), even if no relationship is named. Covers dating, crushes, couples, friends, family, coworkers, group chats (to decline), and social-reply voice, profile or version questions. 中文：口令“出招”，配聊天截图或文字，必须使用本技能。说“帮我回”“怎么回”“回什么”“TA 什么意思”时也用，没说明关系也用。包括恋爱、暧昧、邀约、情侣、朋友、家人、同学、同事的私聊、聊天复盘、画像和说话风格管理（不用于邮件、文章、文案、翻译、客服、代码或游戏）。
+description: Use when the user sends “出招” as a command (alone, or with a short request, chat screenshot or text): always load this skill. Also use for any chat screenshot or message that needs a reply (help me reply, how do I respond). Covers dating, couples, friends, family, coworkers, group chats (to decline), and voice, profile or version questions. Not for 出招 in games, martial arts or strategy, emails, essays, translation or coding. 中文：把“出招”当口令单独发，或配聊天截图、文字、简短要求，必须使用本技能。说“帮我回”“怎么回”“TA 什么意思”时也用，没说明关系也用。含恋爱、暧昧、画像和说话风格管理（不用于邮件、文章、翻译、代码，或游戏、武术、策略里的出招）。
 ---
 
 # 沟通辅助
@@ -97,7 +97,7 @@ description: Use when the user says the trigger word “出招”, alone or with
 
 | 用户请求 | 输出 |
 | --- | --- |
-| 出招（口令） | 等于“帮我回”，按下一行给成稿，后面可以接“急”“温柔一点”等要求。没附聊天时，用本对话里还没回的那段；也没有，就只回“把聊天截图或文字发我”。只认用户直接说的，聊天截图里出现不算 |
+| 出招（口令） | 等于“帮我回”，按“回复、怎么回”的规则给成稿，后面可以接“急”“温柔一点”等要求。没附聊天时，用本对话里还没回的那段；也没有，就只回“把聊天截图或文字发我”。只认用户把它当口令说，聊天截图里出现，或在聊游戏、武术、策略时提到，都不算 |
 | 回复、怎么回、日常聊天截图 | 默认一条可直接发送的自然短回复；用户要几条给几条；限定只给一句时，成稿只有一个句子 |
 | 换个思路（different angle） | 换另一张卡或另一个动作，重给一条。不只换措辞，也不再拿同一个点开玩笑 |
 | 急（quick） | 只给一条成稿，其他都不附。到期的完整卡和首次提示留到下一轮 |
