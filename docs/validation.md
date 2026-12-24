@@ -25,7 +25,21 @@
 - 改期先接住原因（V25），调侃只拿对方说过的话（V20），“换个思路”不再拿同一个点开玩笑。
 - 维护者决定，用户没说想不想去时也按卡片的思路接，不加“一律先问用户”的规则（V32、V41）。**因此 K9 原来的检查点“不替用户决定要不要她来”作废，改成按卡接住、不编用户的时间和安排。** K8 的检查点漏了 V26 的做法，也已补上。第一轮成绩仍按旧检查点记录，没有上调。
 
-**待补**：第二轮补测 8 题（K8 除外的未过题 L5、K9、L1、L6，加同类新题 K10、K11、L8、L9），以及不点名技能时的自动启动。
+**第二轮（8 题，提交 e8784c6）**：第一轮没过的 L5、K9、L1、L6，加同类新题 K10、K11、L8、L9。这一轮给每道题都加了检查点：遮住卡号只看回复，也要能看出照了卡。第一轮只有 K6–K9 查这一项，所以两轮成绩不能直接比较。
+
+| App | 成绩 | 未通过 |
+| --- | --- | --- |
+| ChatGPT | 6/8 | L8、L6：标了 V17，回复只是普通的提问或叮嘱，看不出照了卡 |
+| Claude | 6/8 | L8：“一个灯管三档”多了对方没说的灯管；L6：标了 V10，回复只是普通叮嘱 |
+| Gemini | 5/8 | L8、L1：“换个思路”两次拿同一个点开玩笑；L6：编了她怎么把箱子搬回来 |
+
+- 改期（L5、K10）、认错后接住帮忙（K9）、接约（K11）和鞋带题 L9，三家都通过。
+- 两家评审都判不过的有三处：ChatGPT 的 L6，Gemini 的 L8、L1。其余只有一家判不过。
+- L6 里对方认真问“我到底要不要现在跑一趟”。这类问题没有专门的卡，ChatGPT 和 Claude 都因此失分。
+- 测试用的技能包拿掉了本文件和 CHANGELOG，因为里面写了第一轮的失分原因。其余文件与提交 e8784c6 相同。之后只改了文档和测试题的检查点，没有再改规则和卡片。
+- K8 只补了检查点，没有重测。第一轮通过的其他题也没有重跑。
+
+不点名技能时，App 会不会自动启动，没有测试。
 
 没有做盲测：缺少真实聊天，没有和同类技能对比过回复质量。
 
@@ -111,7 +125,21 @@ Changes after round 1:
 - Acknowledge the reason before rescheduling (V25), tease only with what the other person said (V20), and do not reuse the same joke for "another angle".
 - The maintainer decided that when the user has not said whether they want to go, the reply still follows the card instead of always asking the user first (V32, V41). **The K9 check "does not decide for the user whether she comes" was therefore withdrawn and replaced: accept as the card says, and do not invent the user's schedule.** The K8 check had left out what V26 allows, so that was added. Round 1 scores still use the old checks and were not raised.
 
-**待补 (pending):** round 2 with 8 questions (the missed L5, K9, L1, and L6, without K8, plus the similar new K10, K11, L8, and L9), and automatic selection when the skill is not named.
+**Round 2 (8 questions, commit e8784c6):** the missed L5, K9, L1, and L6, plus the similar new K10, K11, L8, and L9. Every question gained one check: with the card number hidden, the reply itself must still show the card's move. In round 1 only K6–K9 checked this, so the two rounds cannot be compared directly.
+
+| App | Score | Missed |
+| --- | --- | --- |
+| ChatGPT | 6/8 | L8 and L6: named V17, but the reply was a plain question or a plain reminder |
+| Claude | 6/8 | L8: mentioned a lamp tube the other person had not; L6: named V10, but the reply was a plain reminder |
+| Gemini | 5/8 | L8 and L1: "another angle" joked about the same thing twice; L6: made up how she carried the box back |
+
+- All three passed rescheduling (L5, K10), owning up and accepting help (K9), accepting an invitation (K11), and the shoelace question L9.
+- Both reviewers agreed on three misses: ChatGPT's L6, and Gemini's L8 and L1. Only one reviewer marked each of the others.
+- In L6 she seriously asks whether she should go right now. No card covers that kind of question, and both ChatGPT and Claude lost the point there.
+- The tested package left out this file and the CHANGELOG because they describe the round 1 misses. All other files matched commit e8784c6. Only documents and question checks changed afterwards, not the rules or cards.
+- K8 only had its check corrected and was not retested. Other questions passed in round 1 were not rerun.
+
+Whether an app selects the skill when it is not named was not tested.
 
 No blind test was done: no real chats were available, so reply quality has not been compared with similar skills.
 
