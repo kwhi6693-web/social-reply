@@ -14,7 +14,7 @@
 | 出招（2.5.1） | 1/1 | 1/1 | 0/1 |
 | 出招，使用 social-reply 技能（2.5.1） | 未测 | 未测 | 1/1 |
 
-- ChatGPT 没触发时，同一个对话里点名技能能读到 2.5.1，说明已经装好，只是没认出口令。
+- ChatGPT 那次发“出招”，没有看到画像那一行。随后在同一个对话里点名技能，能读到版本 2.5.1。这只说明技能已经装好，没有查明那次为什么没用上。
 - 在 ChatGPT 的自定义指令里写明“说出招就先用技能”，又测 1 次，仍没触发。没有核实那段指令是否已保存。
 - 维护者决定不再加测。每格最多 1 次，只能说明有没有成功过，不能说明稳不稳。单独说“出招”和误触发都没有测。
 - 实测之后，按 Gemini 的复核意见收窄了简介：只认当口令用的“出招”，排除游戏、武术和策略。收窄后没有重测。
@@ -130,7 +130,7 @@ Each try used a new conversation, the same made-up chat screenshot, and no local
 | 出招 (2.5.1) | 1/1 | 1/1 | 0/1 |
 | 出招，使用 social-reply 技能 (2.5.1) | Not tested | Not tested | 1/1 |
 
-- When ChatGPT missed the trigger, naming the skill in the same conversation read version 2.5.1. It was installed but the trigger word was not recognized.
+- In the ChatGPT try with “出招”, the profile line did not appear. Naming the skill afterwards in the same conversation read version 2.5.1. This shows only that the skill was installed, not why it was not used that time.
 - One more try with a ChatGPT custom instruction to use the skill for “出招” also missed. Whether that instruction had been saved was not verified.
 - The maintainer decided not to test further. With at most one try per cell, this shows only whether it has worked, not how reliable it is. “出招” with no chat and false triggers were not tested.
 - After these tries, the description was narrowed on Gemini's advice: “出招” counts only as a command, not in games, martial arts, or strategy. The narrower version was not retested.

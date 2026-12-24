@@ -33,7 +33,7 @@
 - **Sound like you:** it gradually learns your tone from messages you really sent. This takes effect only after at least 2 chats and 5 messages you wrote yourself. It is on by default, and you can say “turn off style learning” at any time.
 - **Remember them:** each person has a separate profile, which you can correct or delete.
 - **Shape your image:** for example, “I want to come across as calmer with her,” while keeping your own habits.
-- **Import chat history:** it accepts pasted text, screenshots, txt, md, csv, and json. A csv needs three columns: time, speaker, and content. ChatLab json is recognized automatically, other json needs you to say which field is which, and Excel files must be saved as csv first. With local storage, you see a summary and confirm before anything is saved. Without it, you get the summary and a profile card right away. See the [import notes](references/chat-import.md) (Chinese).
+- **Import chat history:** it accepts pasted text, screenshots, txt, md, csv, and json. A csv needs three columns: time, speaker, and content. ChatLab json is recognized automatically, other json needs you to say which field is which, and Excel files must be saved as csv first. With local storage, you see a summary and confirm before anything is saved. Without it, you get the summary and a profile card right away if it can tell which side is you and who the other person is; if not, it asks first. It supports one-to-one private chats only. See the [import notes](references/chat-import.md) (Chinese).
 - **Put safety first:** when there is a real risk of self-harm, violence, stalking, or blackmail, it drops the dating advice and helps with safety first.
 
 ## Install
@@ -46,7 +46,7 @@
    | Gemini | [**Gemini package** social-reply-v2.5.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1-gemini.zip) | SKILL.md is at the top level |
 
 2. Upload the ZIP on your app's skills page without unzipping it. Sending the ZIP in a chat does not install it. If you can't find the upload option on your phone, use the web version in a browser. ChatGPT needs an account that supports skills and allows uploads; see [Notes for ChatGPT](#notes-for-chatgpt).
-3. Start a new conversation without uploading anything and send, “Use the installed social-reply skill, read its scripts/sr/__init__.py, and tell me the version number in it.” If it answers 2.5.1, the app can read the new version.
+3. Start a new conversation without uploading anything and send, “Use the installed social-reply skill, read its scripts/sr/__init__.py, and tell me the version number in it. If you can't read that file, say so, and don't use a number from anywhere else.” If it answers 2.5.1, the app can read the new version.
 
 **Let an assistant on your computer install it:** in Claude Code, Codex, or another assistant that can work with files, send:
 
@@ -88,7 +88,7 @@ Once the skill has started, you can go on with:
 
 | You say | What it does |
 | --- | --- |
-| 出招，急 (“make a move, quick”) | Gives only one line for a new chat too. The profile is still updated, just not shown this time |
+| 出招，急 (“make a move, quick”) | Gives only one line. With a screenshot or longer private chat where the speakers are clear, the profile is still updated, just not shown this time. Safety cases, group chats, and unclear speakers keep their own rules |
 | Different angle | Rewrites the reply with another approach |
 | Quick | Gives only one line you can send, with nothing attached |
 | Why | Explains the choice in a sentence or two |
@@ -103,7 +103,7 @@ Once the skill has started, you can go on with:
 - If you send only “出招” with no new chat, it first answers any chat in this conversation that has no reply yet.
 - **Keep each person in one conversation** so their profile carries on. In ChatGPT and Claude you can also make a project per person and keep their card there.
 - If you don't mention the relationship, it assumes you'd like to get closer. Replies stay natural and don't push.
-- In a romantic direction, if they invite you and you don't say whether you want to go, it replies as if you do. If you don't, say so. It won't agree by default to paying, lending, physical contact, or commitment.
+- In a romantic direction, if they invite you and you don't say whether you want to go, it replies as if you do. If you don't, say so. It won't agree by default to paying, lending or borrowing, physical contact, or commitment.
 - Family always gets a normal reply. Coworkers, clients, teachers, students, and work or school matters get one by default too. It turns romantic only if you say you like the person, and practical matters still come first.
 - It won't take a romantic direction after a clear no, or when either person may be a minor.
 
@@ -163,7 +163,7 @@ The same picture gets different answers in different apps and on different tries
 
 ### 2. Quoting one message
 
-If you quote one message and there is no longer chat, you get only the reply, with no profile line. Pasting a longer chat works like a screenshot and updates the profile.
+If you quote one message and there is no longer chat, you get only the reply, with no profile line. Pasting a longer one-to-one chat works like a screenshot: the profile is updated only when the other person and the speakers are clear, and otherwise it asks first.
 
 | They say | Reply |
 | --- | --- |

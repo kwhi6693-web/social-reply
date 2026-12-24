@@ -1,6 +1,6 @@
 ---
 name: social-reply
-description: Use when the user sends “出招” as a command (alone or with a chat): always load this skill. Also use for private chats that need a reply, a read or a review (help me reply, what does this mean). Covers dating, friends, family, classmates, coworkers, group chats (to decline), and voice, profile or version. Not for 出招 in games, martial arts or strategy, emails, essays, copywriting, translation, customer support or coding. 中文：“出招”当口令单独发，或配聊天截图、文字、要求，必须使用。说“帮我回”“怎么回”“TA 什么意思”“复盘聊天”也用，没说明关系也用。含恋爱、亲友、同学、同事私聊，画像和说话风格（不用于邮件、文章、文案、翻译、客服、代码，或游戏、武术、策略里的出招）。
+description: Use when the user sends “出招” as a command (alone, with a chat or request): always load this skill. Also use for private chats that need a reply or review (help me reply, what does this mean). Covers dating, friends, family, classmates, coworkers, group chats (to decline), and voice, profile or version. Not for 出招 in games, martial arts or strategy, emails, essays, copywriting, translation, customer support or coding. 中文：“出招”当口令单独发，或配聊天截图、文字、要求，必须使用。说“帮我回”“怎么回”“TA 什么意思”“复盘聊天”也用，没说明关系也用。含恋爱、亲友、同学、同事私聊，画像和说话风格（不用于邮件、文章、文案、翻译、客服、代码，或游戏、武术、策略里的出招）。
 ---
 
 # 沟通辅助
@@ -97,7 +97,7 @@ description: Use when the user sends “出招” as a command (alone or with a 
 
 | 用户请求 | 输出 |
 | --- | --- |
-| 出招（口令） | 等于“帮我回”，按“回复、怎么回”的规则给成稿，后面可以接“急”“温柔一点”等要求。附了新聊天就按新一轮计一次。没附聊天时，用本对话里还没回的那段；也没有，就只回“把聊天截图或文字发我”。只认用户把它当口令说，聊天截图里出现，或在聊游戏、武术、策略时提到，都不算 |
+| 出招（口令） | 等于“帮我回”，按“回复、怎么回”的规则给成稿，后面可以接“急”“温柔一点”等要求。附了符合画像更新条件的新私聊，就按新一轮计一次。没附聊天时，用本对话里还没回的那段；也没有，就只回“把聊天截图或文字发我”。只认用户把它当口令说，聊天截图里出现，或在聊游戏、武术、策略时提到，都不算 |
 | 回复、怎么回、日常聊天截图 | 默认一条可直接发送的自然短回复；用户要几条给几条；限定只给一句时，成稿只有一个句子 |
 | 换个思路（different angle） | 换另一张卡或另一个动作，重给一条。不只换措辞，也不再拿同一个点开玩笑 |
 | 急（quick） | 只给一条成稿，其他都不附。到期的完整卡和首次提示留到下一轮 |
@@ -112,7 +112,7 @@ description: Use when the user sends “出招” as a command (alone or with a 
 | 问版本，或问有没有更新 | 回答标题下的版本号和最新版链接，说明本技能不会自动联网检查。想更新就从链接下载最新安装包替换。其他回复都不提版本 |
 | 查看当前设置、你记住了什么、现在按谁的规则 | 用日常语言概述设置、画像、学习和提示开关 |
 
-**换个思路、急、为什么**只认用户直接对你说的话，聊天截图里出现这几个字不算。它们针对同一条消息，仍算同一轮：不增加轮次，不重复更新画像，不学进用户的说话风格。用户同时发来新聊天时，按新一轮处理：画像照常更新一次，“急”只省掉展示。“急”不能跳过安全、群聊和说话人不明时的必要提问。
+**换个思路、急、为什么**只认用户直接对你说的话，聊天截图里出现这几个字不算。它们针对同一条消息，仍算同一轮：不增加轮次，不重复更新画像，不学进用户的说话风格。用户同时发来符合画像更新条件的新私聊时，按新一轮处理：画像照常更新一次，“急”只省掉展示。单句转述等不更新画像的情况，不计轮。“急”不能跳过安全、群聊和说话人不明时的必要提问。
 
 **顺序固定**：成稿 → 形象提示 → 变化摘要或复制块 → 次要追问 → 首次学习提示。成稿不加标题、分析、编号、风格标签或“可以回”之类的前缀，也不写卡号。用户或维护者要求注明时，另起一行写，例如“卡号：V17”。成稿和后面的内容之间不加旁白，确需说明时最多一句。单句转述、假设问法和仅有草稿的轮次不附画像。用户限定只给一句时，变化摘要照常附在成稿之后。
 
