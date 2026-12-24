@@ -6,7 +6,7 @@
 
 ### v2.5.1 口令实测
 
-每次都开新对话，上传同一张虚构的聊天截图。回复下面出现“已 1 轮未存卡”那一行才算触发。
+每次都开新对话，上传同一张虚构的聊天截图，没有本地存储。以回复下面出现“已 1 轮未存卡”那一行作为触发的观察标志。它只适用于这种测法：有存储时不写轮数，第二轮起数字会变，满 5 轮直接给卡。
 
 | 发送的话 | Claude | Gemini | ChatGPT |
 | --- | --- | --- | --- |
@@ -122,7 +122,7 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 
 ### v2.5.1 trigger check
 
-Each try used a new conversation and the same made-up chat screenshot. It counts as triggered only if the reply is followed by the “已 1 轮未存卡” line.
+Each try used a new conversation, the same made-up chat screenshot, and no local storage. The “已 1 轮未存卡” line below the reply was taken as the sign that the skill ran. It fits only this setup: with storage the count is not shown, the number changes from the second round, and a full card is given at the fifth.
 
 | Message sent | Claude | Gemini | ChatGPT |
 | --- | --- | --- | --- |

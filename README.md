@@ -33,7 +33,7 @@
 - **Sound like you:** it gradually learns your tone from messages you really sent. This takes effect only after at least 2 chats and 5 messages you wrote yourself. It is on by default, and you can say “turn off style learning” at any time.
 - **Remember them:** each person has a separate profile, which you can correct or delete.
 - **Shape your image:** for example, “I want to come across as calmer with her,” while keeping your own habits.
-- **Import chat history:** it accepts pasted text, screenshots, txt, md, csv, and json. Save Excel files as csv first.
+- **Import chat history:** it accepts pasted text, screenshots, txt, md, csv, and json. A csv needs three columns: time, speaker, and content. ChatLab json is recognized automatically, other json needs you to say which field is which, and Excel files must be saved as csv first. With local storage, you see a summary and confirm before anything is saved. Without it, you get the summary and a profile card right away. See the [import notes](references/chat-import.md) (Chinese).
 - **Put safety first:** when there is a real risk of self-harm, violence, stalking, or blackmail, it drops the dating advice and helps with safety first.
 
 ## Install
@@ -45,8 +45,8 @@
    | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.5.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip) | Everything sits inside a social-reply folder |
    | Gemini | [**Gemini package** social-reply-v2.5.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1-gemini.zip) | SKILL.md is at the top level |
 
-2. Upload the ZIP on your app's skills page without unzipping it. Sending the ZIP in a chat does not install it. If you can't find the upload option on your phone, use the web version in a browser. For ChatGPT, see [Notes for ChatGPT](#notes-for-chatgpt).
-3. Start a new conversation and ask, “What version is the social-reply skill?” If it answers v2.5.1, you're set.
+2. Upload the ZIP on your app's skills page without unzipping it. Sending the ZIP in a chat does not install it. If you can't find the upload option on your phone, use the web version in a browser. ChatGPT needs an account that supports skills and allows uploads; see [Notes for ChatGPT](#notes-for-chatgpt).
+3. Start a new conversation without uploading anything and send, “Use the installed social-reply skill, read its scripts/sr/__init__.py, and tell me the version number in it.” If it answers 2.5.1, the app can read the new version.
 
 **Let an assistant on your computer install it:** in Claude Code, Codex, or another assistant that can work with files, send:
 
@@ -88,20 +88,23 @@ Once the skill has started, you can go on with:
 
 | You say | What it does |
 | --- | --- |
+| 出招，急 (“make a move, quick”) | Gives only one line for a new chat too. The profile is still updated, just not shown this time |
 | Different angle | Rewrites the reply with another approach |
 | Quick | Gives only one line you can send, with nothing attached |
 | Why | Explains the choice in a sentence or two |
 | That doesn't sound like me, make it shorter | Rewrites it, for this time only |
 | Two more, each with a different tone | Gives as many as you ask for |
 | We're only friends | Stops taking a romantic direction |
-| No emoji with this person from now on | Keeps doing that for this person |
+| No emoji with this person from now on | Keeps doing that if it can store it. If not, it applies it this time and tells you it was not saved |
 | Give me the card | Gives a profile card to paste into your next conversation |
 | What do you remember? | Lists it in plain words |
 
+- **The trigger counts only when you say it yourself.** “出招” inside a chat screenshot, or in talk about games, martial arts, or strategy, does not count.
+- If you send only “出招” with no new chat, it first answers any chat in this conversation that has no reply yet.
 - **Keep each person in one conversation** so their profile carries on. In ChatGPT and Claude you can also make a project per person and keep their card there.
 - If you don't mention the relationship, it assumes you'd like to get closer. Replies stay natural and don't push.
-- If they invite you and you don't say whether you want to go, it replies as if you do. If you don't, say so.
-- Coworkers, clients, teachers, students, family, and work or school matters get a normal reply by default. It turns romantic only if you say you like someone, such as a coworker.
+- In a romantic direction, if they invite you and you don't say whether you want to go, it replies as if you do. If you don't, say so. It won't agree by default to paying, lending, physical contact, or commitment.
+- Family always gets a normal reply. Coworkers, clients, teachers, students, and work or school matters get one by default too. It turns romantic only if you say you like the person, and practical matters still come first.
 - It won't take a romantic direction after a clear no, or when either person may be a minor.
 
 ### Notes for ChatGPT
@@ -109,20 +112,20 @@ Once the skill has started, you can go on with:
 > [!IMPORTANT]
 > **In ChatGPT, use the phrase that names the skill.** With only “帮我回” (“help me reply”) or “出招”, it may skip the skill and write a reply by itself.
 
-**What we saw (2026-12-24, one try each)**
+**What we saw (2026-12-24, new conversation plus a screenshot, one try each)**
 
-| Sent in ChatGPT | Did the skill start? |
-| --- | --- |
-| Screenshot + 帮我回 | No |
-| Screenshot + 出招 | No |
-| Screenshot + 出招，使用 social-reply 技能 | **Yes** |
+| Sent in ChatGPT | Version | Did we see the skill's output? |
+| --- | --- | --- |
+| 帮我回 | v2.5.0 | No |
+| 出招 | v2.5.1 | No |
+| 出招，使用 social-reply 技能 | v2.5.1 | **Yes** |
 
-With so few tries, we can't promise it starts every time.
+These are very few tries, and the skill description was narrowed afterwards without a retest, so we can't promise it starts every time.
 
-- **How to tell it started:** after a screenshot or a longer chat, a line below the reply ends with “已 1 轮未存卡” (“1 round since the last card”). Without that line it probably didn't start, so send the phrase again. The line is not expected when you only quote one message or say “quick.”
+- **How to tell whether it probably started:** without local storage, the first screenshot in a new conversation usually gets a line below the reply ending with “已 1 轮未存卡” (“1 round since the last card”). If you don't see it, send the phrase again. It is not a perfect test: the line is missing when you say “quick,” quote only one message, or use local storage, and the number changes in later rounds.
 - **If it still doesn't start:** type `@` in the message box and pick social-reply from the list. This comes from [OpenAI's documentation](https://learn.chatgpt.com/docs/build-skills), and we have not tested it.
 - **How to install it:** in the sidebar, open Plugins → Skills → Add → Upload from your computer. To update, delete the old one first, then upload the new one.
-- **Install it separately on desktop and mobile:** according to [OpenAI](https://help.openai.com/en/articles/20001066-skills-in-chatgpt), skills don't sync between the desktop app and web or mobile. That page also lists which plans can use skills.
+- **Check again on another device:** whether skills are available and whether they sync can depend on your plan, workspace settings, and which app you use, so go by [OpenAI's page](https://help.openai.com/en/articles/20001066-skills-in-chatgpt). When you switch between phone and desktop, check the version as in step 3 of the install steps.
 
 ## Input and output examples
 
@@ -130,9 +133,10 @@ All chats are made up. Examples 1 and 4 are translated from Chinese.
 
 ### 1. A screenshot
 
-**Input:** a chat screenshot plus the phrase
+**Input:** a chat screenshot plus the phrase. The screenshot starts at a time marker, so you can see Cheng spoke first.
 
 ```text
+Today 18:42
 Cheng: a new noodle place opened downstairs, I queued for forty minutes
 Me: that long? did you get to eat
 Cheng: I did
@@ -159,34 +163,37 @@ The same picture gets different answers in different apps and on different tries
 
 ### 2. Quoting one message
 
-Without a screenshot you get only the reply, with no profile line.
+If you quote one message and there is no longer chat, you get only the reply, with no profile line. Pasting a longer chat works like a screenshot and updates the profile.
 
 | They say | Reply |
 | --- | --- |
-| can't do wednesday night, helping a friend move an easel | thursday then? no way that easel needs two days |
+| (you just asked if Wednesday night works, nothing agreed yet) can't do wednesday night, helping a friend move an easel | thursday then? no way that easel needs two days |
 | I watered the balcony plants and basically flooded the place | they were thirsty, not asking for a pool |
 
 ### 3. Asking for changes
 
-These continue example 1. They illustrate the rules and are not recorded answers.
+Each one follows example 1 on its own, not one after another. They illustrate the rules and are not recorded answers.
 
 | You say | Output |
 | --- | --- |
-| Different angle | forty minutes in line and you got the understudy |
+| Different angle | you survived the whole forty minutes and lost at the last step |
 | Quick | I'll queue next time, you just focus |
 | Why | They missed the one they wanted most, so suggesting a next time keeps the chat going better than just “what a shame.” |
 
 ### 4. Asking for the card
 
-**Input:** `Give me the card`
+**Input:** after example 1, say `Give me the card`
 
 **Output:** one block of text to copy. Paste it into a new conversation and the skill picks up where you left off. The first time, a short tip on using it follows. The card keeps its Chinese labels.
 
 ```text
 [SOCIAL-REPLY PROFILE v2.3]
 对象: 阿澄 | 更新: 2026-12-24 | 轮次: 1
-本轮变化: +反应 1
+本轮变化: +节奏 1，反应 1
 上轮建议: V17 | "那下次换我去排 你负责点那款"
+
+[节奏]
+- (fact|medium) 这段是对方先开口，分享排队吃面 [×1]
 
 [反应]
 - (fact|medium) 追问吃上了吗 → 对方接着说最想吃的那款卖完了 [×1]
@@ -201,7 +208,7 @@ These continue example 1. They illustrate the rules and are not recorded answers
 | Input | Output |
 | --- | --- |
 | A group chat screenshot | It says it can't handle group chats and supports only one-to-one private chats |
-| Only “出招”, with no chat | It asks you to send the chat screenshot or text |
+| Only “出招”, with no unanswered chat in the conversation | It asks you to send the chat screenshot or text |
 
 ## Compatibility and known limits
 
