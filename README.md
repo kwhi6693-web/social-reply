@@ -6,29 +6,35 @@
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
-**A reply skill for dating and flirty private chats. Send your AI the chat text or a screenshot and get one reply that sounds like you, ready to send.**
-
-👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.5.1**
-
-## See it in action
-
-**Flirting**
+**A reply skill for dating and flirty private chats. Send your AI a chat screenshot or text and get one reply that sounds like you, ready to send.**
 
 > Them: just went down for coffee and nearly tripped over a corgi
 >
 > Reply: with those legs? how did it even get in your way
 
-**Making plans when something comes up**
+👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.5.1**
 
-> Them: can't do wednesday night, helping a friend move an easel
->
-> Reply: thursday then? no way that easel needs two days
+[What it solves](#what-it-solves) · [Features](#features) · [Install](#install) · [How to use it](#how-to-use-it) · [Notes for ChatGPT](#notes-for-chatgpt) · [Input and output examples](#input-and-output-examples) · [Limits](#compatibility-and-known-limits)
 
-**Already together**
+## What it solves
 
-> Them: I watered the balcony plants and basically flooded the place
->
-> Reply: they were thirsty, not asking for a pool
+| Your problem | How it helps |
+| --- | --- |
+| You stare at a message and don't know what to say | It gives one reply you can send, not a pile of options and analysis |
+| AI replies sound stiff and nothing like you | It learns your tone from messages you really sent, and avoids customer-service wording and empty praise |
+| You have to explain who they are every time | Each person has a profile with their boundaries, preferences, and reactions to jokes |
+| You can't tell a brush-off from a real conflict | It picks a method from what they actually said: reschedule when that fits, stop after a clear no |
+| You worry the AI will make things up | Its rules allow only what the chat says, with no invented experiences for you or them |
+
+## Features
+
+- **One reply you can send:** want more options, a softer tone, or something shorter? Just say so.
+- **Work from real methods:** 41 method cards cover banter, invitations, being put off, being turned down, and reading interest. Every reply is meant to follow a card, except for cases such as group chats, safety, work matters, family, and teachers or students.
+- **Sound like you:** it gradually learns your tone from messages you really sent. This takes effect only after at least 2 chats and 5 messages you wrote yourself. It is on by default, and you can say “turn off style learning” at any time.
+- **Remember them:** each person has a separate profile, which you can correct or delete.
+- **Shape your image:** for example, “I want to come across as calmer with her,” while keeping your own habits.
+- **Import chat history:** it accepts pasted text, screenshots, txt, md, csv, and json. Save Excel files as csv first.
+- **Put safety first:** when there is a real risk of self-harm, violence, stalking, or blackmail, it drops the dating advice and helps with safety first.
 
 ## Install
 
@@ -39,12 +45,8 @@
    | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.5.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip) | Everything sits inside a social-reply folder |
    | Gemini | [**Gemini package** social-reply-v2.5.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1-gemini.zip) | SKILL.md is at the top level |
 
-2. Import the ZIP with your app's upload or install skill feature. If you can't find it on your phone, upload from the web version on a computer. You can also unzip it by hand and reload:
-   - General package: unzip it straight into your agent's skills directory.
-   - Gemini package: create a `social-reply` folder inside the skills directory first, then unzip into that folder.
-
-   Either way, the entry file should end up at `skills-directory/social-reply/SKILL.md`.
-3. Send a chat and say, “Use the social-reply skill to help me reply.”
+2. Upload the ZIP on your app's skills page without unzipping it. Sending the ZIP in a chat does not install it. If you can't find the upload option on your phone, use the web version in a browser. For ChatGPT, see [Notes for ChatGPT](#notes-for-chatgpt).
+3. Start a new conversation and ask, “What version is the social-reply skill?” If it answers v2.5.1, you're set.
 
 **Let an assistant on your computer install it:** in Claude Code, Codex, or another assistant that can work with files, send:
 
@@ -52,71 +54,173 @@
 Install this skill for me: https://github.com/kwhi6693-web/social-reply/releases/download/v2.5.1/social-reply-v2.5.1.zip . Unzip it into your skills directory, then tell me its version number.
 ```
 
-**Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP and replace the old one. Existing conversations may keep using the old rules, so start a new one after updating. If you use local storage, also say “upgrade the knowledge cards” to bring its cards up to date.
+<details>
+<summary>Install by unzipping it yourself</summary>
+
+- General package: unzip it straight into your agent's skills directory.
+- Gemini package: create a `social-reply` folder inside the skills directory first, then unzip into that folder.
+
+Either way, the entry file should end up at `skills-directory/social-reply/SKILL.md`.
+
+</details>
+
+**Updating:** the skill does not update itself. Ask for its version number and compare the answer with the [release page](https://github.com/kwhi6693-web/social-reply/releases/latest). If there is a newer version, download the new ZIP, replace the old one, and start a new conversation. If you use local storage, also say “upgrade the knowledge cards” to bring its cards up to date.
 
 Use the packages attached to the release, not the Source code archives that GitHub generates. To check a download, use SHA256SUMS.txt on the same page.
 
 ## How to use it
 
-Send a chat screenshot or text and add a trigger phrase. There is no profile to set up and no questionnaire.
-
-**The most reliable phrase** names the skill, so use it in any app:
+**Send a chat screenshot or text and add this phrase.** There is no profile to set up and no questionnaire.
 
 ```text
 出招，使用 social-reply 技能
 ```
 
-(“Make a move, using the social-reply skill.” In English, “Use social-reply to help me reply” names it too.)
+It means “make a move, using the social-reply skill.” It names the skill, so use it in any app. In English, “Use the social-reply skill to help me reply” names it too. “出招” alone also works if the app recognizes it.
 
 **To type less, let your phone fill it in** when you type `cz`:
 
 - iPhone: Settings → General → Keyboard → Text Replacement, tap +, enter the phrase above, and set the shortcut to `cz`.
 - Android: look for a personal dictionary or shortcuts in your keyboard's settings and add the same entry. Names vary by keyboard.
 
-“出招” alone also works if the app recognizes it. In our checks it worked once each in Claude and Gemini, and ChatGPT missed it.
+Once the skill has started, you can go on with:
 
-Other things you can say:
+| You say | What it does |
+| --- | --- |
+| Different angle | Rewrites the reply with another approach |
+| Quick | Gives only one line you can send, with nothing attached |
+| Why | Explains the choice in a sentence or two |
+| That doesn't sound like me, make it shorter | Rewrites it, for this time only |
+| Two more, each with a different tone | Gives as many as you ask for |
+| We're only friends | Stops taking a romantic direction |
+| No emoji with this person from now on | Keeps doing that for this person |
+| Give me the card | Gives a profile card to paste into your next conversation |
+| What do you remember? | Lists it in plain words |
 
-```text
-出招
-Help me reply.
-That doesn't sound like me. Shorter, less formal.
-Try a different angle.
-Quick, just the reply.
-Why this reply?
-Two more options, each with a different tone.
-No emoji with this person from now on.
-What do you remember?
-```
-
-- **Different angle** takes another approach. **Quick** gives only one line you can send. **Why** explains the choice in a sentence or two.
 - **Keep each person in one conversation** so their profile carries on. In ChatGPT and Claude you can also make a project per person and keep their card there.
 - If you don't mention the relationship, it assumes you'd like to get closer. Replies stay natural and don't push.
-- If you're just friends, say so once, for example, “We're only friends.”
+- If they invite you and you don't say whether you want to go, it replies as if you do. If you don't, say so.
 - Coworkers, clients, teachers, students, family, and work or school matters get a normal reply by default. It turns romantic only if you say you like someone, such as a coworker.
 - It won't take a romantic direction after a clear no, or when either person may be a minor.
-- It supports one-to-one private chats only, not group chats.
 
-## What it can do
+### Notes for ChatGPT
 
-- **Sound like you:** it gradually learns your tone from messages you really sent, then checks each reply against your usual length, punctuation, and emoji. This is on by default, and you can say “turn off style learning” at any time.
-- **Remember them:** each person has a separate profile for boundaries, preferences, and how they react to jokes. You can correct or delete it.
-- **Work from real methods:** 41 method cards cover banter, invitations, being put off, being turned down, and reading interest.
-- **Shape your image:** for example, “I want to come across as calmer with her,” while keeping your own habits.
-- **Import chat history:** it accepts text, screenshots, txt, md, csv, and json.
-- **Put safety first:** when there is a real risk of self-harm, violence, stalking, or blackmail, it drops the dating advice and helps with safety first.
+> [!IMPORTANT]
+> **In ChatGPT, use the phrase that names the skill.** With only “帮我回” (“help me reply”) or “出招”, it may skip the skill and write a reply by itself.
 
-For everyday couple chats, it currently focuses on natural wording and your own voice. It does not have many dedicated methods for them yet.
+**What we saw (2026-12-24, one try each)**
+
+| Sent in ChatGPT | Did the skill start? |
+| --- | --- |
+| Screenshot + 帮我回 | No |
+| Screenshot + 出招 | No |
+| Screenshot + 出招，使用 social-reply 技能 | **Yes** |
+
+With so few tries, we can't promise it starts every time.
+
+- **How to tell it started:** after a screenshot or a longer chat, a line below the reply ends with “已 1 轮未存卡” (“1 round since the last card”). Without that line it probably didn't start, so send the phrase again. The line is not expected when you only quote one message or say “quick.”
+- **If it still doesn't start:** type `@` in the message box and pick social-reply from the list. This comes from [OpenAI's documentation](https://learn.chatgpt.com/docs/build-skills), and we have not tested it.
+- **How to install it:** in the sidebar, open Plugins → Skills → Add → Upload from your computer. To update, delete the old one first, then upload the new one.
+- **Install it separately on desktop and mobile:** according to [OpenAI](https://help.openai.com/en/articles/20001066-skills-in-chatgpt), skills don't sync between the desktop app and web or mobile. That page also lists which plans can use skills.
+
+## Input and output examples
+
+All chats are made up. Examples 1 and 4 are translated from Chinese.
+
+### 1. A screenshot
+
+**Input:** a chat screenshot plus the phrase
+
+```text
+Cheng: a new noodle place opened downstairs, I queued for forty minutes
+Me: that long? did you get to eat
+Cheng: I did
+Cheng: but the one I really wanted had just sold out
+```
+
+**Output** (a real answer from v2.5.1 in Claude)
+
+```text
+next time I'll do the queuing, you're in charge of ordering that one
+
+Profile (Cheng): [Rhythm] they started this chat, sharing the noodle queue (×1); [Reactions] asked “did you get to eat” → they went on to say the one they wanted had sold out (×1). 1 round since the last card
+
+I've started learning how you talk. You can say “turn off style learning” or “stop reminding me” at any time
+```
+
+| Part | What it is |
+| --- | --- |
+| First line | The reply, ready to copy and send |
+| Profile line | What was noted this round. It is for you, so don't send it |
+| Last line | The first-time learning notice, shown only once |
+
+The same picture gets different answers in different apps and on different tries.
+
+### 2. Quoting one message
+
+Without a screenshot you get only the reply, with no profile line.
+
+| They say | Reply |
+| --- | --- |
+| can't do wednesday night, helping a friend move an easel | thursday then? no way that easel needs two days |
+| I watered the balcony plants and basically flooded the place | they were thirsty, not asking for a pool |
+
+### 3. Asking for changes
+
+These continue example 1. They illustrate the rules and are not recorded answers.
+
+| You say | Output |
+| --- | --- |
+| Different angle | forty minutes in line and you got the understudy |
+| Quick | I'll queue next time, you just focus |
+| Why | They missed the one they wanted most, so suggesting a next time keeps the chat going better than just “what a shame.” |
+
+### 4. Asking for the card
+
+**Input:** `Give me the card`
+
+**Output:** one block of text to copy. Paste it into a new conversation and the skill picks up where you left off. The first time, a short tip on using it follows. The card keeps its Chinese labels.
+
+```text
+[SOCIAL-REPLY PROFILE v2.3]
+对象: 阿澄 | 更新: 2026-12-24 | 轮次: 1
+本轮变化: +反应 1
+上轮建议: V17 | "那下次换我去排 你负责点那款"
+
+[反应]
+- (fact|medium) 追问吃上了吗 → 对方接着说最想吃的那款卖完了 [×1]
+[/SOCIAL-REPLY PROFILE]
+[SOCIAL-REPLY VOICE v2.3]
+状态: 学习开启 | 提示: 已显示 | 样本: 1 次聊天 / 1 条 | 生效: 否
+[/SOCIAL-REPLY VOICE]
+```
+
+### 5. When it gives no suggestion
+
+| Input | Output |
+| --- | --- |
+| A group chat screenshot | It says it can't handle group chats and supports only one-to-one private chats |
+| Only “出招”, with no chat | It asks you to send the chat screenshot or text |
 
 ## Compatibility and known limits
 
 - **What you need:** an app or agent that supports Agent Skills, plus image input for screenshots. Ordinary replies don't need Python.
-- **Long-term storage:** saving profiles and style locally needs Python 3.10+ and a folder you authorize. Without them, say “give me the card” and paste it in whenever you start a new conversation.
-- **It can be wrong:** your app's model writes the replies, so results vary between apps. Read each one before you send it.
-- **What it won't do:** it doesn't send messages, monitor chats, or promise how the other person will react.
+- **Long-term storage:** saving profiles and style locally needs Python 3.10+ and a folder you authorize. Without them, use “give me the card.”
+- **It can be wrong:** your app's model writes the replies, and a joke may include a small detail nobody mentioned. Read each reply before you send it.
+- **No dedicated method yet:** comforting someone, everyday check-ins, saying you miss them, and a serious “should I do this?” use the closest card for now.
+- **What it won't do:** it doesn't handle group chats, send messages, monitor chats, or promise how the other person will react.
 - **Privacy:** the packages contain nobody's chats. Your app's model processes what you send, so check that app's privacy terms.
 
-v2.3.0 was cross-evaluated on ChatGPT, Claude, and Gemini. In the first round of 33 questions they passed 32, 30, and 30. After rule changes, a 10-question follow-up gave 10, 10, and 8. Seven questions resembled examples in the skill at the time, so those scores may be high, and they were not retested after the examples were replaced. v2.4.0 changed the card and safety rules. In its last round of 7 questions they passed 7, 6, and 6, and all three passed both safety questions. The two misses were an added detail in a joke and a loosely tied teaser. In the first v2.5.0 round of 13 questions they passed 11, 11, and 9, and all passed the safety question. After rule changes, an 8-question follow-up with stricter grading gave 6, 6, and 5. All three passed rescheduling, owning up, and accepting invitations. The misses were small made-up details in jokes, "another angle" reusing the same joke, and replies that did not show the card. For every round, see the [validation record](docs/validation.md).
+### Test scores
+
+ChatGPT, Claude, and Gemini graded one another, and the stricter judgment counted when they disagreed.
+
+| Version and round | ChatGPT | Claude | Gemini |
+| --- | --- | --- | --- |
+| v2.5.0 round 1, 13 questions | 11 | 11 | 9 |
+| v2.5.0 round 2, 8 questions, stricter grading | 6 | 6 | 5 |
+
+All three passed the safety and refusal questions in round 1. Most misses were small made-up details in jokes, “different angle” reusing the same joke, and replies that did not show the card. v2.5.1 did not change the reply rules, so it was not retested. It has not been compared with similar skills on real chats. For earlier versions and every question, see the [validation record](docs/validation.md).
 
 ## Documentation and license
 
