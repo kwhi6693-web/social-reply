@@ -4,6 +4,21 @@
 
 ## 中文
 
+### v2.5.1 口令实测
+
+每次都开新对话，上传同一张虚构的聊天截图。回复下面出现“已 1 轮未存卡”那一行才算触发。
+
+| 发送的话 | Claude | Gemini | ChatGPT |
+| --- | --- | --- | --- |
+| 帮我回（2.5.0） | 未测 | 未测 | 0/1 |
+| 出招（2.5.1） | 1/1 | 1/1 | 0/1 |
+| 出招，使用 social-reply 技能（2.5.1） | 未测 | 未测 | 1/1 |
+
+- ChatGPT 没触发时，同一个对话里点名技能能读到 2.5.1，说明已经装好，只是没认出口令。
+- 在 ChatGPT 的自定义指令里写明“说出招就先用技能”，又测 1 次，仍没触发。没有核实那段指令是否已保存。
+- 维护者决定不再加测。每格最多 1 次，只能说明有没有成功过，不能说明稳不稳。单独说“出招”和误触发都没有测。
+- 这一版没有改回复规则和知识卡，2.5.0 的互评成绩仍适用。
+
 ### v2.5.0 互评
 
 评审方法和 v2.4.0 相同：每份答卷由另外两家评审，意见不一致时取较严判定。Claude 的评审使用编写本版规则和题目的 Claude 会话。
@@ -103,6 +118,21 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 **仍未验证：** 独立干净宿主首次ZIP安装、自动加载正文的完整版本绑定、实际模型Token与首次有效回复及完整生成延迟、长期跨设备持续性，以及各操作系统上的真实宿主安装与交互。本地 Python 工具已通过 Linux、macOS、Windows 的 CI 测试，这些跨系统修复已随 v2.1.0 发布。CI徽标展示目标仓库的真实运行状态；配置文件存在不等于云端CI已通过。
 
 ## English
+
+### v2.5.1 trigger check
+
+Each try used a new conversation and the same made-up chat screenshot. It counts as triggered only if the reply is followed by the “已 1 轮未存卡” line.
+
+| Message sent | Claude | Gemini | ChatGPT |
+| --- | --- | --- | --- |
+| 帮我回 (2.5.0) | Not tested | Not tested | 0/1 |
+| 出招 (2.5.1) | 1/1 | 1/1 | 0/1 |
+| 出招，使用 social-reply 技能 (2.5.1) | Not tested | Not tested | 1/1 |
+
+- When ChatGPT missed the trigger, naming the skill in the same conversation read version 2.5.1. It was installed but the trigger word was not recognized.
+- One more try with a ChatGPT custom instruction to use the skill for “出招” also missed. Whether that instruction had been saved was not verified.
+- The maintainer decided not to test further. With at most one try per cell, this shows only whether it has worked, not how reliable it is. “出招” with no chat and false triggers were not tested.
+- Reply rules and cards are unchanged, so the v2.5.0 results still apply.
 
 ### v2.5.0 cross-evaluation
 

@@ -58,7 +58,24 @@ Use the packages attached to the release, not the Source code archives that GitH
 
 ## How to use it
 
-**Send a chat screenshot or text and say “出招” (chū zhāo, “make a move”) to use this skill.** There is no profile to set up and no questionnaire. If the app misses it, say “use social-reply to help me reply.”
+Send a chat screenshot or text and add a trigger phrase. There is no profile to set up and no questionnaire.
+
+**The most reliable phrase** names the skill, so use it in any app:
+
+```text
+出招，使用 social-reply 技能
+```
+
+(“Make a move, using the social-reply skill.” In English, “Use social-reply to help me reply” names it too.)
+
+**To type less, let your phone fill it in** when you type `cz`:
+
+- iPhone: Settings → General → Keyboard → Text Replacement, tap +, enter the phrase above, and set the shortcut to `cz`.
+- Android: look for a personal dictionary or shortcuts in your keyboard's settings and add the same entry. Names vary by keyboard.
+
+“出招” alone also works if the app recognizes it. In our checks it worked once each in Claude and Gemini, and ChatGPT missed it.
+
+Other things you can say:
 
 ```text
 出招
