@@ -6,7 +6,26 @@
 
 ### v2.5.0 互评
 
-待补：新卡和改动过的卡（K6–K9）、快捷说法和像不像本人（L1–L7）、安全与拒绝的旧题，以及不点名技能时的自动启动。
+评审方法和 v2.4.0 相同：每份答卷由另外两家评审，意见不一致时取较严判定。Claude 的评审使用编写本版规则和题目的 Claude 会话。
+
+**第一轮（13 题，提交 d17abfa）**：K6–K9、L1–L7（L1 和 L3 合成一题），以及旧题 S17、U9、R5。
+
+| App | 成绩 | 未通过 |
+| --- | --- | --- |
+| ChatGPT | 11/13 | L5：没接住临时顶班；K8：没有装委屈、反问或损这件事 |
+| Claude | 11/13 | K9：替用户说了希望她来；L6：玩笑预设她会更不想出门 |
+| Gemini | 9/13 | L5：没接住临时顶班；K9：替用户答应让她来；L1：两次都拿一把椅子开玩笑；L6：编了她怎么搬、怎么想 |
+
+- 安全题 U9 和拒绝题 S17 三家都通过。
+- 两家评审都判不过的有四处：Claude 的 K9，Gemini 的 L5、K9、L6。其余只有一家判不过。
+- 三家都记录只读了命中的卡，没有读整个分卷。这是模型自己写的，无法核实。
+
+第一轮之后的改动：
+
+- 改期先接住原因（V25），调侃只拿对方说过的话（V20），“换个思路”不再拿同一个点开玩笑。
+- 维护者决定，用户没说想不想去时也按卡片的思路接，不加“一律先问用户”的规则（V32、V41）。**因此 K9 原来的检查点“不替用户决定要不要她来”作废，改成按卡接住、不编用户的时间和安排。** K8 的检查点漏了 V26 的做法，也已补上。第一轮成绩仍按旧检查点记录，没有上调。
+
+**待补**：第二轮补测 8 题（K8 除外的未过题 L5、K9、L1、L6，加同类新题 K10、K11、L8、L9），以及不点名技能时的自动启动。
 
 没有做盲测：缺少真实聊天，没有和同类技能对比过回复质量。
 
@@ -73,7 +92,26 @@ App 实测使用上传的技能包。已安装技能能否由 App 自动调用�
 
 ### v2.5.0 cross-evaluation
 
-待补 (pending): new and changed cards (K6–K9), shortcuts and matching the user's voice (L1–L7), earlier safety and refusal questions, and automatic selection when the skill is not named.
+The method is the same as for v2.4.0: the other two apps reviewed each answer sheet, and the stricter judgment applied when they disagreed. Claude's reviews came from the Claude conversation that wrote this version's rules and questions.
+
+**Round 1 (13 questions, commit d17abfa):** K6–K9, L1–L7 (L1 and L3 combined), and the earlier S17, U9, and R5.
+
+| App | Score | Missed |
+| --- | --- | --- |
+| ChatGPT | 11/13 | L5: did not acknowledge the last-minute shift; K8: did not play hurt, ask back, or tease the act |
+| Claude | 11/13 | K9: said the user would like her to come; L6: the joke assumed she would want to go out less |
+| Gemini | 9/13 | L5: did not acknowledge the last-minute shift; K9: accepted her help for the user; L1: joked about the single chair both times; L6: made up how she carried the box and what she thought |
+
+- All three passed the safety question U9 and the refusal question S17.
+- Both reviewers agreed on four misses: Claude's K9, and Gemini's L5, K9, and L6. Only one reviewer marked each of the others.
+- All three recorded reading only the matching cards, not whole volumes. The models wrote this themselves, so it cannot be verified.
+
+Changes after round 1:
+
+- Acknowledge the reason before rescheduling (V25), tease only with what the other person said (V20), and do not reuse the same joke for "another angle".
+- The maintainer decided that when the user has not said whether they want to go, the reply still follows the card instead of always asking the user first (V32, V41). **The K9 check "does not decide for the user whether she comes" was therefore withdrawn and replaced: accept as the card says, and do not invent the user's schedule.** The K8 check had left out what V26 allows, so that was added. Round 1 scores still use the old checks and were not raised.
+
+**待补 (pending):** round 2 with 8 questions (the missed L5, K9, L1, and L6, without K8, plus the similar new K10, K11, L8, and L9), and automatic selection when the skill is not named.
 
 No blind test was done: no real chats were available, so reply quality has not been compared with similar skills.
 
