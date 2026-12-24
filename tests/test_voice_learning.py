@@ -17,7 +17,7 @@ from social_reply import recover_bundle, restore
 from sr.knowledge import Knowledge
 from sr.memory import Memory
 from sr.runtime import Runtime
-from sr.voice import VOICE_END, VOICE_HEADER, render_voice
+from sr.voice import VOICE_END, VOICE_HEADER, render_voice, style_metrics, style_warnings
 
 
 class VoiceLearningTests(unittest.TestCase):
@@ -615,6 +615,49 @@ class VoiceLearningTests(unittest.TestCase):
         for sample in self.samples():
             self.memory.delete_source(sample['id'])
         self.assertEqual(self.memory.profile('SELF')['claims'], [])
+
+    def test_metrics_need_the_threshold_prefer_this_person_and_hold_no_text(self):
+        self.learn('PERSON_A', '甲一', ['在忙 晚点说', '好 我看看', '行'])
+        self.assertIsNone(self.voice('PERSON_A')['metrics'])
+        self.learn('PERSON_A', '甲二', ['到了 你下来', '嗯嗯 可以'])
+        self.learn('PERSON_B', '乙一', ['今天真的好累呀😄。', '那我们下次再约吧。', '我先去洗澡啦。'])
+        self.learn('PERSON_B', '乙二', ['你到家了没有呢。', '早点休息哦😄。'])
+        first, second = (self.voice(person)['metrics'] for person in ('PERSON_A', 'PERSON_B'))
+        self.assertEqual(first, {'messages': 5, 'median_chars': 4, 'p75_chars': 5, 'end_period_rate': 0,
+                                 'space_break_rate': 0.8, 'particle_rate': 0, 'emoji_rate': 0})
+        self.assertEqual((second['end_period_rate'], second['particle_rate'], second['emoji_rate']), (1, 0.8, 0.4))
+        # A person without enough samples falls back to how the user writes overall.
+        self.memory.person('PERSON_C')
+        self.assertEqual(self.voice('PERSON_C')['metrics']['messages'], 10)
+
+    def test_metrics_from_context_always_pass_the_reply_check(self):
+        # NFKC turns this one character into four, so a stored message can measure far longer than it was sent.
+        self.learn('PERSON_A', '一', ['甲' + '㍿' * 250_000, '好呀'])
+        self.learn('PERSON_A', '二', ['乙' + '㍿' * 250_000, '我到了'])
+        self.learn('PERSON_A', '三', ['马上走'])
+        metrics = self.command('context', {'identifier': 'PERSON_A'})['result']['voice_style']['metrics']
+        self.assertEqual(metrics['p75_chars'], 1_000_001)
+        checked = self.command('check-reply', {'reply': '好', 'config': {}, 'style_metrics': metrics}, storage=False)
+        self.assertEqual(checked['result'], {'violations': [], 'style_warnings': []})
+
+    def test_style_warnings_only_flag_clear_departures(self):
+        quiet = style_metrics([{'event_group': 'a', 'messages': [
+            {'text': words} for words in ('在忙 晚点说', '好 我看看', '行', '到了 你下来', '嗯嗯 可以')]}])
+        self.assertEqual(style_warnings('周六 三点看展', quiet), [])
+        self.assertEqual(style_warnings('好的呀。', quiet),
+                         ['the user rarely ends with a full stop', 'the user rarely uses these particles'])
+        self.assertEqual(style_warnings('哈哈[偷笑]', quiet), ['more emoji than the user usually sends'])
+        # Ellipses are not full stops, and habits from Chinese do not apply to other languages.
+        self.assertEqual(style_warnings('行吧。。。', quiet), [])
+        self.assertEqual(style_warnings('Sounds good, see you at the station on Saturday afternoon.', quiet), [])
+        self.assertIsNone(style_metrics([{'event_group': 'a', 'messages': [{'text': 'ok'}] * 9}]))
+        for edge in ({'p75_chars': 0}, {'p75_chars': 2 ** 53}, {'emoji_rate': 0}, {'emoji_rate': 1}):
+            self.assertIsInstance(style_warnings('好', {**quiet, **edge}), list)
+        out_of_range = [{**quiet, key: value} for key in ('p75_chars', 'emoji_rate')
+                        for value in (-1, 2 ** 53 + 1, 10 ** 400, float('inf'), float('nan'), True)]
+        for broken in ({}, [], {'p75_chars': '5'}, {**quiet, 'particle_rate': 1.01}, *out_of_range):
+            with self.assertRaises(Error):
+                style_warnings('好', broken)
 
     def test_reset_clears_all_tuning_preserving_profiles_switches_and_other_config(self):
         self.memory.profile_update('PERSON_A', {'kind': 'chat', 'content': '对方：我喜欢散步', 'event_group': '偏好'},

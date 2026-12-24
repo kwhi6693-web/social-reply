@@ -18,8 +18,13 @@ from sr.knowledge import TOPIC_RULE_LIMIT, Knowledge, bundled_rules
 from sr.memory import Memory
 from sr.runtime import Runtime
 
-NEW_CARD = '''
-## V40 合成卡片标题
+# Synthetic cards take numbers that were never shipped or retired, so real cards cannot collide with them.
+_BUNDLE = json.loads((ROOT / update_cards.RULES).read_text(encoding='utf-8'))
+FREE = sorted({f'V{n:02}' for n in range(1, 100)}
+              - {rule['id'] for rule in _BUNDLE['rules']} - set(_BUNDLE.get('retired_ids', [])))
+NEW = FREE[-1]
+NEW_CARD = f'''
+## {NEW} 合成卡片标题
 
 - **来源**：合成示例
 - **情境线索**：合成情境
@@ -29,7 +34,7 @@ NEW_CARD = '''
 - **改写示范**：
   - 合成示范
 '''
-NEW_ROW = '| V40 | 合成的一句话方向 | 合成情境线索 |\n'
+NEW_ROW = f'| {NEW} | 合成的一句话方向 | 合成情境线索 |\n'
 
 
 class UpdateCardsTests(unittest.TestCase):
@@ -71,9 +76,10 @@ class UpdateCardsTests(unittest.TestCase):
         errors, files = update_cards.expected_files(self.root)
         self.assertEqual(errors, [])
         rules = json.loads(files[update_cards.RULES])['rules']
-        self.assertEqual(rules[:-1], before)
-        self.assertEqual((rules[-1]['id'], rules[-1]['topic'], rules[-1]['content'], rules[-1]['source_refs']),
-                         ('V40', 'daily', '合成的一句话方向', ['builtin:V40']))
+        self.assertEqual([rule for rule in rules if rule['id'] != NEW], before)
+        added = next(rule for rule in rules if rule['id'] == NEW)
+        self.assertEqual((added['topic'], added['content'], added['source_refs']),
+                         ('daily', '合成的一句话方向', [f'builtin:{NEW}']))
         for name in update_cards.COUNTS:
             self.assertRegex(files[name], rf'(?<!\d){len(rules)} (?:张方法卡|張方法卡|method cards)')
 
@@ -87,21 +93,22 @@ class UpdateCardsTests(unittest.TestCase):
         lines = index.read_text(encoding='utf-8').splitlines(keepends=True)
         index.write_text(''.join(line for line in lines if not line.startswith('| V32 |')), encoding='utf-8', newline='\n')
         self.assertIn('提到了不存在的 V32', self.problems())
-        self.edit('references/video-foundations.md', '| V32 |', '| 已停用 |')
+        for path in (self.root / 'references').rglob('*.md'):
+            path.write_text(path.read_text(encoding='utf-8').replace('V32', '旧卡'), encoding='utf-8', newline='\n')
         errors, files = update_cards.expected_files(self.root)
         self.assertEqual(errors, [])
         bundle = json.loads(files[update_cards.RULES])
         self.assertNotIn('V32', {rule['id'] for rule in bundle['rules']})
-        self.assertEqual(bundle['retired_ids'], ['V32'])
+        self.assertEqual(bundle['retired_ids'], sorted({*_BUNDLE.get('retired_ids', []), 'V32'}))
         (self.root / update_cards.RULES).write_text(files[update_cards.RULES], encoding='utf-8', newline='\n')
-        self.add_card(NEW_CARD.replace('V40', 'V32'), NEW_ROW.replace('V40', 'V32'))
+        self.add_card(NEW_CARD.replace(NEW, 'V32'), NEW_ROW.replace(NEW, 'V32'))
         self.assertIn('V32 已经停用过', self.problems())
 
     def test_everything_init_rejects_is_reported_first(self):
         cases = {
             'personal.md 不是可用的分卷': ('personal', NEW_ROW),
-            'V40 的一句话方向太长': ('daily', NEW_ROW.replace('合成的一句话方向', '长' * 1201)),
-            'V40 的一句话方向太长，或含有不能保存的字符': ('daily', NEW_ROW.replace('合成的一句话方向', '合成\x00方向')),
+            f'{NEW} 的一句话方向太长': ('daily', NEW_ROW.replace('合成的一句话方向', '长' * 1201)),
+            f'{NEW} 的一句话方向太长，或含有不能保存的字符': ('daily', NEW_ROW.replace('合成的一句话方向', '合成\x00方向')),
         }
         for message, (volume, row) in cases.items():
             with self.subTest(message=message):
@@ -125,11 +132,11 @@ class UpdateCardsTests(unittest.TestCase):
     def test_problems_name_the_card(self):
         cases = {
             '缺少：不要这样': lambda: self.add_card(NEW_CARD.replace('- **不要这样**：合成反例\n', '')),
-            'V40 有完整卡片，但目录里没有': lambda: self.add_card(row=''),
-            '有编号、一句话方向和情境线索三格': lambda: self.add_card(row='| V40 | 合成的一句话方向 |\n'),
-            '一个分卷最多 32 张': lambda: [self.add_card(NEW_CARD.replace('V40', f'V{n}'), NEW_ROW.replace('V40', f'V{n}'))
-                                    for n in range(40, 65)],
-            'V17 出现了不止一次': lambda: self.add_card(NEW_CARD.replace('V40', 'V17'), ''),
+            f'{NEW} 有完整卡片，但目录里没有': lambda: self.add_card(row=''),
+            '有编号、一句话方向和情境线索三格': lambda: self.add_card(row=f'| {NEW} | 合成的一句话方向 |\n'),
+            '一个分卷最多 32 张': lambda: [self.add_card(NEW_CARD.replace(NEW, card), NEW_ROW.replace(NEW, card))
+                                    for card in FREE[-TOPIC_RULE_LIMIT:]],
+            'V17 出现了不止一次': lambda: self.add_card(NEW_CARD.replace(NEW, 'V17'), ''),
         }
         for message, change in cases.items():
             with self.subTest(message=message):
@@ -159,7 +166,7 @@ class CardUpgradeTests(unittest.TestCase):
         return rules
 
     @staticmethod
-    def new_card(rules, card='V40'):
+    def new_card(rules, card=NEW):
         rules[card] = dict(rules['V17'], id=card, content='合成的新方法', source_refs=[f'builtin:{card}'])
 
     def active(self):
@@ -192,7 +199,7 @@ class CardUpgradeTests(unittest.TestCase):
         self.assertIs(Runtime(self.store).status('PERSON_A')['theory_update_available'], True)
         self.assertEqual(self.knowledge.initialize(), {'initialized': False, 'core_version': 1})
         preview = self.knowledge.update_cards()
-        self.assertEqual((preview['core_version'], preview['cards_added']), (1, ['V40']))
+        self.assertEqual((preview['core_version'], preview['cards_added']), (1, [NEW]))
         with self.assertRaises(Conflict):
             self.knowledge.update_cards(confirmed=True, expected_version=2)
         with self.assertRaises(Error):
@@ -209,7 +216,7 @@ class CardUpgradeTests(unittest.TestCase):
         self.assertIs(self.flag(), True)
         result = self.upgrade()
         self.assertEqual((result['cards_added'], result['cards_updated'], result['cards_retired'], result['local_changes_kept']),
-                         (['V40'], ['V17'], ['V32'], []))
+                         ([NEW], ['V17'], ['V32'], []))
         self.assertEqual((result['previous_version'], result['core_version'], result['updated']), (1, 2, True))
         self.assertEqual(self.active(), rules)
         self.assertIsNone(self.flag())
@@ -223,7 +230,7 @@ class CardUpgradeTests(unittest.TestCase):
                                          rules['V20'].update(content='新版调侃'), rules['V32'].update(content='新版相处')))
         result = self.upgrade()
         self.assertEqual((result['cards_added'], result['cards_updated'], result['local_changes_kept']),
-                         (['V40'], ['V20'], ['V17', 'V32']))
+                         ([NEW], ['V20'], ['V17', 'V32']))
         self.assertEqual(result['local_rules_kept'], ['MY_RULE'])
         active = self.active()
         self.assertEqual((active['V17'], active['MY_RULE'], active['V20']), (mine, added, rules['V20']))
@@ -279,7 +286,7 @@ class CardUpgradeTests(unittest.TestCase):
                 {'speaker': '对方', 'text': '合成来话' + group}, *({'speaker': '我', 'text': word} for word in words)]},
                 [], self.store.revision('person:PERSON_A'))['source_id']
         with self.assertRaisesRegex(Error, 'unknown knowledge card'):
-            self.memory.suggestion_record('PERSON_A', ['合成回复'], ['V40'], 'daily', 1, '一', chat('一', []))
+            self.memory.suggestion_record('PERSON_A', ['合成回复'], [NEW], 'daily', 1, '一', chat('一', []))
         first = chat('二', [])
         saved = self.memory.suggestion_record('PERSON_A', ['合成的一句回复'], ['V32'], 'daily', 2, '二', first)
         self.ship(lambda rules: (self.new_card(rules), rules.pop('V32')))
@@ -287,7 +294,7 @@ class CardUpgradeTests(unittest.TestCase):
         receipt = self.memory.feedback_record('PERSON_A', second, saved['source_id'], sent_reply='合成的一句回复',
                                               category='接住展开', reaction='合成做法 → 对方接住')
         self.assertEqual(receipt['cards'], ['V32'])
-        self.memory.suggestion_record('PERSON_A', ['合成新回复'], ['V40'], 'daily', 3, '三', second)
+        self.memory.suggestion_record('PERSON_A', ['合成新回复'], [NEW], 'daily', 3, '三', second)
         with self.assertRaisesRegex(Error, 'unknown knowledge card'):
             self.memory.suggestion_record('PERSON_A', ['另一句'], ['V32'], 'daily', 3, '三', second)
 

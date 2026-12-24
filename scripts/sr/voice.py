@@ -3,7 +3,7 @@ from itertools import groupby
 import re
 import unicodedata
 
-from .feedback import Match, _normalized_reply, best_match, bubble_value, resolve_restyles, model_match, sticker
+from .feedback import EMOJI, KEYCAP, Match, _normalized_reply, best_match, bubble_value, resolve_restyles, model_match, sticker
 from .integrity import Error, STYLE_FIELDS, text
 
 VOICE_HEADER = '[SOCIAL-REPLY VOICE v2.3]'
@@ -19,6 +19,14 @@ VOICE_STATS = re.compile(
     r'样本\s*[:：]\s*\d+\s*次聊天\s*/\s*(\d{1,18})\s*条\s*\|\s*生效[:：]\s*[是否]')
 VOICE_TARGET = re.compile(r'\[(?:对当前对象微调|對當前對象微調)\s*[:：]\s*(.+?)\s*\]')
 VOICE_FIELD = re.compile(r'-\s*([^:：]+?)\s*[:：]\s*(.+)')
+
+CHINESE = re.compile(r'[\u4e00-\u9fff]')
+# WeChat-style stickers arrive as bracketed words such as [笑哭].
+STICKER_WORD = re.compile(r'\[[\u4e00-\u9fff]{1,4}\]')
+EMOJI_RUN = re.compile(rf'{EMOJI.pattern}+')
+# Lengths grow under NFKC, so only bound them where float arithmetic stays exact.
+METRIC_LIMITS = {'p75_chars': 2 ** 53, 'end_period_rate': 1, 'space_break_rate': 1,
+                 'particle_rate': 1, 'emoji_rate': 1}
 
 
 class StyleLearningDisabled(Error):
@@ -151,6 +159,66 @@ def sample_stats(samples):
 
 def style_ready(stats):
     return stats['chats'] >= MIN_CHATS and stats['messages'] >= MIN_MESSAGES
+
+
+def _style_traits(message):
+    """Surface habits of one message; only Chinese messages are comparable."""
+    value = unicodedata.normalize('NFKC', message).strip()
+    bare = STICKER_WORD.sub('', KEYCAP.sub('', value))
+    emoji = len(STICKER_WORD.findall(value)) + len(KEYCAP.findall(value)) + len(EMOJI_RUN.findall(bare))
+    words = EMOJI.sub('', bare).strip()
+    return {'chars': len(re.sub(r'\s', '', words)), 'emoji': emoji,
+            'end_period': bool(re.search(r'(?:(?<!。)。|[\u4e00-\u9fff]\.)$', words)),
+            'space_break': bool(re.search(r'[\u4e00-\u9fff]\s+[\u4e00-\u9fff]', words)),
+            'comma': bool(re.search(r'[\u4e00-\u9fff],\s*[\u4e00-\u9fff]', words)),
+            'particle': bool(re.search(r'[呀呢哦啦~～]', words))}
+
+
+def style_metrics(samples):
+    """Measure whole messages the user wrote; return None below the learning threshold."""
+    messages = {}
+    for sample in samples:
+        for message in sample['messages']:
+            value = message.get('text', '')
+            if CHINESE.search(value):
+                messages.setdefault((sample.get('person_id'), normalized_words(value)), value)
+    if len(messages) < MIN_MESSAGES:
+        return None
+    traits = [_style_traits(value) for value in messages.values()]
+    lengths = sorted(item['chars'] for item in traits)
+
+    def rate(key):
+        return round(sum(bool(item[key]) for item in traits) / len(traits), 2)
+
+    return {'messages': len(traits), 'median_chars': lengths[(len(lengths) - 1) // 2],
+            'p75_chars': lengths[(3 * len(lengths) + 3) // 4 - 1],
+            'end_period_rate': rate('end_period'), 'space_break_rate': rate('space_break'),
+            'particle_rate': rate('particle'), 'emoji_rate': rate('emoji')}
+
+
+def style_warnings(reply, metrics):
+    """Point out clear departures from the user's habits. Advisory only, never a violation."""
+    if metrics is None:
+        return []
+    # The range check also rejects NaN, infinity and integers too large to convert to float.
+    if not isinstance(metrics, dict) or any(
+            type(metrics.get(key)) not in (int, float) or not 0 <= metrics[key] <= limit
+            for key, limit in METRIC_LIMITS.items()):
+        raise Error('style_metrics must be the metrics object returned by context')
+    if not isinstance(reply, str) or not CHINESE.search(reply):
+        return []
+    found, warnings = _style_traits(reply), []
+    if found['chars'] > metrics['p75_chars'] * 1.8 and found['chars'] - metrics['p75_chars'] >= 8:
+        warnings.append('much longer than the user usually writes')
+    if found['end_period'] and metrics['end_period_rate'] <= 0.1:
+        warnings.append('the user rarely ends with a full stop')
+    if found['comma'] and not found['space_break'] and metrics['space_break_rate'] >= 0.5:
+        warnings.append('the user usually separates clauses with spaces')
+    if found['particle'] and metrics['particle_rate'] <= 0.1:
+        warnings.append('the user rarely uses these particles')
+    if found['emoji'] and (metrics['emoji_rate'] == 0 or (found['emoji'] > 1 and metrics['emoji_rate'] < 0.5)):
+        warnings.append('more emoji than the user usually sends')
+    return warnings
 
 
 def describe_switches(settings):

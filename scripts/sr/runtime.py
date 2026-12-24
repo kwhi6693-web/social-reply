@@ -9,7 +9,7 @@ from .knowledge import BUNDLE_REASONS, SHIPPED_RULES, TOPIC_RULE_LIMIT, Knowledg
 from .voice import describe_switches
 
 CONTEXT_BUDGET = 64 * 1024
-CONTEXT_CACHE_FORMAT = 7
+CONTEXT_CACHE_FORMAT = 8
 
 class Runtime:
     def __init__(self, store):

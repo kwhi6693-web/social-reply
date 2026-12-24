@@ -41,7 +41,7 @@ ALLOWED = {
     "SKILL.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "LICENSE", ".gitignore", ".gitattributes",
     ".github/workflows/validate.yml", "agents/openai.yaml",
     "references/methods.md", "references/video-foundations.md",
-    "references/kb-index.md", "references/voice.md",
+    "references/kb-index.md", "references/voice.md", "references/card-format.md", "references/chat-import.md",
     "references/profile-engine.md", "references/input-reading.md", "references/safety.md",
     "references/kb/daily.md", "references/kb/invite.md", "references/kb/boundary.md",
     "references/kb/conflict.md", "references/kb/uncertainty.md", "references/kb/review.md",

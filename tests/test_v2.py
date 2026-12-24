@@ -212,6 +212,21 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(cli('config-get', scope='global')['config'], before['config'])
         self.assertEqual(cli('check-reply', reply='好啊', config={'max_chars': 2})['violations'], [])
         self.assertTrue(cli('check-reply', reply='好啊', config={'max_chars': 1})['violations'])
+        self.assertEqual(set(cli('check-reply', reply='好啊。', config={})), {'violations'})
+        metrics = {'messages': 6, 'median_chars': 5, 'p75_chars': 7, 'end_period_rate': 0,
+                   'space_break_rate': 0.6, 'particle_rate': 0, 'emoji_rate': 0}
+        checked = cli('check-reply', reply='周六下午三点一起去看展呀，看完顺路吃个饭😄。', config={}, style_metrics=metrics)
+        self.assertEqual(checked['violations'], [])
+        self.assertEqual(len(checked['style_warnings']), 5)
+        self.assertEqual(cli('check-reply', reply='周六下午 去看展', config={}, style_metrics=metrics)['style_warnings'], [])
+        self.assertEqual(cli('check-reply', reply='好呀。', config={}, style_metrics=None)['style_warnings'], [])
+        for value in (-1, 10 ** 400):
+            request = json.dumps({'reply': '好呀', 'config': {}, 'style_metrics': {**metrics, 'p75_chars': value}})
+            script = Path(__file__).resolve().parents[1] / 'scripts' / 'social_reply.py'
+            failed = subprocess.run([sys.executable, '-B', str(script), 'check-reply'], input=request,
+                                    capture_output=True, encoding='utf-8')
+            self.assertEqual((failed.returncode, failed.stderr), (1, ''))
+            self.assertEqual(json.loads(failed.stdout)['error'], 'operation_failed')
 
     def test_null_versions_cannot_bypass_protection(self):
         with self.assertRaises(Error):self.store.configure('global',{'tone':'自然'},None)

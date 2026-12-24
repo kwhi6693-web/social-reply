@@ -215,16 +215,16 @@ class DocCodeSyncTests(unittest.TestCase):
                 self.assert_knowledge_volumes(index, root)
 
     def test_skill_topic_list_matches_runtime_topics(self):
-        text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        text = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
         match = re.search(r'context的topic只能是([a-z、或]+)；', text)
-        self.assertIsNotNone(match, 'SKILL.md must state the allowed context topics')
+        self.assertIsNotNone(match, 'profile-memory.md must state the allowed context topics')
         documented = set(re.split('[、或]', match.group(1)))
         self.assertEqual(documented, TOPICS)
 
     def test_voice_documentation_matches_rendered_limit_and_personas(self):
-        engine = (ROOT / 'references/profile-engine.md').read_text(encoding='utf-8')
+        card_format = (ROOT / 'references/card-format.md').read_text(encoding='utf-8')
         memory = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
-        for document in (engine, memory):
+        for document in (card_format, memory):
             limit = re.search(r'VOICE (?:整节)?至多 (\d+) 字', document)
             self.assertIsNotNone(limit, 'Expected the documented VOICE character limit')
             self.assertEqual(int(limit[1]), VOICE_LIMIT)
@@ -241,22 +241,22 @@ class DocCodeSyncTests(unittest.TestCase):
             'style_tuning': {},
         })
         self.assertEqual(len(rendered), VOICE_LIMIT)
-        self.assertEqual(engine.split(VOICE_HEADER, 1)[1].splitlines()[1:5], rendered.splitlines()[1:5])
+        self.assertEqual(card_format.split(VOICE_HEADER, 1)[1].splitlines()[1:5], rendered.splitlines()[1:5])
 
     def test_a38_voice_guidance_and_ack(self):
         import hashlib
         voice = (ROOT / 'references/voice.md').read_text(encoding='utf-8')
         self.assertNotIn('指纹', voice)
-        self.assertIn('style-notice-ack', (ROOT / 'SKILL.md').read_text(encoding='utf-8'))
+        self.assertIn('style-notice-ack', (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8'))
         guide = voice[voice.index('## 没有存储时的判断标准'):]
         self.assertEqual(hashlib.sha256(guide.encode()).hexdigest(),
                          'd411b80b6a1710b04078bd25de9fd5b274456a56bd4b5aac61cfa9270d9a325d')
 
     def test_skill_cli_subcommands_exist(self):
-        text = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        text = (ROOT / 'references/profile-memory.md').read_text(encoding='utf-8')
         commands = set(re.findall(COMMAND_INVOCATION, text))
-        self.assertTrue(commands, 'SKILL.md must name at least one CLI invocation')
-        self.assertEqual(commands - self.commands, set(), 'SKILL.md mentions unknown commands')
+        self.assertTrue(commands, 'profile-memory.md must name at least one CLI invocation')
+        self.assertEqual(commands - self.commands, set(), 'profile-memory.md mentions unknown commands')
 
     def test_command_docs_cli_subcommands_match(self):
         for name in COMMAND_DOCS:
@@ -291,6 +291,69 @@ class DocCodeSyncTests(unittest.TestCase):
         for name in ('SKILL.md', 'references/input-reading.md', 'references/safety.md'):
             with self.subTest(document=name):
                 self.assertNotIn('群里有明确的现实危险', (ROOT / name).read_text(encoding='utf-8'))
+
+    @staticmethod
+    def reading_size(text):
+        """Count Chinese characters plus Latin words and numbers."""
+        latin = re.sub(r'[\u4e00-\u9fff]', ' ', text)
+        return len(re.findall(r'[\u4e00-\u9fff]', text)) + len(re.findall(r'[A-Za-z0-9_]+', latin))
+
+    def test_daily_reading_stays_small(self):
+        # A user without storage who sends a screenshot reads these files plus one or two cards.
+        daily = ('SKILL.md', 'references/input-reading.md', 'references/profile-engine.md',
+                 'references/voice.md', 'references/kb-index.md')
+        rules = sum(self.reading_size((ROOT / name).read_text(encoding='utf-8')) for name in daily)
+        cards = [self.reading_size(card)
+                 for path in (ROOT / 'references/kb').glob('*.md')
+                 for card in re.split(r'(?m)^(?=## V)', path.read_text(encoding='utf-8'))[1:]]
+        self.assertLessEqual(rules + 2 * sum(cards) // len(cards), 15000)
+
+    def test_skill_routes_to_every_situational_file(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        table = skill.split('\n## 什么情况读哪个文件\n', 1)[1].split('\n## ', 1)[0]
+        for name in ('kb-index', 'voice', 'input-reading', 'profile-engine', 'card-format', 'safety',
+                     'profile-memory', 'chat-import', 'extensions', 'theory-core'):
+            with self.subTest(file=name):
+                self.assertIn(f'](references/{name}.md)', table)
+        self.assertIn('只读命中的那几张', skill)
+
+    def test_shortcuts_stay_in_the_same_round(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        for shortcut in ('换个思路', '急', '为什么'):
+            self.assertIn(f'\n| {shortcut}（', skill)
+        for rule in ('仍算同一轮', '不重复更新画像', '不学进用户的说话风格', '聊天截图里出现这几个字不算'):
+            self.assertIn(rule, skill)
+
+    def test_quick_reply_postpones_what_is_due_and_writes_new_chats_once(self):
+        texts = {name: (ROOT / name).read_text(encoding='utf-8') for name in
+                 ('SKILL.md', 'references/card-format.md', 'references/profile-engine.md', 'references/profile-memory.md')}
+        for name, rule in (('SKILL.md', '到期的完整卡和首次提示留到下一轮'),
+                           ('SKILL.md', '画像照常更新一次，“急”只省掉展示'),
+                           ('references/card-format.md', '说“急”就先不附卡，计数不归零'),
+                           ('references/profile-engine.md', '交出后计数才归零'),
+                           ('references/profile-memory.md', '用户对已写入的聊天说“换个思路”或“急”时'),
+                           ('references/profile-memory.md', '也不调用 `style-notice-ack`')):
+            with self.subTest(document=name, rule=rule):
+                self.assertIn(rule, texts[name])
+
+    def test_style_switches_alone_route_to_the_voice_rules(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        table = skill.split('\n## 什么情况读哪个文件\n', 1)[1].split('\n## ', 1)[0]
+        rows = [row for row in table.splitlines() if '首次提示的开关' in row and '重置说话风格' in row]
+        self.assertEqual(len(rows), 1)
+        self.assertIn('](references/voice.md#5-每轮积累用户的说话风格)', rows[0])
+        voice = (ROOT / 'references/voice.md').read_text(encoding='utf-8')
+        section = voice.split('\n## 5. 每轮积累用户的说话风格\n', 1)[1].split('\n## ', 1)[0]
+        for phrase in ('关闭风格学习', '不再提示', '重置我的说话风格'):
+            self.assertIn(phrase, section)
+
+    def test_description_fits_the_store_limit_and_triggers_on_a_bare_request(self):
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        description = re.search(r'^description: (.+)$', skill, re.MULTILINE)[1]
+        self.assertTrue(description.startswith('Use when'))
+        self.assertLessEqual(len(description), 550)
+        for phrase in ('帮我回', '怎么回', '没说明关系也用', '不用于邮件'):
+            self.assertIn(phrase, description)
 
     def test_readmes_link_to_the_command_docs(self):
         # The CLI help sends users to README.md for the remaining command fields.
