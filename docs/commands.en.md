@@ -109,7 +109,13 @@ python3 -B scripts/update_cards.py
 ```
 
 5. If something is wrong, it names the card and the missing part without writing any file. Fix it and run again until it reports `passed`.
-6. Record the change in the CHANGELOG, raise the version, and follow the release steps. Test each changed card with at least one question in all three apps.
+6. Record the change in the CHANGELOG, raise the version, and follow the release steps. For edits to existing cards, passing checks and a maintainer read-through of the examples are enough. For a new card, also have another model that can watch video review it once against the source. Test in all three apps only when the reply rules change.
+
+When a card comes from a video, hold to three points and keep study notes out of the repository:
+
+- **Keep the chat exact:** copy the key lines word for word. Mark blurred, masked, or missing parts instead of filling them in. If the subtitles differ from the screenshot, the screenshot wins.
+- **Match the subtitles:** state the purpose the presenter gives, and label your own inferences.
+- **Carry both into the card:** the video notes hold the original lines and the purpose, without details that identify real people. Write the example replies separately.
 
 The [Chinese version](commands.md) has a card template. Do not reuse test questions, real chats, or real names in the examples.
 
