@@ -5,7 +5,7 @@ description: Use when the user sends “出招” as a command (alone, with a ch
 
 # 沟通辅助
 
-版本：v2.7.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
+版本：v2.7.1 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
 
 ## 什么情况读哪个文件
 

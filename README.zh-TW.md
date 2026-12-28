@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.7.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.7.1-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
@@ -12,7 +12,7 @@
 >
 > 回覆：它腿那麼短 怎麼做到的
 
-👉 **[下載最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本頁對應版本：**v2.7.0**
+👉 **[下載最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本頁對應版本：**v2.7.1**
 
 [解決什麼問題](#解決什麼問題) · [主要功能](#主要功能) · [安裝](#安裝) · [使用方法](#使用方法) · [ChatGPT 特別說明](#chatgpt-特別說明) · [輸入輸出範例](#輸入輸出範例) · [限制](#相容性與已知限制)
 
@@ -42,16 +42,16 @@
 
    | 你用的 | 點這裡下載 | 區別 |
    | --- | --- | --- |
-   | ChatGPT、Claude 和其他支援 Agent Skills 的 App | [**通用包** social-reply-v2.7.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip) | 檔案都在 social-reply 資料夾裡 |
-   | Gemini | [**Gemini 包** social-reply-v2.7.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0-gemini.zip) | SKILL.md 在最外層 |
+   | ChatGPT、Claude 和其他支援 Agent Skills 的 App | [**通用包** social-reply-v2.7.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1.zip) | 檔案都在 social-reply 資料夾裡 |
+   | Gemini | [**Gemini 包** social-reply-v2.7.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1-gemini.zip) | SKILL.md 在最外層 |
 
 2. 在 App 的技能頁面上傳這個 ZIP，不用解壓。只把 ZIP 發進聊天不算安裝。手機上找不到上傳入口時，用瀏覽器開啟網頁版上傳。ChatGPT 需要你的帳號支援技能並允許上傳，步驟見 [ChatGPT 特別說明](#chatgpt-特別說明)。
-3. 開一個新對話，不上傳檔案，發「使用已安裝的 social-reply 技能，讀取它的 scripts/sr/__init__.py，告訴我裡面的版本號。讀不到這個檔案就直說，不要用別處看到的版本號」。答出 2.7.0，說明新版能讀到。
+3. 開一個新對話，不上傳檔案，發「使用已安裝的 social-reply 技能，讀取它的 scripts/sr/__init__.py，告訴我裡面的版本號。讀不到這個檔案就直說，不要用別處看到的版本號」。答出 2.7.1，說明新版能讀到。
 
 **讓電腦上的 AI 助手幫你裝**：在 Claude Code、Codex 這類能操作檔案的助手裡，發這一句：
 
 ```text
-幫我安裝這個技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip 。解壓到你的技能目錄，裝好後告訴我版本號。
+幫我安裝這個技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1.zip 。解壓到你的技能目錄，裝好後告訴我版本號。
 ```
 
 <details>

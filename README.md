@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.7.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.7.1-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
@@ -12,7 +12,7 @@
 >
 > Reply: with those legs? how did it even get in your way
 
-👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.7.0**
+👉 **[Download the latest version](https://github.com/kwhi6693-web/social-reply/releases/latest)** · This page describes **v2.7.1**
 
 [What it solves](#what-it-solves) · [Features](#features) · [Install](#install) · [How to use it](#how-to-use-it) · [Notes for ChatGPT](#notes-for-chatgpt) · [Input and output examples](#input-and-output-examples) · [Limits](#compatibility-and-known-limits)
 
@@ -42,16 +42,16 @@
 
    | Your app | Download | Difference |
    | --- | --- | --- |
-   | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.7.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip) | Everything sits inside a social-reply folder |
-   | Gemini | [**Gemini package** social-reply-v2.7.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0-gemini.zip) | SKILL.md is at the top level |
+   | ChatGPT, Claude, and other apps that support Agent Skills | [**General package** social-reply-v2.7.1.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1.zip) | Everything sits inside a social-reply folder |
+   | Gemini | [**Gemini package** social-reply-v2.7.1-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1-gemini.zip) | SKILL.md is at the top level |
 
 2. Upload the ZIP on your app's skills page without unzipping it. Sending the ZIP in a chat does not install it. If you can't find the upload option on your phone, use the web version in a browser. ChatGPT needs an account that supports skills and allows uploads; see [Notes for ChatGPT](#notes-for-chatgpt).
-3. Start a new conversation without uploading anything and send, “Use the installed social-reply skill, read its scripts/sr/__init__.py, and tell me the version number in it. If you can't read that file, say so, and don't use a number from anywhere else.” If it answers 2.7.0, the app can read the new version.
+3. Start a new conversation without uploading anything and send, “Use the installed social-reply skill, read its scripts/sr/__init__.py, and tell me the version number in it. If you can't read that file, say so, and don't use a number from anywhere else.” If it answers 2.7.1, the app can read the new version.
 
 **Let an assistant on your computer install it:** in Claude Code, Codex, or another assistant that can work with files, send:
 
 ```text
-Install this skill for me: https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip . Unzip it into your skills directory, then tell me its version number.
+Install this skill for me: https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.1/social-reply-v2.7.1.zip . Unzip it into your skills directory, then tell me its version number.
 ```
 
 <details>
