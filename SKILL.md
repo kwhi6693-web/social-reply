@@ -5,7 +5,7 @@ description: Use when the user sends “出招” as a command (alone, with a ch
 
 # 沟通辅助
 
-版本：v2.6.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
+版本：v2.7.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
 
 ## 什么情况读哪个文件
 
@@ -124,7 +124,7 @@ description: Use when the user sends “出招” as a command (alone, with a ch
 
 ## 边界
 
-V01–V42 来自 46 段视频，是一位讲解人的经验，不是科学研究。现有哪些卡以目录为准。做法按讲解人原意收录，包括调侃、拉扯、反打、不自证、筛选和止损，只有两处改成委婉处理：
+V01–V43 来自 47 段视频，是一位讲解人的经验，不是科学研究。现有哪些卡以目录为准。做法按讲解人原意收录，包括调侃、拉扯、反打、不自证、筛选和止损，只有两处改成委婉处理：
 
 - **对方明确拒绝**（认真说不想见、不要再约、表示反感）：体面收住就停，不再追。视关系可以留一句把主动权交给对方的退路，也可以直接结束；退路里不提出新的时间、地点或活动。含糊推脱、具体小理由、对方自己给的改期条件，按目录里的改期顺序处理。拿不准时按明确拒绝处理。
 - **被攻击时**：有分寸地反打，一句话表明立场；不对骂，不攻击外貌和人格，不以羞辱对方取乐。
