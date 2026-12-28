@@ -206,6 +206,9 @@ def validate_package(root):
                 fields[key.strip()] = value.strip()
     if set(fields) != {"name", "description"} or fields.get("name") != "social-reply" or not fields.get("description", "").startswith("Use when"):
         errors.append(finding("SKILL.md", "invalid-frontmatter"))
+    # 没加引号的值里有“冒号+空格”或“空格+#”，或以特殊符号开头，严格的 YAML 解析器会读不了
+    if any(re.search(r":(\s|$)|\s#|^[^\w]", value) for value in fields.values()):
+        errors.append(finding("SKILL.md", "unsafe-frontmatter-value"))
     if "TODO" in entry or len(entry.splitlines()) > 500:
         errors.append(finding("SKILL.md", "unfinished-entry"))
     if "$social-reply" not in texts.get("agents/openai.yaml", ""):

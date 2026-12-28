@@ -251,6 +251,14 @@ class ReleaseTests(unittest.TestCase):
         file.write_text(file.read_text(encoding='utf-8').replace('$social-reply', '$wrong-skill'), encoding='utf-8')
         self.assertIn('invocation-mismatch', {x['rule'] for x in self.module.validate_package(target)})
 
+    def test_frontmatter_value_that_breaks_strict_yaml_is_rejected(self):
+        for new in ('description: Use when: ', 'description: Use when # '):
+            target = self.fixture()
+            path = target / 'SKILL.md'
+            text = path.read_text(encoding='utf-8')
+            path.write_text(text.replace('description: Use when ', new, 1), encoding='utf-8')
+            self.assertIn('unsafe-frontmatter-value', {x['rule'] for x in self.module.validate_package(target)})
+
     def edited(self, name, old, new):
         target = self.fixture()
         file = target / name

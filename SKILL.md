@@ -1,11 +1,11 @@
 ---
 name: social-reply
-description: Use when the user sends “出招” as a command (alone, with a chat or request): always load this skill. Also use for private chats that need a reply or review (help me reply, what does this mean). Covers dating, friends, family, classmates, coworkers, group chats (to decline), and voice, profile or version. Not for 出招 in games, martial arts or strategy, emails, essays, copywriting, translation, customer support or coding. 中文：“出招”当口令单独发，或配聊天截图、文字、要求，必须使用。说“帮我回”“怎么回”“TA 什么意思”“复盘聊天”也用，没说明关系也用。含恋爱、亲友、同学、同事私聊，画像和说话风格（不用于邮件、文章、文案、翻译、客服、代码，或游戏、武术、策略里的出招）。
+description: Use when the user sends “出招” as a command (alone, with a chat or request); always load this skill. Also use for private chats that need a reply or review (help me reply, what does this mean). Covers dating, friends, family, classmates, coworkers, group chats (to decline), and voice, profile or version. Not for 出招 in games, martial arts or strategy, emails, essays, copywriting, translation, customer support or coding. 中文：“出招”当口令单独发，或配聊天截图、文字、要求，必须使用。说“帮我回”“怎么回”“TA 什么意思”“复盘聊天”也用，没说明关系也用。含恋爱、亲友、同学、同事私聊，画像和说话风格（不用于邮件、文章、文案、翻译、客服、代码，或游戏、武术、策略里的出招）。
 ---
 
 # 沟通辅助
 
-版本：v2.7.0 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
+版本：v2.7.1 · 最新版：https://github.com/kwhi6693-web/social-reply/releases/latest
 
 ## 什么情况读哪个文件
 
