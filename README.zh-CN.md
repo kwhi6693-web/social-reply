@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-[![Version](https://img.shields.io/badge/Version-2.6.0-0e7490?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.7.0-0e7490?style=flat-square)](CHANGELOG.md)
 [![Validation](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml/badge.svg)](https://github.com/kwhi6693-web/social-reply/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f855a?style=flat-square)](LICENSE)
 
@@ -12,7 +12,7 @@
 >
 > 回复：它腿那么短 怎么做到的
 
-👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.6.0**
+👉 **[下载最新版](https://github.com/kwhi6693-web/social-reply/releases/latest)** · 本页对应版本：**v2.7.0**
 
 [解决什么问题](#解决什么问题) · [主要功能](#主要功能) · [安装](#安装) · [使用方法](#使用方法) · [ChatGPT 特别说明](#chatgpt-特别说明) · [输入输出示例](#输入输出示例) · [限制](#兼容性与已知限制)
 
@@ -29,7 +29,7 @@
 ## 主要功能
 
 - **给一条能发的回复**：想要几条、更温柔、更短，直接说就行。
-- **有方法可依**：42 张方法卡，覆盖日常接梗、邀约、被推脱、被拒绝和判断兴趣等情境。除群聊、安全、公事、家人、师生等例外，每条回复都要求照卡来写。
+- **有方法可依**：43 张方法卡，覆盖日常接梗、邀约、被推脱、被拒绝和判断兴趣等情境。除群聊、安全、公事、家人、师生等例外，每条回复都要求照卡来写。
 - **回得像你**：从你真实发出的消息里慢慢学你的语气，至少攒够 2 次聊天、5 条你自己写的消息才会生效。默认开启，随时可以说“关闭风格学习”。
 - **记得对方**：每个人一张画像，互不混淆，可以纠正和删除。
 - **塑造形象**：例如“在她面前我想稳重一点”，同时保留你自己的说话习惯。
@@ -42,16 +42,16 @@
 
    | 你用的 | 点这里下载 | 区别 |
    | --- | --- | --- |
-   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | [**通用包** social-reply-v2.6.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.6.0/social-reply-v2.6.0.zip) | 文件都在 social-reply 文件夹里 |
-   | Gemini | [**Gemini 包** social-reply-v2.6.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.6.0/social-reply-v2.6.0-gemini.zip) | SKILL.md 在最外层 |
+   | ChatGPT、Claude 和其他支持 Agent Skills 的 App | [**通用包** social-reply-v2.7.0.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip) | 文件都在 social-reply 文件夹里 |
+   | Gemini | [**Gemini 包** social-reply-v2.7.0-gemini.zip](https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0-gemini.zip) | SKILL.md 在最外层 |
 
 2. 在 App 的技能页面上传这个 ZIP，不用解压。只把 ZIP 发进聊天不算安装。手机上找不到上传入口时，用浏览器打开网页版上传。ChatGPT 需要你的账号支持技能并允许上传，步骤见 [ChatGPT 特别说明](#chatgpt-特别说明)。
-3. 开一个新对话，不上传文件，发“使用已安装的 social-reply 技能，读取它的 scripts/sr/__init__.py，告诉我里面的版本号。读不到这个文件就直说，不要用别处看到的版本号”。答出 2.6.0，说明新版能读到。
+3. 开一个新对话，不上传文件，发“使用已安装的 social-reply 技能，读取它的 scripts/sr/__init__.py，告诉我里面的版本号。读不到这个文件就直说，不要用别处看到的版本号”。答出 2.7.0，说明新版能读到。
 
 **让电脑上的 AI 助手帮你装**：在 Claude Code、Codex 这类能操作文件的助手里，发这一句：
 
 ```text
-帮我安装这个技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.6.0/social-reply-v2.6.0.zip 。解压到你的技能目录，装好后告诉我版本号。
+帮我安装这个技能：https://github.com/kwhi6693-web/social-reply/releases/download/v2.7.0/social-reply-v2.7.0.zip 。解压到你的技能目录，装好后告诉我版本号。
 ```
 
 <details>
